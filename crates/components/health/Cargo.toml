@@ -1,0 +1,15 @@
+[package]
+name = "keel-health"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+description = "Warns when one of keel's components hangs or stops, as a component"
+license-file = "../../../LICENSE"
+publish = false
+
+[dependencies]
+keel-core = { path = "../../keel-core" }
+
+[dev-dependencies]
+keel-ping-pong = { path = "../../../examples/ping-pong" }
+keel-testing = { path = "../../testing" }

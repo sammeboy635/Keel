@@ -257,6 +257,7 @@ dependencies = [
  "invensense-iim4623x",
  "keel-console",
  "keel-core",
+ "keel-health",
  "keel-ping-pong",
  "keel-recorder",
  "keel-saver",
@@ -279,6 +280,15 @@ name = "keel-follow"
 version = "0.1.0"
 dependencies = [
  "keel-core",
+]
+
+[[package]]
+name = "keel-health"
+version = "0.1.0"
+dependencies = [
+ "keel-core",
+ "keel-ping-pong",
+ "keel-testing",
 ]
 
 [[package]]

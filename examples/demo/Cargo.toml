@@ -10,6 +10,7 @@ publish = false
 [dependencies]
 keel-console = { path = "../../crates/components/console" }
 keel-core = { path = "../../crates/keel-core" }
+keel-health = { path = "../../crates/components/health" }
 keel-recorder = { path = "../../crates/components/recorder" }
 keel-saver = { path = "../../crates/components/saver" }
 keel-support = { path = "../../crates/support" }
