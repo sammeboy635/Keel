@@ -270,13 +270,13 @@ fn sample(data: &IimDataStream) -> ImuSample {
     let gyro = |degrees: f32| f64::from(degrees).to_radians();
     ImuSample {
         device_time_us: data.timestamp_us,
-        accel_x: accel(data.accel_x_f()),
-        accel_y: accel(data.accel_y_f()),
-        accel_z: accel(data.accel_z_f()),
-        gyro_x: gyro(data.gyro_x_f()),
-        gyro_y: gyro(data.gyro_y_f()),
-        gyro_z: gyro(data.gyro_z_f()),
-        temperature_c: data.temp_f().into(),
+        accel_x: accel(data.accel_x),
+        accel_y: accel(data.accel_y),
+        accel_z: accel(data.accel_z),
+        gyro_x: gyro(data.gyro_x),
+        gyro_y: gyro(data.gyro_y),
+        gyro_z: gyro(data.gyro_z),
+        temperature_c: data.temperature.into(),
         // All ones is unreliable. In between, the datasheet calls it an early warning.
         reliable: data.accel_status() != 0x07 && data.gyro_status() != 0x1F,
     }
@@ -341,17 +341,13 @@ impl Samples {
 mod tests {
     use super::*;
 
-    fn bits(value: f32) -> i32 {
-        value.to_bits() as i32
-    }
-
     #[test]
     fn samples_are_in_si_units() {
         let data = IimDataStream {
             timestamp_us: 5,
-            accel_z: bits(1.0),
-            gyro_x: bits(180.0),
-            temperature: bits(31.5),
+            accel_z: 1.0,
+            gyro_x: 180.0,
+            temperature: 31.5,
             ..Default::default()
         };
         let sample = sample(&data);
