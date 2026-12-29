@@ -37,7 +37,7 @@ impl Component for Receiver {
             match event {
                 ReceiverEvent::Measure => {
                     log!(ctx, LO, "Sent a position");
-                    ctx.bus.send(ALL_NODES, &position);
+                    send!(ctx, ALL_NODES, position);
                 }
             }
         }

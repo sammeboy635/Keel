@@ -16,7 +16,7 @@
 //!     }
 //! }
 //!
-//! tlm! {
+//! telemetry! {
 //!     pub struct CounterTlm {
 //!         count: u32, HI "Counted to {count}" => "Counts so far",
 //!     }
@@ -45,9 +45,9 @@
 //!     fn run(self, rx: Inbox<Self>, mut ctx: Context<Self>) {
 //!         for event in rx {
 //!             match event {
-//!                 CounterEvent::Cmd(CounterCmd::Reset) => ctx.tlm.update(|t| t.count = 0),
+//!                 CounterEvent::Cmd(CounterCmd::Reset) => tlm!(ctx, count = 0),
 //!                 CounterEvent::Tick => {
-//!                     ctx.tlm.update(|t| t.count += 1);
+//!                     tlm!(ctx, count += 1);
 //!                     if ctx.tlm.count == 5 {
 //!                         ctx.quit();
 //!                     }
@@ -97,7 +97,7 @@
 //! | Declare | To get |
 //! |---|---|
 //! | [`params!`] | settings that can be changed while running |
-//! | [`tlm!`] | the component's current state, readable from anywhere |
+//! | [`telemetry!`] | the component's current state, readable from anywhere |
 //! | [`commands!`] | what an operator can tell it to do |
 //! | [`events!`] | everything its loop reacts to |
 //! | [`messages!`] | what components send each other |

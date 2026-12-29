@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use keel_core::prelude::*;
 
-tlm! {
+telemetry! {
     pub struct HealthTlm {
         watched: u32 => "Instances being checked",
         failing: u32 => "Instances that aren't answering or have stopped",
@@ -62,7 +62,7 @@ impl Component for Health {
                     // Counts as having passed a check, and joins in from the next one.
                     let (status, found) = (Status::Answering, Status::Answering);
                     watched.push(Watched { handle, status, found });
-                    ctx.tlm.update(|t| t.watched += 1);
+                    tlm!(ctx, watched += 1);
                 }
                 HealthEvent::Tick => {
                     for n in answers.try_iter() {
@@ -82,7 +82,7 @@ impl Component for Health {
                         w.found = if sent { Status::NotAnswering } else { Status::Stopped };
                     }
                     let failing = watched.iter().filter(|w| w.status != Status::Answering).count();
-                    ctx.tlm.update(|t| t.failing = failing as u32);
+                    tlm!(ctx, failing = failing as u32);
                 }
                 HealthEvent::Cmd(HealthCmd::Status) => {
                     for w in &watched {

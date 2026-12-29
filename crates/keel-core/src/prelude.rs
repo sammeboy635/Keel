@@ -11,12 +11,16 @@ pub use super::sequence::{Sequence, Timetable};
 pub use super::system::{Component, Context, Source, System};
 pub use super::timer::Timer;
 
+// What a component does with its `ctx`.
+pub use super::bus::send;
+pub use super::log::log;
+pub use super::tlm::tlm;
+
 // The tables, and the trait that gives messages `encode` and `decode`.
 pub use super::commands::commands;
 pub use super::events::events;
-pub use super::log::log;
 pub use super::messages::{messages, Message, ProtoMessage, To};
 pub use super::params::params;
 pub use super::schema::field_type;
 pub use super::sequence::timetable;
-pub use super::tlm::tlm;
+pub use super::tlm::telemetry;

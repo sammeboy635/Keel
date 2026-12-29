@@ -1,5 +1,5 @@
 //! Field types, and descriptions of messages that let the console and other tools read any
-//! of them. `messages!` and `tlm!` generate the descriptions.
+//! of them. `messages!` and `telemetry!` generate the descriptions.
 
 use std::fmt;
 
@@ -96,7 +96,7 @@ fields! {
 /// show the plain value.
 ///
 /// It gets `Debug`, `Clone`, `Default`, and `PartialEq`; derive others as above. Implement
-/// `Display` to use it in the log text of `tlm!`.
+/// `Display` to use it in the log text of `telemetry!`.
 #[macro_export]
 macro_rules! field_type {
     ($( $(#[$meta:meta])* $vis:vis struct $name:ident($inner:ty); )*) => {
@@ -297,7 +297,7 @@ pub fn hex(bytes: &[u8]) -> String {
     bytes.join(" ")
 }
 
-/// Numbers fields from 1 in order. Used by `tlm!`.
+/// Numbers fields from 1 in order. Used by `telemetry!`.
 pub const fn number<const N: usize>(mut fields: [FieldDef; N]) -> [FieldDef; N] {
     let mut i = 0;
     while i < N {

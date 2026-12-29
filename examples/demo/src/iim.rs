@@ -31,7 +31,7 @@ params! {
     }
 }
 
-tlm! {
+telemetry! {
     pub struct IimTlm {
         sensor: String, HI "Sensor: {sensor}" => "What the connection to the IMU is doing",
         firmware: String, HI "Firmware {firmware}" => "The IMU's firmware version",
@@ -137,13 +137,13 @@ impl IimState {
         match packet {
             IimFrame::DataStream(data) => {
                 let sample = sample(&data);
-                ctx.bus.send(ALL_NODES, &sample);
-                ctx.tlm.update(|t| t.unreliable = !sample.reliable);
+                send!(ctx, ALL_NODES, sample);
+                tlm!(ctx, unreliable = !sample.reliable);
                 self.samples.add(sample, data.sample_counter);
             }
             IimFrame::GetVersion(version) => {
                 let firmware = format!("{}.{}", version.major, version.minor);
-                ctx.tlm.update(|t| t.firmware = firmware);
+                tlm!(ctx, firmware = firmware);
             }
             IimFrame::Ack(ack) if ack.error_code != IimAckError::Success => {
                 let name = self.last_sent;
@@ -208,7 +208,7 @@ impl IimState {
     }
 
     fn show_status(&self, ctx: &mut Context<Iim>) {
-        ctx.tlm.update(|t| t.sensor = self.link.status().to_string());
+        tlm!(ctx, sensor = self.link.status().to_string());
     }
 
     fn stop_streaming(&mut self) {

@@ -8,7 +8,7 @@ params! {
     }
 }
 
-tlm! {
+telemetry! {
     pub struct CounterTlm {
         count: u32, HI "Counted to {count}" => "Counts so far",
     }
@@ -37,9 +37,9 @@ impl Component for Counter {
     fn run(self, rx: Inbox<Self>, mut ctx: Context<Self>) {
         for event in rx {
             match event {
-                CounterEvent::Cmd(CounterCmd::Reset) => ctx.tlm.update(|t| t.count = 0),
+                CounterEvent::Cmd(CounterCmd::Reset) => tlm!(ctx, count = 0),
                 CounterEvent::Tick => {
-                    ctx.tlm.update(|t| t.count += 1);
+                    tlm!(ctx, count += 1);
                     if ctx.tlm.count == 5 {
                         ctx.quit();
                     }

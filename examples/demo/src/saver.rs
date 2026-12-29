@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use keel_core::params::ParamChange;
 use keel_core::prelude::*;
 
-tlm! {
+telemetry! {
     pub struct SaverTlm {
         saved: u32 => "Param values in the file",
     }
@@ -52,7 +52,7 @@ impl Component for Saver {
                 return log!(ctx, WARN, "Can't read {}, so not saving: {error}", self.path.display());
             }
         };
-        ctx.tlm.update(|t| t.saved = values.len() as u32);
+        tlm!(ctx, saved = values.len() as u32);
         let mut instances = Vec::new();
 
         for event in rx {
@@ -77,7 +77,7 @@ impl Component for Saver {
                 SaverEvent::Cmd(SaverCmd::Clear) => values.clear(),
             }
             match save(&self.path, &values) {
-                Ok(()) => ctx.tlm.update(|t| t.saved = values.len() as u32),
+                Ok(()) => tlm!(ctx, saved = values.len() as u32),
                 Err(error) => {
                     log!(ctx, WARN, "Can't save to {}: {error}", self.path.display());
                 }

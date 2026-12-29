@@ -149,7 +149,7 @@ impl Component for Caller {
         let mut sent = VecDeque::with_capacity(self.in_flight);
         for _ in 0..self.in_flight {
             sent.push_back(Instant::now());
-            ctx.bus.send(self.dst, &ping);
+            send!(ctx, self.dst, ping);
         }
 
         for event in rx {
@@ -164,7 +164,7 @@ impl Component for Caller {
             }
             if times.len() + sent.len() < self.count {
                 sent.push_back(Instant::now());
-                ctx.bus.send(self.dst, &ping);
+                send!(ctx, self.dst, ping);
             }
         }
     }
@@ -200,7 +200,7 @@ impl Component for Flood {
 
     fn run(self, rx: Inbox<Self>, ctx: Context<Self>) {
         for count in 0..self.count {
-            ctx.bus.send(self.dst, &PingMsg { timestamp_us: ctx.now_us(), count });
+            send!(ctx, self.dst, PingMsg { timestamp_us: ctx.now_us(), count });
         }
         for _ in rx {}
     }
@@ -244,7 +244,7 @@ fn reporting() {
     system.shutdown();
 }
 
-tlm! {
+telemetry! {
     struct ReporterTlm {
         on: bool => "A flag",
         a: u32 => "A counter",
@@ -271,8 +271,8 @@ impl Component for Reporter {
             (1..=COUNT).for_each(call);
             let _ = self.result.send((name, start.elapsed() / COUNT));
         };
-        time("Telemetry update", &mut |n| ctx.tlm.update(|t| t.a = n));
-        time("Telemetry update with log text", &mut |n| ctx.tlm.update(|t| t.logged = n));
+        time("Telemetry update", &mut |n| tlm!(ctx, a = n));
+        time("Telemetry update with log text", &mut |n| tlm!(ctx, logged = n));
         time("Log line", &mut |n| ctx.log.write(Severity::DIAG, format!("Line {n}")));
         drop(self);
         for _ in rx {}

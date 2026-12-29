@@ -9,7 +9,7 @@ messages! {
     100 WifiUp { 1 address: String }
 }
 
-tlm! {
+telemetry! {
     pub struct WifiTlm {
         up: bool, HI "Connected: {up}" => "On the network, with an address",
     }
@@ -60,14 +60,14 @@ impl Component for Wifi {
             let up = wifi.is_up().unwrap_or(false);
             match event {
                 WifiEvent::Check if up && !ctx.tlm.up => {
-                    ctx.tlm.update(|t| t.up = true);
+                    tlm!(ctx, up = true);
                     if let Ok(info) = wifi.sta_netif().get_ip_info() {
                         let address = info.ip.to_string();
                         log!(ctx, HI, "Address: {address}");
-                        ctx.bus.send(ALL_NODES, &WifiUp { address });
+                        send!(ctx, ALL_NODES, WifiUp { address });
                     }
                 }
-                WifiEvent::Check => ctx.tlm.update(|t| t.up = up),
+                WifiEvent::Check => tlm!(ctx, up = up),
                 WifiEvent::Retry if !up => {
                     if let Err(error) = wifi.connect() {
                         log!(ctx, WARN, "Can't join {}: {error}", self.name);

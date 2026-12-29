@@ -7,7 +7,7 @@ params! {
     }
 }
 
-tlm! {
+telemetry! {
     pub struct PongerTlm {
         active: bool, HI "Replying to pings: {active}" => "Replying to pings",
         replies: u32 => "Pongs sent",
@@ -40,10 +40,10 @@ impl Component for Ponger {
         for event in rx {
             match event {
                 PongerEvent::Cmd(PongerCmd::Start) => {
-                    ctx.tlm.update(|t| t.active = true);
+                    tlm!(ctx, active = true);
                 }
                 PongerEvent::Cmd(PongerCmd::Stop) => {
-                    ctx.tlm.update(|t| t.active = false);
+                    tlm!(ctx, active = false);
                 }
                 PongerEvent::Ping(ping) => {
                     if !ctx.tlm.active {
@@ -54,8 +54,8 @@ impl Component for Ponger {
                         timestamp_us: ctx.now_us(),
                         count: ping.count.wrapping_add(ctx.params().step),
                     };
-                    if ctx.bus.send(ping.src, &pong) {
-                        ctx.tlm.update(|t| t.replies += 1);
+                    if send!(ctx, ping.src, pong) {
+                        tlm!(ctx, replies += 1);
                     }
                 }
             }

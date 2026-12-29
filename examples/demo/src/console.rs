@@ -415,7 +415,7 @@ mod tests {
     use keel_core::tlm::Tlm;
     use crate::history::LIMIT;
 
-    tlm! {
+    telemetry! {
         struct TestTlm {
             on: bool, WARN "On: {on}" => "Flag",
             n: u32, LO "Count {n}, reading {x}" => "Count",

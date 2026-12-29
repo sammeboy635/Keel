@@ -29,7 +29,7 @@ params! {
     }
 }
 
-tlm! {
+telemetry! {
     pub struct CounterTlm {
         count: u32, HI "Counted to {count}" => "Counts so far",
     }
@@ -58,9 +58,9 @@ impl Component for Counter {
     fn run(self, rx: Inbox<Self>, mut ctx: Context<Self>) {
         for event in rx {
             match event {
-                CounterEvent::Cmd(CounterCmd::Reset) => ctx.tlm.update(|t| t.count = 0),
+                CounterEvent::Cmd(CounterCmd::Reset) => tlm!(ctx, count = 0),
                 CounterEvent::Tick => {
-                    ctx.tlm.update(|t| t.count += 1);
+                    tlm!(ctx, count += 1);
                     if ctx.tlm.count == 5 {
                         ctx.quit();
                     }
@@ -115,11 +115,17 @@ cargo run -p keel-demo    # then open http://127.0.0.1:8080
 | Declare | To get |
 |---|---|
 | `params!` | settings with a default and a range that can be changed while running |
-| `tlm!` | the component's current state, readable from anywhere; a value can also write a log line when it changes |
+| `telemetry!` | the component's current state, readable from anywhere; a value can also write a log line when it changes |
 | `commands!` | what an operator can tell it to do, with parsing and help |
 | `events!` | everything its loop reacts to |
 | `messages!` | what components send each other, as proto3 |
 | `field_type!` | your own type for a field, such as `Meters(f64)`, sent as the type inside |
+
+| Inside `run` | To |
+|---|---|
+| `log!(ctx, WARN, "Can't send: {error}")` | write a log line |
+| `tlm!(ctx, sent += 1, last_ping = count)` | change telemetry; for more than `=` or `+=`, there's `ctx.tlm.update` |
+| `send!(ctx, id, message)` | send a message to a node, or to all of them with `ALL_NODES` |
 
 What a component lists in `events!` decides what it's sent:
 
@@ -140,7 +146,7 @@ What a component lists in `events!` decides what it's sent:
 
 ## The bus
 
-Instances send each other messages by node ID with `ctx.bus.send(id, &message)`. Sending to 0 (`ALL_NODES`) reaches every other node. List a message in `events!` to receive it: `Ping(PingMsg) from bus` arrives with its fields and who sent it, `ping.count` and `ping.src`. An instance on node 0 hears everything but can't send.
+Instances send each other messages by node ID with `send!(ctx, id, message)`. Sending to 0 (`ALL_NODES`) reaches every other node. List a message in `events!` to receive it: `Ping(PingMsg) from bus` arrives with its fields and who sent it, `ping.count` and `ping.src`. An instance on node 0 hears everything but can't send.
 
 Everything a component sends is a `Message`, whether it goes to another component, the log, or telemetry: who sent it and when, where it's going, and its contents as proto3. `message.decode::<PingMsg>()` reads the contents, or gives `None` if it's something else.
 

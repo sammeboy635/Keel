@@ -43,7 +43,7 @@ impl Component for Prober {
                 ProberEvent::Tick => {
                     count += 1;
                     sent = ctx.now_us();
-                    ctx.bus.send(self.ponger, &PingMsg { timestamp_us: sent, count });
+                    send!(ctx, self.ponger, PingMsg { timestamp_us: sent, count });
                     log!(ctx, LO, "Sent ping #{count}");
                 }
                 ProberEvent::Pong(pong) => {

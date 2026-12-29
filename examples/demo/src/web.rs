@@ -17,7 +17,7 @@ const PERIOD: Duration = Duration::from_millis(50);
 /// Updates a browser can fall behind by before it's disconnected. It then reconnects.
 const BACKLOG: usize = 100;
 
-tlm! {
+telemetry! {
     pub struct WebTlm {
         viewers: u32 => "Browsers showing live data",
     }
@@ -110,7 +110,7 @@ impl Component for Web {
                         thread::spawn(move || serve(&stream, port, self.pages, &web, &console));
                     }
                     feed.send_news(&mut viewers);
-                    ctx.tlm.update(|t| t.viewers = viewers.len() as u32);
+                    tlm!(ctx, viewers = viewers.len() as u32);
                 }
             }
         }

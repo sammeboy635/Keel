@@ -5,9 +5,9 @@ Everything a component sends is a `Message`. It goes through one of two threads,
 ```mermaid
 flowchart TD
     subgraph sends [A component sends]
-        send["ctx.bus.send(…)"]
+        send["send!(…)"]
         line["log!(…)"]
-        tlm["ctx.tlm.update(…)"]
+        tlm["tlm!(…)"]
         param[a param is set]
     end
 
@@ -28,7 +28,7 @@ flowchart TD
 
 If the answer is no, the component stays asleep. `Msg(Message)` says yes to every message sent to it on the bus, and `Recorded(Message)` to everything in the log.
 
-- **The bus is for telling components things.** It delivers what `ctx.bus.send` sends to a component, or to all of them. It tells every component that listed `ParamChange` when a param is set.
+- **The bus is for telling components things.** It delivers what `send!` sends to a component, or to all of them. It tells every component that listed `ParamChange` when a param is set.
 - **A component can listen to just one node.** With `Position(GnssPosition) from NavigatorParams.gnss`, the bus thread also checks who sent it. When that param changes, the component tells the bus the new ID. If it never changes, it can be a field of the component: `from Navigator.gnss`. See [`examples/follow`](../examples/follow).
 - **The log is for recording.** It gets log lines, telemetry, and a copy of everything on the bus.
 - **What's meant for one component**, such as its timers and commands, goes straight to it.

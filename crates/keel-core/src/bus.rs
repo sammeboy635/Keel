@@ -162,6 +162,20 @@ impl Port {
     }
 }
 
+/// Sends a message to one node, or to every other node with `ALL_NODES`:
+/// `send!(ctx, ALL_NODES, Position { latitude, longitude })`.
+///
+/// `ctx` is the `Context`. The message is only borrowed, so it can still be used afterwards.
+/// Returns the same as `Port::send`: whether the bus took it.
+#[macro_export]
+macro_rules! send {
+    ($ctx:expr, $to:expr, $message:expr $(,)?) => {
+        $ctx.bus.send($to, &$message)
+    };
+}
+
+pub use send;
+
 /// Owns the thread that routes messages.
 pub struct Bus {
     tx: Sender<BusMsg>,

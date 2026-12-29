@@ -1,6 +1,6 @@
 //! Declarative telemetry: the current state of every instance, always readable.
 //!
-//! `ctx.tlm.update` changes a component's telemetry and, if anything is different, sends the whole
+//! `tlm!` changes a component's telemetry and, if anything is different, sends the whole
 //! table as one message.
 //! The console keeps the latest from each instance.
 
@@ -10,7 +10,7 @@ use super::log::Emitter;
 use super::messages::To;
 use super::schema::Schema;
 
-/// A component's telemetry. Implemented by `tlm!`.
+/// A component's telemetry. Implemented by `telemetry!`.
 pub trait TlmTable: Default + Clone + Send + 'static {
     /// Its name and fields.
     const SCHEMA: Schema;
@@ -87,12 +87,26 @@ impl<T> Deref for Tlm<T> {
     }
 }
 
+/// Changes one or more telemetry fields together, and sends them if any is different:
+/// `tlm!(ctx, sent += 1, last_ping = count)`.
+///
+/// `ctx` is the `Context`. For anything else, such as an `if` or a value that needs another
+/// telemetry field, use `ctx.tlm.update`.
+#[macro_export]
+macro_rules! tlm {
+    ($ctx:expr, $( $field:ident $op:tt $value:expr ),+ $(,)?) => {
+        $ctx.tlm.update(|t| { $( t.$field $op $value; )+ })
+    };
+}
+
+pub use tlm;
+
 /// Declare a component's telemetry in one place, one line per value:
 ///
 /// ```
 /// use keel_core::prelude::*;
 ///
-/// tlm! {
+/// telemetry! {
 ///     pub struct PingerTlm {
 ///         running: bool, HI "Running: {running}" => "Automatic pinging is on",
 ///         received: u32, LO "Received pong: {last_pong}" => "Pongs received",
@@ -110,7 +124,7 @@ impl<T> Deref for Tlm<T> {
 /// `<instance>.<field>`: keep them stable. They become a proto3 message with fields numbered
 /// from 1 in order, so add new ones at the end.
 #[macro_export]
-macro_rules! tlm {
+macro_rules! telemetry {
     (@log) => { None };
     (@log $sev:ident) => { Some($crate::entry::Severity::$sev) };
     ($vis:vis struct $name:ident {
@@ -131,7 +145,7 @@ macro_rules! tlm {
                         name: stringify!($field),
                         ty: <$ty as $crate::schema::Field>::TYPE,
                         doc: $doc,
-                        log: $crate::tlm!(@log $( $sev )?),
+                        log: $crate::telemetry!(@log $( $sev )?),
                     },
                 )*]),
             };
@@ -160,4 +174,4 @@ macro_rules! tlm {
     };
 }
 
-pub use tlm;
+pub use telemetry;

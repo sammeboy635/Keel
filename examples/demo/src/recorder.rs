@@ -20,7 +20,7 @@ params! {
     }
 }
 
-tlm! {
+telemetry! {
     pub struct RecorderTlm {
         recording: bool, HI "Recording: {recording}" => "Writing to a file",
         records: u64 => "Messages, log lines, and telemetry updates in this file",
@@ -112,10 +112,7 @@ impl Component for Recorder {
                 }
                 RecorderEvent::Flush => recording.as_mut().map_or(Ok(()), |r| {
                     // Only here: an update for every record would itself be recorded, forever.
-                    ctx.tlm.update(|t| {
-                        t.records = r.records;
-                        t.bytes = r.mcap.bytes();
-                    });
+                    tlm!(ctx, records = r.records, bytes = r.mcap.bytes());
                     r.mcap.flush()
                 }),
             };
@@ -123,7 +120,7 @@ impl Component for Recorder {
                 recording = None;
                 failed(&ctx, error);
             }
-            ctx.tlm.update(|t| t.recording = recording.is_some());
+            tlm!(ctx, recording = recording.is_some());
         }
         // Shut down before it was decided.
         if let Some(held) = held.filter(|_| ctx.params().enabled) {

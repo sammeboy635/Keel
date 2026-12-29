@@ -1,6 +1,6 @@
 //! Components and the named instances that run them.
 //!
-//! A component type declares what it can do (`params!`, `tlm!`, `commands!`, `events!`) and never
+//! A component type declares what it can do (`params!`, `telemetry!`, `commands!`, `events!`) and never
 //! names itself. `System::spawn` gives each instance its name, node ID, thread, and channel,
 //! and connects it to the bus, the log, and the instances that reach others.
 

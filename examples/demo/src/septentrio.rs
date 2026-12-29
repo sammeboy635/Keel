@@ -18,7 +18,7 @@ params! {
     }
 }
 
-tlm! {
+telemetry! {
     pub struct SeptentrioTlm {
         fix: String, HI "Fix: {fix}" => "Kind of position the receiver has",
         satellites: u32 => "Satellites used",
@@ -92,7 +92,7 @@ impl Component for Septentrio {
                     }
                 }
             }
-            ctx.tlm.update(|t| t.receiver = link.status().to_string());
+            tlm!(ctx, receiver = link.status().to_string());
         }
     }
 }
@@ -112,11 +112,8 @@ fn handle_block(block: Result<SbfFrame, SbfError>, ctx: &mut Context<Septentrio>
     match block.map(|frame| frame.body) {
         Ok(SbfBody::PvtGeodetic(pvt)) => publish_position(&pvt, ctx),
         Ok(SbfBody::AttEuler(att)) => publish_attitude(&att, ctx),
-        Ok(_) => ctx.tlm.update(|t| t.blocks += 1),
-        Err(_) => ctx.tlm.update(|t| {
-            t.blocks += 1;
-            t.undecoded += 1;
-        }),
+        Ok(_) => tlm!(ctx, blocks += 1),
+        Err(_) => tlm!(ctx, blocks += 1, undecoded += 1),
     }
 }
 
@@ -135,7 +132,7 @@ fn publish_position(pvt: &SbfPvtGeodetic, ctx: &mut Context<Septentrio>) {
         }
     });
     if let Some(position) = position {
-        ctx.bus.send(ALL_NODES, &position);
+        send!(ctx, ALL_NODES, position);
     }
 }
 
@@ -148,7 +145,7 @@ fn publish_attitude(att: &SbfAttEuler, ctx: &mut Context<Septentrio>) {
         }
     });
     if let Some(attitude) = attitude {
-        ctx.bus.send(ALL_NODES, &attitude);
+        send!(ctx, ALL_NODES, attitude);
     }
 }
 

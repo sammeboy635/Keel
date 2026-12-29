@@ -10,7 +10,7 @@ params! {
     }
 }
 
-tlm! {
+telemetry! {
     pub struct PingerTlm {
         limit_stops: u32, HI "Reached max_pings: {sent_this_run} sent" => "Times max_pings stopped it",
         running: bool, HI "Running: {running}" => "Automatic pinging is on",
@@ -50,8 +50,8 @@ impl Pinger {
             timestamp_us: ctx.now_us(),
             count,
         };
-        if ctx.bus.send(self.ponger, &msg) {
-            ctx.tlm.update(|t| t.sent += 1);
+        if send!(ctx, self.ponger, msg) {
+            tlm!(ctx, sent += 1);
         }
     }
 }
@@ -69,14 +69,11 @@ impl Component for Pinger {
             match event {
                 PingerEvent::Cmd(PingerCmd::Start) => {
                     timer.start(Duration::from_millis(ctx.params().interval_ms.into()));
-                    ctx.tlm.update(|t| {
-                        t.sent_this_run = 0;
-                        t.running = true;
-                    });
+                    tlm!(ctx, sent_this_run = 0, running = true);
                 }
                 PingerEvent::Cmd(PingerCmd::Stop) => {
                     timer.stop();
-                    ctx.tlm.update(|t| t.running = false);
+                    tlm!(ctx, running = false);
                 }
                 PingerEvent::Cmd(PingerCmd::Send { count }) => {
                     self.send_ping(&mut ctx, count);
@@ -88,20 +85,14 @@ impl Component for Pinger {
                 }
                 PingerEvent::Pong(pong) => {
                     next_count = pong.count.wrapping_add(1);
-                    ctx.tlm.update(|t| {
-                        t.received += 1;
-                        t.last_pong = pong.count;
-                    });
+                    tlm!(ctx, received += 1, last_pong = pong.count);
                 }
                 PingerEvent::Tick => {
                     self.send_ping(&mut ctx, next_count);
-                    ctx.tlm.update(|t| t.sent_this_run += 1);
+                    tlm!(ctx, sent_this_run += 1);
                     if ctx.params().max_pings > 0 && ctx.tlm.sent_this_run >= ctx.params().max_pings {
                         timer.stop();
-                        ctx.tlm.update(|t| {
-                            t.limit_stops += 1;
-                            t.running = false;
-                        });
+                        tlm!(ctx, limit_stops += 1, running = false);
                     }
                 }
             }
