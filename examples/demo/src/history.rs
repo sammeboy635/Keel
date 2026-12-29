@@ -1,0 +1,76 @@
+//! The latest log lines and bus messages, for the console and the web page.
+
+use std::collections::VecDeque;
+
+use keel_core::prelude::*;
+
+/// How many lines and messages are kept.
+pub const LIMIT: usize = 1000;
+
+/// Keeps the latest `LIMIT` lines and messages, in the order they arrived.
+///
+/// Each kind has half of that to itself, so a component that sends hundreds of messages a second
+/// doesn't push out the log lines.
+#[derive(Default)]
+pub struct History {
+    /// Each with its number, counting from 0.
+    items: VecDeque<(u64, Recorded)>,
+    messages: usize,
+    added: u64,
+}
+
+impl History {
+    pub fn add(&mut self, item: Recorded) {
+        if self.items.len() == LIMIT {
+            // Makes room by dropping its own kind, unless the other has more than its half.
+            let drop_message = if is_message(&item) {
+                self.messages >= LIMIT / 2
+            } else {
+                self.messages > LIMIT / 2
+            };
+            let oldest = self.items.iter().position(|(_, i)| is_message(i) == drop_message);
+            self.items.remove(oldest.unwrap_or(0));
+            self.messages -= usize::from(drop_message);
+        }
+        self.messages += usize::from(is_message(&item));
+        self.items.push_back((self.added, item));
+        self.added += 1;
+    }
+
+    /// How many were ever added.
+    pub fn added(&self) -> u64 {
+        self.added
+    }
+
+    /// What's still kept, from number `first` on.
+    pub fn since(&self, first: u64) -> impl Iterator<Item = &Recorded> {
+        let start = self.items.partition_point(|(number, _)| *number < first);
+        self.items.iter().skip(start).map(|(_, item)| item)
+    }
+}
+
+fn is_message(item: &Recorded) -> bool {
+    matches!(item.to, To::Node(_))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(to: To) -> Recorded {
+        Recorded { at_us: 0, source: "a", to, schema: LogPacket::SCHEMA, payload: Vec::new() }
+    }
+
+    #[test]
+    fn many_messages_do_not_push_out_lines() {
+        let mut history = History::default();
+        (0..LIMIT / 2).for_each(|_| history.add(item(To::Log)));
+        (0..LIMIT * 3).for_each(|_| history.add(item(To::Node(1))));
+        assert_eq!(history.since(0).count(), LIMIT);
+        assert_eq!(history.since(0).filter(|i| !is_message(i)).count(), LIMIT / 2);
+        // Lines use the room that messages leave, and the other way around.
+        (0..LIMIT * 3).for_each(|_| history.add(item(To::Log)));
+        assert_eq!(history.since(0).filter(|i| is_message(i)).count(), LIMIT / 2);
+        assert_eq!(history.since(history.added() - 1).count(), 1);
+    }
+}

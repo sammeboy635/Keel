@@ -1,0 +1,209 @@
+# Keel
+
+A small Rust framework for programs made of components, in the style of flight software such as NASA's cFS and F´.
+
+- **Nothing is shared.** Each component has its own thread and its own state, and handles one event at a time. There is no `Arc`, `Mutex`, or `Atomic*`.
+- **One kind of data.** Bus messages, log lines, telemetry, and param changes are all proto3 messages, so anything can be recorded, shown, or sent on in the same way.
+- **Declared, not registered.** Tables say what a component can do. Consoles, recorders, and web pages then work with every component without knowing any of them.
+- **No dependencies.** Only the standard library, and no `unsafe`.
+
+Keel is young: expect the API to change.
+
+## Use it
+
+```toml
+[dependencies]
+keel-core = { git = "https://github.com/sammeboy635/keel" }
+```
+
+It needs Rust 1.85 or later.
+
+## A component
+
+```rust
+use std::time::Duration;
+
+use keel_core::prelude::*;
+
+params! {
+    pub struct CounterParams {
+        period_ms: u32 = 500, 1..=60_000 => "Milliseconds between counts",
+    }
+}
+
+tlm! {
+    pub struct CounterTlm {
+        count: u32, HI "Counted to {count}" => "Counts so far",
+    }
+}
+
+commands! {
+    pub enum CounterCmd {
+        1 Reset => "Start again from 0",
+    }
+}
+
+events! {
+    pub enum CounterEvent {
+        Cmd(CounterCmd),
+        ParamChanged(&'static str),
+        Tick,
+    }
+}
+
+struct Counter;
+
+impl Component for Counter {
+    type Event = CounterEvent;
+    type Params = CounterParams;
+    type Tlm = CounterTlm;
+
+    fn run(self, rx: Inbox<Self>, mut ctx: Context<Self>) {
+        let timer = ctx.timer(|| CounterEvent::Tick);
+        let start = |ctx: &Context<Self>| {
+            timer.every(Duration::from_millis(ctx.params().period_ms.into()));
+        };
+        start(&ctx);
+        for event in rx {
+            match event {
+                CounterEvent::Cmd(CounterCmd::Reset) => ctx.tlm.update(|t| t.count = 0),
+                CounterEvent::ParamChanged(_) => start(&ctx),
+                CounterEvent::Tick => {
+                    ctx.tlm.update(|t| t.count += 1);
+                    if ctx.tlm.count == 5 {
+                        ctx.quit();
+                    }
+                }
+            }
+        }
+    }
+}
+```
+
+Start it with a name and a node ID:
+
+```rust
+fn main() {
+    let mut system = System::new(Clock::os());
+    system.spawn("counter", 1, Counter);
+    system.wait();
+    system.shutdown();
+}
+```
+
+Keel itself prints nothing. [`examples/counter`](examples/counter/src/main.rs) is this program with a small component that prints the log:
+
+```sh
+cargo run -p keel-counter
+```
+
+## Messages between components
+
+[`examples/ping-pong`](examples/ping-pong) has two pingers and a ponger that answers them. It's the place to see `messages!`, commands, and two instances of one component:
+
+```sh
+cargo run -p keel-ping-pong
+```
+
+## The demo
+
+[`examples/demo`](examples/demo) is a whole app: a console, a live web page, MCAP recordings, saved params, health checks, a GNSS receiver, and an IMU. Each is an ordinary component that you can copy into your own project.
+
+```sh
+cargo run -p keel-demo    # then open http://127.0.0.1:8080
+```
+
+## The tables
+
+| Declare | To get |
+|---|---|
+| `params!` | settings with a default and a range that can be changed while running |
+| `tlm!` | the component's current state, readable from anywhere; a value can also write a log line when it changes |
+| `commands!` | what an operator can tell it to do, with parsing and help |
+| `events!` | everything its loop reacts to |
+| `messages!` | what components send each other, as proto3 |
+
+What a component lists in `events!` decides what it's sent:
+
+| Event | Arrives when |
+|---|---|
+| `Cmd(MyCmd)` | an operator sends a command (required) |
+| `Msg(Frame)` | another node sends it a message |
+| `ParamChanged(&'static str)` | one of its params was set |
+| `Recorded(Recorded)` | any component sends anything |
+| `Instance(Handle)` | another instance exists, once for each |
+| any other name | the component's own timers, sources, and threads send it |
+
+## The bus
+
+Instances send each other messages by node ID with `ctx.bus.send(id, &message)`. Sending to 0 (`ALL_NODES`) reaches every other node. An instance on node 0 hears everything but can't send.
+
+Frames cross the bus as encoded proto3, declared as `Frame` in [`bus.rs`](crates/keel-core/src/bus.rs), so a network or serial link could carry them as they are. No such link exists yet.
+
+## Features that work on every component
+
+A feature is an ordinary component. What it lists in `events!` decides what it can do:
+
+| Event | Gives it | Example |
+|---|---|---|
+| `Recorded(Recorded)` | everything any component sends | [recorder](examples/demo/src/recorder.rs), [console](examples/demo/src/console.rs), [web](examples/demo/src/web.rs) |
+| `Instance(Handle)` | a handle to every other instance | [health](examples/demo/src/health.rs), [saver](examples/demo/src/saver.rs), [console](examples/demo/src/console.rs), [web](examples/demo/src/web.rs) |
+
+`handle.call(|host| ...)` runs a function on that instance's own thread, between its events, where it can read and set params (`host.params`, `host.set_param`). It returns `false` if the instance has stopped. `handle.command(&["send", "5"])` sends it a command, as if typed; `handle.commands` lists them. Neither waits, so a hung component can't hang the feature too. The components being reached need no code for any of this.
+
+## Devices
+
+A device is an ordinary component that owns the port and turns its data into messages. How it reads depends on the device:
+
+- **It answers when asked** (most I2C and SPI sensors): read it on a `ctx.timer` event.
+- **It sends when it wants** (serial, UDP): `ctx.source(move || read(&mut port).map(MyEvent::Received), MyEvent::Stopped)`. The closure can wait, because it runs on its own thread. An error is logged, ends it, and sends `Stopped`. Dropping the `Source` it returns ends it too.
+
+The demo's [GNSS receiver](examples/demo/src/septentrio.rs) and [IMU](examples/demo/src/iim.rs) are examples of the second kind.
+
+## Clock and timer limits
+
+`System::new` takes a `Clock`. With `Clock::os()`, the timer thread sleeps until the next timer is due. To run on your own hardware timer, pass `Clock { now_us, wait_tick: Some(wait_tick) }`: `now_us` reads the time and `wait_tick` blocks until the next tick.
+
+With either clock:
+
+- **Lateness doesn't build up with `every`,** but it does if you re-arm with `after`. Periods missed entirely are skipped, not sent in a burst.
+- **A timer event waits its turn in the inbox.** The component handles it once the OS runs its thread and earlier events are done. Work that needs microsecond timing belongs in an interrupt handler or driver.
+- **`now_us` must never go backwards.** Otherwise timers fire late.
+
+With `Clock::os()`, timers are as late as the OS wakes the thread. macOS wakes longer sleeps later: about 2 ms late for a 10 ms timer, up to 5 ms for a 50 ms sleep. Measure your own target with the demo's [performance test](examples/demo#build-and-test).
+
+With your own `wait_tick`:
+
+- **The tick rate limits timer precision.** Timers are only checked on a tick, so one can fire up to a full tick late, and at most once per tick.
+- **The timer thread wakes on every tick,** even when no timer is running.
+- **If ticks stop, timers stop.** Nothing reports this yet. Commands and messages still work, and so does shutdown.
+- **`wait_tick` must really block.** Otherwise the timer thread uses a whole CPU core.
+
+## Layout
+
+The library is one crate, [`crates/keel-core`](crates/keel-core). In it:
+
+| File | Contents |
+|---|---|
+| `src/prelude.rs` | what a component normally needs |
+| `src/system.rs` | `Component`, `Context`, `System`: instances, wiring, and shutdown |
+| `src/bus.rs` | `Frame`, `Port`, and the thread that routes frames |
+| `src/log.rs` | `ctx.log`, and the stream of everything sent (`Recorded`) |
+| `src/params.rs`, `tlm.rs`, `commands.rs`, `events.rs`, `messages.rs` | the tables |
+| `src/handle.rs` | `Handle`: reaches another instance |
+| `src/timer.rs`, `clock.rs` | timers, and where time comes from |
+| `src/entry.rs` | `Severity`, `LogPacket` |
+| `src/schema.rs`, `proto_wire.rs` | field types, message descriptions, and the wire format |
+| `src/error.rs` | `Malformed` (bad bytes) and `Rejected` (a refused command or param) |
+
+## Test
+
+```sh
+cargo test                # the library and the small examples
+cargo test --workspace    # and the demo
+cargo doc --open
+```
+
+## License
+
+[MIT + No Capture (MITNC-1.1)](LICENSE): MIT-style rights for everyone except AI labs that train on public work and then restrict public research or keep their best models to a chosen few. It is source-available, not OSI open source.

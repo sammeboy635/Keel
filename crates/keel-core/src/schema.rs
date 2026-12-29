@@ -1,0 +1,266 @@
+//! Field types, and descriptions of messages that let the console and other tools read any
+//! of them. `messages!` and `tlm!` generate the descriptions.
+
+use std::fmt;
+
+use super::entry::Severity;
+use super::error::Malformed;
+use super::proto_wire::{Fields, Wire};
+
+/// The proto3 type of a field.
+#[derive(Debug, Clone, Copy)]
+pub enum FieldType {
+    /// `f64`
+    Double,
+    /// `u64`
+    Uint64,
+    /// `bool`
+    Bool,
+    /// `String`
+    String,
+    /// `Vec<u8>`
+    Bytes,
+    /// `u32`
+    Uint32,
+    /// The name of each number, from 0.
+    Enum(&'static [&'static str]),
+}
+
+/// A Rust type that can be a message field.
+pub trait Field: Default {
+    /// Its proto3 type.
+    const TYPE: FieldType;
+
+    /// The value as it's sent.
+    fn to_wire(&self) -> Wire<'_>;
+    /// `None` if `wire` isn't a value of this type.
+    fn from_wire(wire: Wire) -> Option<Self>;
+}
+
+macro_rules! fields {
+    ($( $rust:ty: $ty:expr, |$v:ident| $to:expr, $from:pat => $value:expr; )*) => {
+        $(
+            impl Field for $rust {
+                const TYPE: FieldType = $ty;
+
+                fn to_wire(&self) -> Wire<'_> {
+                    let $v = self;
+                    $to
+                }
+
+                fn from_wire(wire: Wire) -> Option<Self> {
+                    match wire {
+                        $from => $value,
+                        _ => None,
+                    }
+                }
+            }
+        )*
+    };
+}
+
+fields! {
+    u32: FieldType::Uint32, |v| Wire::Varint((*v).into()), Wire::Varint(v) => v.try_into().ok();
+    u64: FieldType::Uint64, |v| Wire::Varint(*v), Wire::Varint(v) => Some(v);
+    bool: FieldType::Bool, |v| Wire::Varint((*v).into()), Wire::Varint(v) => Some(v != 0);
+    f64: FieldType::Double, |v| Wire::Fixed64(v.to_bits()), Wire::Fixed64(v) => Some(f64::from_bits(v));
+    String: FieldType::String, |v| Wire::Bytes(v.as_bytes()), Wire::Bytes(v) => String::from_utf8(v.into()).ok();
+    Vec<u8>: FieldType::Bytes, |v| Wire::Bytes(v), Wire::Bytes(v) => Some(v.into());
+    Severity: FieldType::Enum(Severity::NAMES), |v| Wire::Varint(*v as u64), Wire::Varint(v) => Severity::from_number(v);
+}
+
+/// A field's value, whatever its type.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Value {
+    /// A whole number, or the number of an enum value.
+    Uint(u64),
+    /// A number with a fraction.
+    Float(f64),
+    /// On or off.
+    Bool(bool),
+    /// Text, or bytes as hex.
+    Text(String),
+}
+
+impl fmt::Display for Value {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Uint(v) => v.fmt(f),
+            Self::Float(v) => v.fmt(f),
+            Self::Bool(v) => v.fmt(f),
+            Self::Text(v) => v.fmt(f),
+        }
+    }
+}
+
+impl From<u32> for Value {
+    fn from(v: u32) -> Self {
+        Self::Uint(v.into())
+    }
+}
+
+impl From<String> for Value {
+    fn from(v: String) -> Self {
+        Self::Text(v)
+    }
+}
+
+impl From<Severity> for Value {
+    fn from(v: Severity) -> Self {
+        Self::Text(v.name().to_string())
+    }
+}
+
+impl From<bool> for Value {
+    fn from(v: bool) -> Self {
+        Self::Bool(v)
+    }
+}
+
+/// Describes one field of a message.
+#[derive(Debug, Clone, Copy)]
+pub struct FieldDef {
+    /// Its proto3 field number.
+    pub number: u32,
+    /// Name as declared.
+    pub name: &'static str,
+    /// Its proto3 type.
+    pub ty: FieldType,
+    /// Telemetry only: what it means.
+    pub doc: &'static str,
+    /// Telemetry only: the severity of the line a change writes to the log, if it writes one.
+    pub log: Option<Severity>,
+}
+
+impl FieldDef {
+    /// The value in `wire`, or the default if the field wasn't sent.
+    fn value(&self, wire: Option<Wire>) -> Result<Value, Malformed> {
+        fn read<T: Field>(wire: Option<Wire>) -> Result<T, Malformed> {
+            wire.map_or(Ok(T::default()), |w| T::from_wire(w).ok_or(Malformed))
+        }
+        Ok(match self.ty {
+            FieldType::Double => Value::Float(read(wire)?),
+            FieldType::Bool => Value::Bool(read(wire)?),
+            FieldType::String => Value::Text(read(wire)?),
+            FieldType::Bytes => Value::Text(hex(&read::<Vec<u8>>(wire)?)),
+            FieldType::Uint32 | FieldType::Uint64 | FieldType::Enum(_) => Value::Uint(read(wire)?),
+        })
+    }
+}
+
+/// One message's name and fields.
+#[derive(Debug, Clone, Copy)]
+pub struct Schema {
+    /// The message's name, without a package.
+    pub name: &'static str,
+    /// Its fields, in the order declared.
+    pub fields: &'static [FieldDef],
+}
+
+impl Schema {
+    /// The value of every field, in order.
+    pub fn decode(&self, payload: &[u8]) -> Result<Vec<Value>, Malformed> {
+        let sent = Fields(payload).collect::<Result<Vec<_>, _>>()?;
+        let find = |number| sent.iter().rev().find(|(n, _)| *n == number);
+        let fields = self.fields.iter();
+        fields
+            .map(|f| f.value(find(f.number).map(|(_, wire)| *wire)))
+            .collect()
+    }
+
+    /// `name=value` for every field.
+    pub fn format(&self, payload: &[u8]) -> String {
+        let Ok(values) = self.decode(payload) else {
+            return "(malformed)".to_string();
+        };
+        let fields = self.fields.iter().zip(values);
+        let texts: Vec<_> = fields.map(|(f, v)| format!("{}={v}", f.name)).collect();
+        texts.join("  ")
+    }
+
+    /// The encoded `google.protobuf.FileDescriptorSet` for this message, as `protoc` would
+    /// make it. The field numbers are from `google/protobuf/descriptor.proto`.
+    pub fn descriptor_set(&self, package: &str) -> Vec<u8> {
+        let mut message = Vec::new();
+        text(self.name).put(1, &mut message);
+        for field in self.fields {
+            let enum_name = format!("{}_enum", field.name);
+            let mut type_name = String::new();
+            let ty = match field.ty {
+                FieldType::Double => 1,
+                FieldType::Uint64 => 4,
+                FieldType::Bool => 8,
+                FieldType::String => 9,
+                FieldType::Bytes => 12,
+                FieldType::Uint32 => 13,
+                FieldType::Enum(names) => {
+                    // Declared inside the message.
+                    type_name = format!(".{package}.{}.{enum_name}", self.name);
+                    let mut def = encode(&[(1, text(&enum_name))]);
+                    for (number, name) in (0..).zip(names) {
+                        let value = encode(&[(1, text(name)), (2, Wire::Varint(number))]);
+                        Wire::Bytes(&value).put(2, &mut def);
+                    }
+                    Wire::Bytes(&def).put(4, &mut message);
+                    14
+                }
+            };
+            let def = encode(&[
+                (1, text(field.name)),
+                (3, Wire::Varint(field.number.into())),
+                (4, Wire::Varint(1)), // LABEL_OPTIONAL
+                (5, Wire::Varint(ty)),
+                (6, text(&type_name)),
+            ]);
+            Wire::Bytes(&def).put(2, &mut message);
+        }
+        let file = encode(&[
+            (1, text(&format!("{package}/{}.proto", self.name))),
+            (2, text(package)),
+            (4, Wire::Bytes(&message)),
+            (12, text("proto3")),
+        ]);
+        encode(&[(1, Wire::Bytes(&file))])
+    }
+}
+
+fn text(value: &str) -> Wire<'_> {
+    Wire::Bytes(value.as_bytes())
+}
+
+fn encode(fields: &[(u32, Wire)]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (number, value) in fields {
+        value.put(*number, &mut out);
+    }
+    out
+}
+
+/// Space-separated hex, for wire dumps.
+pub fn hex(bytes: &[u8]) -> String {
+    let bytes: Vec<_> = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    bytes.join(" ")
+}
+
+/// Numbers fields from 1 in order. Used by `tlm!`.
+pub const fn number<const N: usize>(mut fields: [FieldDef; N]) -> [FieldDef; N] {
+    let mut i = 0;
+    while i < N {
+        fields[i].number = i as u32 + 1;
+        i += 1;
+    }
+    fields
+}
+
+/// Fails to compile if a number is used twice. Used by the declaration macros.
+pub const fn check_unique(numbers: &[u32]) {
+    let mut i = 0;
+    while i < numbers.len() {
+        let mut j = i + 1;
+        while j < numbers.len() {
+            assert!(numbers[i] != numbers[j], "duplicate number");
+            j += 1;
+        }
+        i += 1;
+    }
+}

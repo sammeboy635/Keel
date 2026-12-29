@@ -1,0 +1,253 @@
+//! Declarative parameters.
+//!
+//! Each component owns its plain `params!` struct; everyone else reads and changes it with
+//! `Handle::call`, which runs on the component's thread, so nothing is shared.
+
+use std::any::type_name;
+use std::fmt::Debug;
+use std::ops::RangeInclusive;
+
+use super::entry::Severity;
+use super::error::Rejected;
+use super::schema::Value;
+
+crate::messages! {
+    /// Sent by a component when one of its params is set.
+    0 ParamChange {
+        1 name: String,
+        2 value: String,
+    }
+}
+
+/// A type that a param can have.
+pub trait ParamType: Clone + PartialOrd + Debug + Into<Value> + 'static {
+    /// Range used when a parameter doesn't declare one. `None` allows everything.
+    const FULL: Option<RangeInclusive<Self>>;
+
+    /// Reads what an operator typed; `None` if it isn't a value of this type.
+    fn parse(raw: &str) -> Option<Self>;
+}
+
+impl ParamType for u32 {
+    const FULL: Option<RangeInclusive<Self>> = Some(u32::MIN..=u32::MAX);
+
+    fn parse(raw: &str) -> Option<Self> {
+        raw.parse().ok()
+    }
+}
+
+impl ParamType for bool {
+    const FULL: Option<RangeInclusive<Self>> = Some(false..=true);
+
+    fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "true" | "1" | "on" | "yes" => Some(true),
+            "false" | "0" | "off" | "no" => Some(false),
+            _ => None,
+        }
+    }
+}
+
+impl ParamType for Severity {
+    const FULL: Option<RangeInclusive<Self>> = Some(Severity::DIAG..=Severity::FATAL);
+
+    fn parse(raw: &str) -> Option<Self> {
+        Severity::parse(raw)
+    }
+}
+
+/// One word, or nothing, because that's what can be typed in the console.
+impl ParamType for String {
+    const FULL: Option<RangeInclusive<Self>> = None;
+
+    fn parse(raw: &str) -> Option<Self> {
+        (!raw.contains(char::is_whitespace)).then(|| raw.to_string())
+    }
+}
+
+/// Describes a range for the operator.
+pub fn range_text<T: ParamType>(range: Option<RangeInclusive<T>>) -> String {
+    range.map_or("any word".to_string(), |range| format!("{range:?}"))
+}
+
+/// Reads a param's new value: `raw` checked against `range`, or `default` without one.
+pub fn new_value<T: ParamType>(
+    raw: Option<&str>,
+    default: T,
+    range: Option<RangeInclusive<T>>,
+) -> Result<T, Rejected> {
+    let Some(raw) = raw else { return Ok(default) };
+    let Some(value) = T::parse(raw) else {
+        return Err(Rejected(format!(
+            "Invalid {} value: {raw}",
+            type_name::<T>().rsplit("::").next().unwrap_or_default()
+        )));
+    };
+    match range {
+        Some(range) if !range.contains(&value) => {
+            Err(Rejected(format!("Value out of range [{range:?}]")))
+        }
+        _ => Ok(value),
+    }
+}
+
+/// The error for a param that doesn't exist.
+pub fn unknown(name: &str) -> Rejected {
+    Rejected(format!("Unknown parameter: {name}"))
+}
+
+/// One param as it is now.
+#[derive(Debug, Clone)]
+pub struct ParamInfo {
+    /// Name as declared.
+    pub name: &'static str,
+    /// What it's set to.
+    pub value: Value,
+    /// What it starts as, and what a reset gives.
+    pub default: Value,
+    /// What it can be, such as `1..=100`.
+    pub range: String,
+    /// What it does.
+    pub doc: &'static str,
+}
+
+/// A component's params. Implemented by `params!`.
+pub trait ParamTable {
+    /// Every param, in the order declared.
+    fn list(&self) -> Vec<ParamInfo>;
+    /// Sets `name` to `raw`, or to its default if that is `None`. `Ok(false)` if there's no
+    /// such param.
+    fn set(&mut self, name: &str, raw: Option<&str>) -> Result<bool, Rejected>;
+}
+
+impl ParamTable for () {
+    fn list(&self) -> Vec<ParamInfo> {
+        Vec::new()
+    }
+
+    fn set(&mut self, _: &str, _: Option<&str>) -> Result<bool, Rejected> {
+        Ok(false)
+    }
+}
+
+/// Declare a component's parameters in one place, one line per parameter:
+///
+/// ```
+/// use keel_core::prelude::*;
+///
+/// params! {
+///     pub struct PingerParams {
+///         interval_ms: u32 = 1000, 0..=60_000 => "Milliseconds between pings",
+///         log_wire: bool = false => "Dump raw proto3 bytes",
+///     }
+/// }
+/// ```
+///
+/// Each line is a struct field with its default, then an optional inclusive range (the
+/// type's full range if omitted). Field names are part of the ground interface, as
+/// `<instance>.<field>`: keep them stable. A default outside its range is a compile error.
+///
+/// Each name is also a constant, such as `PingerParams::interval_ms`, for `ParamChanged`.
+///
+/// Types can be `u32`, `bool`, `Severity`, or `String`, which holds one word and has no range.
+#[macro_export]
+macro_rules! params {
+    (@range $ty:ty) => { <$ty as $crate::params::ParamType>::FULL };
+    (@range $ty:ty, $range:expr) => { Some($range) };
+    ($vis:vis struct $name:ident { $(
+        $field:ident : $ty:ty = $default:expr $( , $range:expr )? => $doc:literal
+    ),* $(,)? }) => {
+        #[derive(Debug, Clone)]
+        $vis struct $name {
+            $( #[doc = $doc] pub $field: $ty, )*
+        }
+
+        /// Each param's name, to compare with the one in `ParamChanged`.
+        #[allow(non_upper_case_globals, dead_code)]
+        impl $name {
+            $( pub const $field: &'static str = stringify!($field); )*
+        }
+
+        impl Default for $name {
+            fn default() -> Self {
+                Self { $( $field: $default, )* }
+            }
+        }
+
+        $( $(
+            const _: () = {
+                let default: $ty = $default;
+                let range: ::std::ops::RangeInclusive<$ty> = $range;
+                // As numbers, because only those can be compared while compiling.
+                let [start, default, end] = [*range.start() as u64, default as u64, *range.end() as u64];
+                assert!(
+                    start <= default && default <= end,
+                    concat!("default of ", stringify!($field), " is outside its range"),
+                );
+            };
+        )? )*
+
+        impl $crate::params::ParamTable for $name {
+            fn list(&self) -> Vec<$crate::params::ParamInfo> {
+                let default = Self::default();
+                vec![$(
+                    $crate::params::ParamInfo {
+                        name: stringify!($field),
+                        value: self.$field.clone().into(),
+                        default: default.$field.into(),
+                        range: $crate::params::range_text::<$ty>($crate::params!(@range $ty $(, $range)?)),
+                        doc: $doc,
+                    },
+                )*]
+            }
+
+            fn set(&mut self, name: &str, raw: Option<&str>) -> Result<bool, $crate::error::Rejected> {
+                match name {
+                    $(
+                        stringify!($field) => {
+                            let range = $crate::params!(@range $ty $(, $range)?);
+                            self.$field = $crate::params::new_value::<$ty>(raw, $default, range)?;
+                        }
+                    )*
+                    _ => return Ok(false),
+                }
+                Ok(true)
+            }
+        }
+    };
+}
+
+pub use params;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    crate::params! {
+        pub struct Sample {
+            port: String = String::new() => "Text",
+            n: u32 = 5, 1..=9 => "Number",
+        }
+    }
+
+    #[test]
+    fn text_params_take_any_word() {
+        let mut params = Sample::default();
+        assert_eq!(params.set("port", Some("/dev/ttyUSB0")), Ok(true));
+        assert_eq!(params.port, "/dev/ttyUSB0");
+        assert!(params.set("port", Some("two words")).is_err());
+        assert_eq!(params.port, "/dev/ttyUSB0");
+        // How the saver restores an empty one.
+        assert_eq!(params.set("port", Some("")), Ok(true));
+        assert_eq!(params.port, "");
+    }
+
+    #[test]
+    fn numbers_still_check_their_range() {
+        let mut params = Sample::default();
+        assert!(params.set("n", Some("10")).is_err());
+        assert_eq!(params.n, 5);
+        assert_eq!(params.set("n", Some("9")), Ok(true));
+        assert_eq!(params.n, 9);
+    }
+}

@@ -1,0 +1,7 @@
+/target/
+.DS_Store
+
+# What the demo writes, wherever it's started from
+recordings/
+params.txt
+params.new

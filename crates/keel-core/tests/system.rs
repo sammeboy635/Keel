@@ -1,0 +1,179 @@
+//! Tests of the framework from the outside. Unit tests of private code live next to it.
+
+use std::sync::{mpsc, OnceLock};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use keel_core::prelude::*;
+
+commands! {
+    enum WorkerCmd {
+        1 Start => "Start working",
+        2 Send { count: u32 = 0 } => "Send something",
+    }
+}
+
+events! {
+    enum WorkerEvent {
+        Cmd(WorkerCmd),
+        Recorded(Recorded),
+        Tick,
+    }
+}
+
+/// Does nothing until shutdown.
+struct Idle;
+
+impl Component for Idle {
+    type Event = WorkerEvent;
+    type Params = ();
+    type Tlm = ();
+
+    fn run(self, rx: Inbox<Self>, _ctx: Context<Self>) {
+        for _ in rx {}
+    }
+}
+
+/// Passes on every log line.
+struct Listener(mpsc::Sender<LogPacket>);
+
+impl Component for Listener {
+    type Event = WorkerEvent;
+    type Params = ();
+    type Tlm = ();
+
+    fn run(self, rx: Inbox<Self>, _ctx: Context<Self>) {
+        for event in rx {
+            if let WorkerEvent::Recorded(item) = event {
+                if item.to == To::Log {
+                    let _ = self.0.send(LogPacket::decode(&item.payload).unwrap());
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn log_packet_proto3_roundtrip() {
+    let pkt = LogPacket {
+        timestamp_us: 123_456,
+        module: "pinger".into(),
+        name: "ReceivedPong".into(),
+        severity: Severity::HI,
+        message: "Received pong: 43 (5 proto bytes)".into(),
+    };
+    let wire = pkt.to_bytes();
+    assert_eq!(LogPacket::decode(&wire).unwrap(), pkt);
+}
+
+#[test]
+fn handles_parse_commands_and_send_them() {
+    let (tx, rx) = mpsc::channel();
+    let worker = Handle::new("worker", 1, |_| false)
+        .with_commands(move |cmd| tx.send(WorkerEvent::Cmd(cmd)).is_ok());
+    let run = |line: &str| {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        worker.command(&words).map_err(|e| e.to_string())
+    };
+    let received = || match rx.try_recv() {
+        Ok(WorkerEvent::Cmd(cmd)) => Some(cmd),
+        _ => None,
+    };
+
+    run("send 7").unwrap();
+    assert_eq!(received(), Some(WorkerCmd::Send { count: 7 }));
+    run("send").unwrap();
+    assert_eq!(received(), Some(WorkerCmd::Send { count: 0 }));
+
+    let usage = "Usage: worker send [count: u32 = 0]";
+    assert_eq!(run("send x").unwrap_err(), format!("Invalid u32 for count: x\n{usage}"));
+    assert_eq!(run("send 1 2").unwrap_err(), format!("Unexpected argument: 2\n{usage}"));
+    assert!(run("quit").is_err());
+    assert!(run("").is_err());
+    assert_eq!(received(), None);
+
+    drop(rx);
+    assert_eq!(run("start").unwrap_err(), "Module is not running: worker");
+}
+
+#[test]
+#[should_panic(expected = "duplicate instance name: worker")]
+fn duplicate_instance_names_are_rejected() {
+    let mut system = System::new(Clock::os());
+    system.spawn("worker", 1, Idle);
+    system.spawn("worker", 2, Idle);
+}
+
+#[test]
+#[should_panic(expected = "duplicate node ID 1: worker and other")]
+fn duplicate_node_ids_are_rejected() {
+    let mut system = System::new(Clock::os());
+    system.spawn("worker", 1, Idle);
+    system.spawn("other", 1, Idle);
+}
+
+/// Reports the time of each tick of a ten-second timer.
+struct Metronome(mpsc::Sender<u64>);
+
+impl Component for Metronome {
+    type Event = WorkerEvent;
+    type Params = ();
+    type Tlm = ();
+
+    fn run(self, rx: Inbox<Self>, ctx: Context<Self>) {
+        let timer = ctx.timer(|| WorkerEvent::Tick);
+        timer.every(Duration::from_secs(10));
+        for event in rx {
+            if let WorkerEvent::Tick = event {
+                ctx.log.write(Severity::DIAG, "Tick");
+                let _ = self.0.send(ctx.now_us());
+            }
+        }
+    }
+}
+
+const HOUR_US: u64 = 3_600_000_000;
+
+/// Starts at one hour and runs 1000 times faster than real time.
+fn fast_now_us() -> u64 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    HOUR_US + START.get_or_init(Instant::now).elapsed().as_micros() as u64 * 1000
+}
+
+#[test]
+fn custom_clock_drives_timers_and_timestamps() {
+    let clock = Clock {
+        now_us: fast_now_us,
+        wait_tick: Some(|| thread::sleep(Duration::from_millis(1))),
+    };
+    let mut system = System::new(clock);
+    let (lines_tx, lines) = mpsc::channel();
+    system.spawn("listener", 0, Listener(lines_tx));
+    let (tx, rx) = mpsc::channel();
+    system.spawn("metronome", 1, Metronome(tx));
+
+    // Thirty seconds on this clock, about 30 ms of real time.
+    let times: Vec<u64> = (0..3)
+        .map(|_| rx.recv_timeout(Duration::from_secs(5)).unwrap())
+        .collect();
+    assert!(times[0] >= HOUR_US + 10_000_000, "{times:?}");
+    assert!(times[2] - times[0] >= 10_000_000, "{times:?}");
+    system.shutdown();
+    let tick = lines.iter().find(|line| line.message == "Tick").unwrap();
+    assert!(tick.timestamp_us >= HOUR_US, "{tick:?}");
+}
+
+#[test]
+fn stopped_custom_clock_fires_nothing_and_does_not_block_shutdown() {
+    let clock = Clock {
+        now_us: || 0,
+        wait_tick: Some(|| loop {
+            thread::park()
+        }),
+    };
+    let mut system = System::new(clock);
+    let (tx, rx) = mpsc::channel();
+    system.spawn("metronome", 1, Metronome(tx));
+    assert!(rx.recv_timeout(Duration::from_millis(50)).is_err());
+    system.shutdown();
+}

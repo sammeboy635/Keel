@@ -1,0 +1,529 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>keel</title>
+<link rel="icon" href="data:,">
+<style>
+  :root {
+    color-scheme: light dark;
+    --page: light-dark(#eceff3, #0e1217);
+    --panel: light-dark(#ffffff, #171c23);
+    --inset: light-dark(#f4f6f9, #10151b);
+    --line: light-dark(#d9dee5, #2a323c);
+    --edge: light-dark(#8993a0, #66717e);
+    --text: light-dark(#18202a, #e6eaef);
+    --quiet: light-dark(#596675, #93a0ae);
+    --accent: light-dark(#1f5fd0, #82b1ff);
+    --on-accent: light-dark(#ffffff, #0b1a33);
+    --good: light-dark(#17803f, #4cc780);
+    --warn: light-dark(#8a5700, #f0b84e);
+    --bad: light-dark(#b8261c, #ff8b80);
+    --flash: light-dark(#cfe0ff, #24457a);
+    --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body {
+    margin: 0; height: 100dvh; display: grid; grid-template-rows: auto 1fr minmax(180px, 36%);
+    background: var(--page); color: var(--text); font: 14px/1.45 system-ui, sans-serif;
+  }
+  h1, h2, h3, p, dl, dd { margin: 0; }
+  h1 { font-size: 16px; font-weight: 650; }
+  h2 { font-size: 14px; font-weight: 650; }
+  button, input, select { font: inherit; color: inherit; }
+  button, select, input:not([type=checkbox]) {
+    height: 28px; padding: 0 10px; border: 1px solid var(--edge); border-radius: 6px;
+    background: var(--panel);
+  }
+  button { cursor: pointer; font-weight: 500; }
+  button:hover { border-color: var(--accent); color: var(--accent); }
+  button:active { background: var(--flash); }
+  button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+  button.plain { border-color: transparent; background: none; color: var(--accent); padding: 0 6px; }
+  button.plain:hover { text-decoration: underline; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+  header {
+    display: flex; align-items: center; gap: 20px; padding: 10px 20px;
+    background: var(--panel); border-bottom: 1px solid var(--line);
+  }
+  #status { display: flex; align-items: center; gap: 7px; color: var(--bad); font-weight: 500; }
+  #status::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+  #status.live { color: var(--good); }
+  #warnings { color: var(--warn); }
+  #time { margin-left: auto; font: 15px var(--mono); }
+
+  main { min-height: 0; overflow-y: auto; padding: 16px 20px 4px; }
+  #components { columns: 300px; column-gap: 14px; }
+  .offline #components { opacity: 0.55; }
+  .card {
+    break-inside: avoid; margin-bottom: 14px; padding: 12px 14px;
+    background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+  }
+  .card > * + * { margin-top: 10px; }
+  .tlm { display: grid; grid-template-columns: 1fr auto; gap: 3px 12px; }
+  .tlm dt { color: var(--quiet); }
+  .tlm dd {
+    padding: 0 5px; margin-right: -5px; border-radius: 4px; text-align: right;
+    font-family: var(--mono); overflow-wrap: anywhere;
+  }
+  .tlm dd.on { color: var(--good); }
+  .tlm dd.off { color: var(--quiet); }
+  .tlm dd.changed { animation: flash 0.9s ease-out; }
+  @keyframes flash { from { background: var(--flash); } }
+  .commands { display: flex; flex-wrap: wrap; gap: 6px; }
+  .commands form { display: flex; }
+  .commands form:has(input) button { border-radius: 6px 0 0 6px; }
+  .commands input { width: 104px; margin-left: -1px; border-radius: 0; }
+  .commands input:last-child { border-radius: 0 6px 6px 0; }
+  .params { padding: 8px 10px; border-radius: 7px; background: var(--inset); }
+  .params form { display: flex; align-items: center; gap: 6px; min-height: 32px; }
+  .params label { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .params input:not([type=checkbox]) { width: 96px; text-align: right; font-family: var(--mono); }
+  .params input.text { width: 180px; text-align: left; }
+  .params input:user-invalid { border-color: var(--bad); }
+  input[type=checkbox] {
+    appearance: none; width: 36px; height: 20px; margin: 0; border-radius: 10px;
+    background: var(--edge); cursor: pointer; transition: background 0.15s;
+  }
+  input[type=checkbox]::before {
+    content: ""; display: block; width: 16px; height: 16px; margin: 2px; border-radius: 50%;
+    background: var(--panel); transition: transform 0.15s;
+  }
+  input[type=checkbox]:checked { background: var(--accent); }
+  input[type=checkbox]:checked::before { transform: translateX(16px); }
+  /* Floats, because cards would move if one of them grew. */
+  #result {
+    position: fixed; top: 58px; right: 20px; max-width: min(420px, calc(100vw - 40px));
+    padding: 10px 14px; border-left: 4px solid var(--good); border-radius: 8px;
+    background: var(--text); color: var(--page); white-space: pre-line; overflow-wrap: anywhere;
+    box-shadow: 0 4px 16px rgb(0 0 0 / 0.25);
+  }
+  #result:empty { display: none; }
+  #result.failed { border-color: var(--bad); }
+
+  #logs {
+    min-height: 0; display: flex; flex-direction: column;
+    background: var(--panel); border-top: 1px solid var(--line);
+  }
+  #bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 20px; }
+  #bar h2 { margin-right: 8px; }
+  #latest { margin-left: auto; }
+  #lines {
+    flex: 1; min-height: 0; overflow-y: auto; padding: 6px 0; background: var(--inset);
+    border-top: 1px solid var(--line); font: 12.5px/1.65 var(--mono);
+  }
+  .row.typed > :last-child { color: var(--accent); font-weight: 600; }
+  #prompt {
+    display: flex; align-items: center; gap: 8px; padding: 6px 20px;
+    border-top: 1px solid var(--line); font-family: var(--mono);
+  }
+  #prompt input { flex: 1; min-width: 0; font-size: 13px; }
+  #choices { padding: 0 20px 6px 36px; color: var(--quiet); font: 12.5px/1.5 var(--mono); }
+  #choices:empty { display: none; }
+  .row { display: grid; grid-template-columns: 76px 44px 104px 1fr; gap: 14px; padding: 0 20px; }
+  .row:hover { background: var(--panel); }
+  .row > :first-child { text-align: right; }
+  .row > :not(:last-child) { color: var(--quiet); }
+  .row > :last-child { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .row.WARN > :nth-child(even) { color: var(--warn); }
+  .row.FATAL > * { color: var(--bad); font-weight: 600; }
+
+  @media (max-width: 640px) {
+    header, #bar { padding-inline: 12px; gap: 8px 12px; }
+    main { padding: 12px 12px 0; }
+    #search { flex: 1; min-width: 90px; }
+    .row { grid-template-columns: auto auto 1fr; gap: 0 10px; padding: 2px 12px; }
+    .row > :last-child { grid-column: 1 / -1; }
+  }
+  @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+</style>
+</head>
+<body class="offline">
+<header>
+  <h1>keel</h1>
+  <span id="status" role="status">Connecting…</span>
+  <button id="warnings" class="plain" hidden></button>
+  <span id="time" title="Time since the program started, at the latest update"></span>
+</header>
+<main aria-label="Components"><div id="components"></div></main>
+<p id="result" role="status"></p>
+<section id="logs" aria-labelledby="log-title">
+  <div id="bar">
+    <h2 id="log-title">Log</h2>
+    <select id="source" aria-label="Component"><option value="">All components</option></select>
+    <select id="level" aria-label="Lowest level">
+      <option value="-1">Messages and up</option><option value="0">DIAG and up</option><option value="1" selected>LO and up</option>
+      <option value="2">HI and up</option><option value="3">WARN and up</option>
+      <option value="4">FATAL only</option>
+    </select>
+    <input id="search" type="search" size="16" placeholder="Find text" aria-label="Find text">
+    <button id="latest" class="plain" hidden>Jump to latest</button>
+  </div>
+  <div id="lines" tabindex="0" aria-label="Log lines"></div>
+  <form id="prompt" autocomplete="off">
+    <label for="typed" title="Console">&gt;</label>
+    <input id="typed" placeholder="Type help, or press Tab to complete" spellcheck="false" autocapitalize="off">
+  </form>
+  <p id="choices" role="status"></p>
+</section>
+<script>
+  const LEVELS = ["DIAG", "LO", "HI", "WARN", "FATAL"];
+  const MAX_ROWS = 2000;
+  const $ = (id) => document.getElementById(id);
+  let cards = new Map();
+  let builtIn = [];
+  let resultTimer;
+
+  function element(tag, props, ...children) {
+    const el = Object.assign(document.createElement(tag), props);
+    el.append(...children);
+    return el;
+  }
+
+  /// "sent_this_run" reads "Sent this run".
+  function label(name) {
+    const text = name.replaceAll("_", " ");
+    return text[0].toUpperCase() + text.slice(1);
+  }
+
+  function setClass(el, name, on) {
+    // Restarts the class's animation if it's still running.
+    el.classList.remove(name);
+    if (on) { void el.offsetWidth; el.classList.add(name); }
+  }
+
+  /// One component: its telemetry, commands, and params, each empty until it's known.
+  class Card {
+    constructor(name) {
+      this.name = name;
+      this.values = new Map();
+      this.params = new Map();
+      this.commands = [];
+      this.tlm = element("dl", { className: "tlm", hidden: true });
+      this.commandArea = element("div", { className: "commands", hidden: true });
+      this.paramArea = element("div", { className: "params", hidden: true });
+      this.root = element("section", { className: "card" },
+        element("h2", { textContent: name }), this.tlm, this.commandArea, this.paramArea);
+    }
+
+    showTlm(fields) {
+      this.tlm.hidden = false;
+      for (const { name, value, doc } of fields) {
+        let el = this.values.get(name);
+        const isNew = !el;
+        if (isNew) {
+          el = element("dd");
+          this.values.set(name, el);
+          this.tlm.append(element("dt", { textContent: label(name), title: doc }), el);
+        }
+        if (el.dataset.value === value) continue;
+        el.dataset.value = value;
+        const flag = { true: "on", false: "off" }[value];
+        el.className = flag ?? "";
+        el.textContent = flag ?? (/^\d+$/.test(value) ? BigInt(value).toLocaleString() : value);
+        setClass(el, "changed", !isNew);
+      }
+    }
+
+    showControls({ commands, params }) {
+      if (!this.commandArea.hasChildNodes()) {
+        this.commandArea.hidden = !commands.length;
+        this.commands = commands.map((c) => c.name);
+        this.commandArea.append(...commands.map((c) => this.command(c)));
+      }
+      this.paramArea.hidden = !params.length;
+      for (const info of params) {
+        if (!this.params.has(info.name)) {
+          const param = this.param(info);
+          this.params.set(info.name, param);
+          this.paramArea.append(param.form);
+        }
+        this.params.get(info.name).show(info.value);
+      }
+    }
+
+    command({ name, doc, args }) {
+      const inputs = args.map((arg) => element("input", {
+        required: !arg.default,
+        inputMode: /^[ui]\d/.test(arg.type) ? "numeric" : "text",
+        placeholder: arg.default ? `${arg.name}: ${arg.default}` : arg.name,
+        ariaLabel: `${name} ${arg.name}`,
+        title: `${arg.name}, ${arg.type}${arg.default ? `, ${arg.default} if empty` : ""}`,
+      }));
+      const button = element("button", { textContent: label(name), title: doc });
+      const form = element("form", { autocomplete: "off" }, button, ...inputs);
+      form.addEventListener("submit", (event) => {
+        event.preventDefault();
+        const values = inputs.map((input) => input.value.trim());
+        // Those left empty at the end get their defaults.
+        while (values.length && !values.at(-1)) values.pop();
+        ask([this.name, name, ...values].join(" "));
+      });
+      return form;
+    }
+
+    param({ name, default: normal, range, doc }) {
+      const flag = normal === "true" || normal === "false";
+      const [, min, max] = range.match(/^(\d+)\.\.=(\d+)$/) ?? [];
+      const text = range === "any word";
+      const id = `${this.name}.${name}`;
+      const input = LEVELS.includes(normal)
+        ? element("select", { id }, ...LEVELS.map((level) => new Option(level)))
+        : element("input", flag ? { id, type: "checkbox" } : { id, required: !text });
+      if (text) input.className = "text";
+      if (min) Object.assign(input, { type: "number", min, max });
+      const limits = min ? `${min} to ${max}, ` : "";
+      const caption = element("label", { htmlFor: id, textContent: label(name), title: doc });
+      input.title = `${doc}\n${limits}normally ${normal || "empty"}`;
+      const set = element("button", { className: "primary", textContent: "Set", hidden: true });
+      const reset = element("button", {
+        type: "button", className: "plain", textContent: "Reset", hidden: true,
+        title: `Back to ${normal || "empty"}`,
+      });
+      const form = element("form", { autocomplete: "off" }, caption, reset, input, set);
+      let current;
+
+      const refresh = () => {
+        const editing = !flag && input.value !== current;
+        set.hidden = !editing;
+        reset.hidden = editing || current === normal;
+      };
+      const revert = () => {
+        if (flag) input.checked = current === "true";
+        else input.value = current;
+        refresh();
+      };
+      const send = async (...value) => {
+        // It answers with "name = value".
+        const answer = await ask(["param", value.length ? "set" : "reset", id, ...value].join(" "));
+        if (answer) current = answer.split(" = ")[1] ?? "";
+        if (answer || flag) revert();
+      };
+      const show = (value) => {
+        const editing = !flag && current !== undefined && input.value !== current;
+        current = value;
+        // Leaves alone what someone is typing.
+        if (editing) refresh();
+        else revert();
+      };
+      form.addEventListener("submit", (event) => {
+        event.preventDefault();
+        if (flag || input.value === current) return;
+        const value = input.value.trim();
+        // An empty text can't be typed as a value.
+        if (value) send(value);
+        else send();
+      });
+      form.addEventListener("keydown", (event) => { if (event.key === "Escape") revert(); });
+      input.addEventListener("input", () => (flag ? send(String(input.checked)) : refresh()));
+      reset.addEventListener("click", () => send());
+      return { form, show };
+    }
+  }
+
+  /// Runs a line as if typed in the terminal. Resolves to whether it worked, and the answer.
+  async function run(line) {
+    try {
+      const answer = await fetch("/console", { method: "POST", body: line });
+      return { done: answer.ok, text: await answer.text() };
+    } catch {
+      return { done: false, text: "No connection to the program" };
+    }
+  }
+
+  /// Runs a line for a card, and pops up the answer. Returns it, or null if it didn't work.
+  async function ask(line) {
+    const { done, text } = await run(line);
+    clearTimeout(resultTimer);
+    $("result").textContent = text || `Sent ${line}`;
+    $("result").classList.toggle("failed", !done);
+    resultTimer = setTimeout(() => { $("result").textContent = ""; }, done ? 2500 : 10000);
+    return done ? text : null;
+  }
+
+  /// Makes the card if it's the first time, in alphabetical order.
+  function card(name) {
+    if (!cards.has(name)) {
+      const added = new Card(name);
+      const next = [...cards.keys()].filter((other) => other > name).sort()[0];
+      $("components").insertBefore(added.root, cards.get(next)?.root ?? null);
+      cards.set(name, added);
+    }
+    return cards.get(name);
+  }
+
+  const seconds = (at_us) => (at_us / 1e6).toFixed(3);
+
+  /// What's typed here and its answers show at any level, as lines from the console.
+  function wanted({ dataset: { source, level, text } }) {
+    return (!$("source").value || source === $("source").value)
+      && (source === "console" || Number(level) >= Number($("level").value))
+      && text.includes($("search").value.toLowerCase());
+  }
+
+  function addSource(name) {
+    const options = [...$("source").options];
+    if (options.some((o) => o.value === name)) return;
+    $("source").add(new Option(name, name), options.find((o) => o.value > name) ?? null);
+  }
+
+  function logRow({ name, at_us, severity, text }) {
+    addSource(name);
+    const parts = [seconds(at_us), severity, name, text];
+    const row = element("div", { className: `row ${severity}` },
+      ...parts.map((textContent) => element("span", { textContent })));
+    Object.assign(row.dataset, { source: name, level: LEVELS.indexOf(severity), text: text.toLowerCase() });
+    row.classList.toggle("typed", name === "console" && text.startsWith("> "));
+    row.hidden = !wanted(row);
+    return row;
+  }
+
+  // Whether to stay at the latest line.
+  let following = true;
+
+  function follow() {
+    if (following) $("lines").scrollTop = $("lines").scrollHeight;
+    $("latest").hidden = following;
+  }
+
+  /// Every line that could be typed, up to the first part that only the user knows.
+  function typeable() {
+    const params = [...cards.values()].flatMap((c) => [...c.params.keys()].map((p) => `${c.name}.${p}`));
+    const commands = [...cards.values()].flatMap((c) => c.commands.map((name) => `${c.name} ${name}`));
+    return commands.concat(builtIn.flatMap((usage) => {
+      const [, words, rest] = usage.match(/^([a-z ]+?)(?: ([^a-z].*))?$/);
+      if (!rest) return [words];
+      if (!rest.startsWith("<INST.PARAM>")) return [`${words} `];
+      return params.map((p) => `${words} ${p}${rest.includes("<VAL>") ? " " : ""}`);
+    }));
+  }
+
+  /// Completes as far as there's only one way to, or else shows the choices.
+  function complete(typed) {
+    const matches = typeable().filter((line) => line.startsWith(typed) && line !== typed);
+    if (!matches.length) return false;
+    let common = matches[0];
+    while (!matches.every((line) => line.startsWith(common))) common = common.slice(0, -1);
+    $("typed").value = common;
+    if (common === typed) {
+      const word = typed.lastIndexOf(" ") + 1;
+      $("choices").textContent = [...new Set(matches.map((line) => line.slice(word).split(" ")[0]))].join("  ");
+    }
+    return true;
+  }
+
+  function filter() {
+    for (const row of $("lines").children) row.hidden = !wanted(row);
+    follow();
+  }
+
+  /// The time of the latest update.
+  let now_us = 0;
+
+  /// Adds something typed here, or its answer, to the log.
+  function showTyped(text) {
+    $("lines").append(logRow({ name: "console", at_us: now_us, severity: "HI", text }));
+    follow();
+  }
+
+  function update({ built_in, instances, tlm, log, skipped }) {
+    if (built_in) {
+      builtIn = built_in;
+      cards = new Map();
+      $("components").replaceChildren();
+      $("lines").replaceChildren();
+    }
+    for (const item of tlm) if (item.fields.length) card(item.name).showTlm(item.fields);
+    for (const item of instances) card(item.name).showControls(item);
+
+    if (skipped && log.length) {
+      const text = `${skipped} lines came too fast to show`;
+      log.unshift({ name: "web", at_us: log[0].at_us, severity: "WARN", text });
+    }
+    $("lines").append(...log.map(logRow));
+    // Drops the oldest of the kind that has more than half, so messages don't push out log lines.
+    while ($("lines").childElementCount > MAX_ROWS) {
+      const messages = $("lines").getElementsByClassName("MSG");
+      const oldest = messages.length > MAX_ROWS / 2 ? messages[0] : $("lines").querySelector(".row:not(.MSG)");
+      oldest.remove();
+    }
+    const warnings = $("lines").querySelectorAll(".WARN, .FATAL").length;
+    $("warnings").hidden = !warnings;
+    $("warnings").textContent = warnings === 1 ? "1 warning" : `${warnings} warnings`;
+
+    now_us = Math.max(built_in ? 0 : now_us, ...[...tlm, ...log].map((item) => item.at_us));
+    $("time").textContent = `${seconds(now_us)} s`;
+    follow();
+  }
+
+  function setLive(live) {
+    $("status").textContent = live ? "Live" : "Disconnected, retrying…";
+    $("status").classList.toggle("live", live);
+    document.body.classList.toggle("offline", !live);
+  }
+
+  function connect() {
+    const events = new EventSource("/events");
+    events.onopen = () => setLive(true);
+    events.onmessage = (event) => update(JSON.parse(event.data));
+    events.onerror = () => {
+      setLive(false);
+      // Browsers usually retry by themselves, but not after every kind of error.
+      if (events.readyState === EventSource.CLOSED) setTimeout(connect, 1000);
+    };
+  }
+
+  for (const id of ["source", "level", "search"]) $(id).addEventListener("input", filter);
+  $("warnings").addEventListener("click", () => {
+    $("level").value = "3";
+    $("source").value = $("search").value = "";
+    filter();
+  });
+  // Scrolling up stops following new lines; scrolling back down resumes.
+  $("lines").addEventListener("scroll", () => {
+    const { scrollTop, scrollHeight, clientHeight } = $("lines");
+    following = scrollHeight - scrollTop - clientHeight < 30;
+    $("latest").hidden = following;
+  });
+  $("latest").addEventListener("click", () => {
+    following = true;
+    follow();
+  });
+
+  const typedBefore = [];
+  // Which of those is showing; its length for none.
+  let recalled = 0;
+  $("prompt").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const line = $("typed").value.trim();
+    if (!line) return;
+    if (typedBefore.at(-1) !== line) typedBefore.push(line);
+    recalled = typedBefore.length;
+    $("typed").value = $("choices").textContent = "";
+    // Makes sure that the answer can be seen.
+    if ($("source").value !== "console") $("source").value = "";
+    $("search").value = "";
+    following = true;
+    filter();
+    showTyped(`> ${line}`);
+    const { text } = await run(line);
+    if (text) showTyped(text);
+  });
+  $("typed").addEventListener("input", () => { $("choices").textContent = ""; });
+  $("typed").addEventListener("keydown", (event) => {
+    const step = { ArrowUp: -1, ArrowDown: 1 }[event.key];
+    if (step) {
+      event.preventDefault();
+      recalled = Math.min(Math.max(recalled + step, 0), typedBefore.length);
+      $("typed").value = typedBefore[recalled] ?? "";
+    } else if (event.key === "Tab" && !event.shiftKey && $("typed").value) {
+      if (complete($("typed").value)) event.preventDefault();
+    }
+  });
+  connect();
+</script>
+</body>
+</html>

@@ -1,0 +1,11 @@
+[package]
+name = "keel-ping-pong"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+description = "Two keel components that send each other messages"
+license-file = "../../LICENSE"
+publish = false
+
+[dependencies]
+keel-core = { path = "../../crates/keel-core" }

@@ -1,0 +1,13 @@
+[package]
+name = "keel-core"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+description = "A small framework for flight-software-style components that share nothing and talk in proto3 messages"
+license-file = "../../LICENSE"
+repository = "https://github.com/sammeboy635/keel"
+readme = "../../README.md"
+keywords = ["actor", "robotics", "telemetry", "flight-software", "protobuf"]
+
+# Keep this empty: keel-core uses nothing but std.
+[dependencies]

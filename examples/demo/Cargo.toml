@@ -1,0 +1,18 @@
+[package]
+name = "keel-demo"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+description = "An example of a whole app built with keel"
+license-file = "../../LICENSE"
+publish = false
+
+[dependencies]
+keel-core = { path = "../../crates/keel-core" }
+# Only for src/septentrio.rs and src/iim.rs.
+invensense-iim4623x = { git = "https://github.com/sammeboy635/Sensors" }
+septentrio-sbf = { git = "https://github.com/sammeboy635/Sensors" }
+
+[dev-dependencies]
+# Simple components for the tests to record, save, and watch.
+keel-ping-pong = { path = "../ping-pong" }
