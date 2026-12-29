@@ -6,8 +6,8 @@ use std::time::Duration;
 use std::vec::IntoIter;
 
 use invensense_iim4623x::{
-    IimAckError, IimCmdType, IimDataStream, IimFrame, IimFrameReader, IimPage, IimReg0,
-    IimSimpleCmd, IimWriteUserRegisterCmd, SelectOutField,
+    AccelStatus, GyroStatus, IimAckError, IimCmdType, IimDataStream, IimFrame, IimFrameReader,
+    IimPage, IimReg0, IimSimpleCmd, IimWriteUserRegisterCmd, SelectOutField,
 };
 
 use keel_core::prelude::*;
@@ -277,8 +277,9 @@ fn sample(data: &IimDataStream) -> ImuSample {
         gyro_y: gyro(data.gyro_y),
         gyro_z: gyro(data.gyro_z),
         temperature_c: data.temperature.into(),
-        // All ones is unreliable. In between, the datasheet calls it an early warning.
-        reliable: data.accel_status() != 0x07 && data.gyro_status() != 0x1F,
+        // A warning is only an early one, so the sample still counts.
+        reliable: data.status.accel_status != AccelStatus::Unreliable
+            && data.status.gyro_status != GyroStatus::Unreliable,
     }
 }
 
@@ -340,6 +341,7 @@ impl Samples {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use invensense_iim4623x::SensorStatus;
 
     #[test]
     fn samples_are_in_si_units() {
@@ -359,11 +361,14 @@ mod tests {
     }
 
     #[test]
-    fn only_all_ones_is_unreliable() {
-        let reliable = |status| sample(&IimDataStream { status, ..Default::default() }).reliable;
-        assert!(reliable(0b001_00001));
-        assert!(!reliable(0b111_00000));
-        assert!(!reliable(0b000_11111));
+    fn a_warning_is_still_reliable() {
+        let reliable = |accel_status, gyro_status| {
+            let status = SensorStatus { accel_status, gyro_status };
+            sample(&IimDataStream { status, ..Default::default() }).reliable
+        };
+        assert!(reliable(AccelStatus::Warning(1), GyroStatus::Warning(1)));
+        assert!(!reliable(AccelStatus::Unreliable, GyroStatus::Reliable));
+        assert!(!reliable(AccelStatus::Reliable, GyroStatus::Unreliable));
     }
 
     #[test]
