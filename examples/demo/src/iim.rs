@@ -58,13 +58,16 @@ commands! {
 events! {
     pub enum IimEvent {
         Cmd(IimCmd),
-        ParamChanged(&'static str),
+        PortChanged on IimParams.port,
+        BaudChanged on IimParams.baud,
+        /// Something the IMU is told during setup has changed.
+        SetupChanged on IimParams.{rate_div, pps_sync},
         /// The IMU sent a sample or an answer.
         Packet(IimFrame),
         /// Reading failed, so no more packets will come.
         Stopped,
         /// Time to open the port, or to check that packets are arriving.
-        Check,
+        Check every serial::CHECK_EVERY,
         /// Time to send the IMU a command.
         Send(Command),
     }
@@ -89,70 +92,128 @@ impl Component for Iim {
     type Tlm = IimTlm;
 
     fn run(self, rx: Inbox<Self>, mut ctx: Context<Self>) {
-        let check = ctx.timer(|| IimEvent::Check);
-        check.start(serial::CHECK_EVERY);
-        let mut link = SerialLink::new();
-        let setup = ctx.sequence();
-        // The latest command, for when it's refused.
-        let mut last_sent = "";
-        let mut samples = Samples::default();
+        let mut state = IimState::new(&ctx);
 
         for event in rx {
             match event {
-                IimEvent::Packet(packet) => {
-                    if link.received(ctx.now_us()) {
-                        handle_packet(packet, last_sent, &mut samples, &mut ctx);
-                    }
-                }
-                IimEvent::Check => {
-                    let IimParams { port, baud, .. } = ctx.params();
-                    let opened = link.check(&port, baud, ctx.now_us(), |input| {
-                        ctx.source(read_packets(input), IimEvent::Stopped)
-                    });
-                    let silent = matches!(link.status(), Status::Silent);
-                    if opened || (silent && !setup.is_running()) {
-                        setup.start(set_up(&ctx.params()));
-                    }
-                    samples.show(&mut ctx);
-                }
-                IimEvent::Send(Command { name, bytes }) => {
-                    // Stopping and starting isn't the same as missing samples.
-                    samples.last_counter = None;
-                    last_sent = name;
-                    if let Err(error) = link.write(&bytes) {
-                        setup.stop();
-                        log!(ctx, WARN, "Can't send {name}: {error}");
-                    }
-                }
-                IimEvent::ParamChanged(IimParams::port) | IimEvent::Stopped => {
-                    link.close();
-                    setup.stop();
-                }
-                IimEvent::ParamChanged(name) => {
-                    if name == IimParams::baud {
-                        if let Err(error) = link.set_baud(ctx.params().baud, ctx.now_us()) {
-                            log!(ctx, WARN, "Can't change the baud rate: {error}");
-                        }
-                    }
-                    if link.is_open() {
-                        setup.start(set_up(&ctx.params()));
-                    }
-                }
-                IimEvent::Cmd(IimCmd::Restart) => {
-                    if link.is_open() {
-                        setup.start(set_up(&ctx.params()));
-                    } else {
-                        log!(ctx, WARN, "Can't restart: not connected");
-                    }
-                }
+                IimEvent::Packet(packet) => state.packet(packet, &mut ctx),
+                IimEvent::Check => state.check(&mut ctx),
+                IimEvent::Send(command) => state.send(command, &mut ctx),
+                IimEvent::PortChanged | IimEvent::Stopped => state.disconnect(),
+                IimEvent::BaudChanged => state.baud_changed(&mut ctx),
+                IimEvent::SetupChanged => state.setup_changed(&ctx),
+                IimEvent::Cmd(IimCmd::Restart) => state.restart(&mut ctx),
             }
-            let status = link.status().to_string();
-            if ctx.tlm.sensor != status {
-                ctx.tlm.update(|t| t.sensor = status);
-            }
+            state.show_status(&mut ctx);
         }
+        state.stop_streaming();
+    }
+}
+
+/// What `Iim` keeps while it runs, with a method for each event.
+struct IimState {
+    link: SerialLink,
+    /// Sends the commands that set the IMU up.
+    setup: Sequence<IimEvent>,
+    /// The latest command, for when it's refused.
+    last_sent: &'static str,
+    samples: Samples,
+}
+
+impl IimState {
+    fn new(ctx: &Context<Iim>) -> Self {
+        Self {
+            link: SerialLink::new(),
+            setup: ctx.sequence(),
+            last_sent: "",
+            samples: Samples::default(),
+        }
+    }
+
+    fn packet(&mut self, packet: IimFrame, ctx: &mut Context<Iim>) {
+        if !self.link.received(ctx.now_us()) {
+            return;
+        }
+        match packet {
+            IimFrame::DataStream(data) => {
+                let sample = sample(&data);
+                ctx.bus.send(ALL_NODES, &sample);
+                ctx.tlm.update(|t| t.unreliable = !sample.reliable);
+                self.samples.add(sample, data.sample_counter);
+            }
+            IimFrame::GetVersion(version) => {
+                let firmware = format!("{}.{}", version.major, version.minor);
+                ctx.tlm.update(|t| t.firmware = firmware);
+            }
+            IimFrame::Ack(ack) if ack.error_code != IimAckError::Success => {
+                let name = self.last_sent;
+                log!(ctx, WARN, "The IMU refused {name} ({:?}): {:?}", ack.cmd_type, ack.error_code);
+            }
+            _ => {}
+        }
+    }
+
+    /// Opens the port if it isn't open, and sets the IMU up if it's new or has gone silent.
+    fn check(&mut self, ctx: &mut Context<Iim>) {
+        let IimParams { port, baud, .. } = ctx.params();
+        let opened = self.link.check(&port, baud, ctx.now_us(), |input| {
+            ctx.source(read_packets(input), IimEvent::Stopped)
+        });
+        let silent = matches!(self.link.status(), Status::Silent);
+        if opened || (silent && !self.setup.is_running()) {
+            self.set_up(ctx);
+        }
+        self.samples.show(ctx);
+    }
+
+    fn send(&mut self, Command { name, bytes }: Command, ctx: &mut Context<Iim>) {
+        self.samples.interrupted();
+        self.last_sent = name;
+        if let Err(error) = self.link.write(&bytes) {
+            self.setup.stop();
+            log!(ctx, WARN, "Can't send {name}: {error}");
+        }
+    }
+
+    /// The next `check` connects again.
+    fn disconnect(&mut self) {
+        self.link.close();
+        self.setup.stop();
+    }
+
+    fn baud_changed(&mut self, ctx: &mut Context<Iim>) {
+        if let Err(error) = self.link.set_baud(ctx.params().baud, ctx.now_us()) {
+            log!(ctx, WARN, "Can't change the baud rate: {error}");
+        }
+        self.setup_changed(ctx);
+    }
+
+    fn setup_changed(&self, ctx: &Context<Iim>) {
+        if self.link.is_open() {
+            self.set_up(ctx);
+        }
+    }
+
+    fn restart(&mut self, ctx: &mut Context<Iim>) {
+        if self.link.is_open() {
+            self.set_up(ctx);
+        } else {
+            log!(ctx, WARN, "Can't restart: not connected");
+        }
+    }
+
+    /// Starts sending the setup commands, from the first.
+    fn set_up(&self, ctx: &Context<Iim>) {
+        self.setup.start(setup_commands(&ctx.params()));
+    }
+
+    fn show_status(&self, ctx: &mut Context<Iim>) {
+        ctx.tlm.update(|t| t.sensor = self.link.status().to_string());
+    }
+
+    fn stop_streaming(&mut self) {
         // Fails if it isn't connected, and then there's nothing to stop.
-        let _ = link.write(&simple(IimCmdType::StopStreaming));
+        let _ = self.link.write(&simple(IimCmdType::StopStreaming));
     }
 }
 
@@ -167,8 +228,8 @@ fn read_packets(mut port: File) -> impl FnMut() -> io::Result<IimEvent> {
     }
 }
 
-/// Sets the IMU up, from the beginning. It needs a pause after each command.
-fn set_up(params: &IimParams) -> Timetable<IimEvent> {
+/// Sets the IMU up. It needs a pause after each command.
+fn setup_commands(params: &IimParams) -> Timetable<IimEvent> {
     let send = |name, bytes| IimEvent::Send(Command { name, bytes });
     let divisor = (params.rate_div as u16).to_be_bytes();
     timetable! {
@@ -194,34 +255,6 @@ fn register(register: IimReg0, value: &[u8]) -> Vec<u8> {
 fn padded(mut command: Vec<u8>) -> Vec<u8> {
     command.resize(command.len().max(COMMAND_SIZE), 0);
     command
-}
-
-/// `last_sent` is the command that an answer is for.
-fn handle_packet(
-    packet: IimFrame,
-    last_sent: &str,
-    samples: &mut Samples,
-    ctx: &mut Context<Iim>,
-) {
-    match packet {
-        IimFrame::DataStream(data) => {
-            let sample = sample(&data);
-            ctx.bus.send(ALL_NODES, &sample);
-            let unreliable = !sample.reliable;
-            samples.add(sample, data.sample_counter);
-            if ctx.tlm.unreliable != unreliable {
-                ctx.tlm.update(|t| t.unreliable = unreliable);
-            }
-        }
-        IimFrame::GetVersion(version) => {
-            let firmware = format!("{}.{}", version.major, version.minor);
-            ctx.tlm.update(|t| t.firmware = firmware);
-        }
-        IimFrame::Ack(ack) if ack.error_code != IimAckError::Success => {
-            log!(ctx, WARN, "The IMU refused {last_sent} ({:?}): {:?}", ack.cmd_type, ack.error_code);
-        }
-        _ => {}
-    }
 }
 
 fn sample(data: &IimDataStream) -> ImuSample {
@@ -266,12 +299,14 @@ impl Samples {
         self.latest = Some(sample);
     }
 
-    /// Updates telemetry, unless the samples have stopped and it already says so.
+    /// Call this when a command may stop the samples, so the gap doesn't count as missed ones.
+    fn interrupted(&mut self) {
+        self.last_counter = None;
+    }
+
+    /// Updates telemetry.
     fn show(&mut self, ctx: &mut Context<Iim>) {
         let rate_hz = self.rate_hz(ctx.now_us());
-        if self.latest.is_none() && ctx.tlm.rate_hz == rate_hz {
-            return;
-        }
         ctx.tlm.update(|t| {
             t.rate_hz = rate_hz;
             t.samples = self.count;
@@ -348,7 +383,7 @@ mod tests {
 
     #[test]
     fn setup_stops_first_and_starts_last() {
-        let commands: Vec<Vec<u8>> = set_up(&IimParams::default())
+        let commands: Vec<Vec<u8>> = setup_commands(&IimParams::default())
             .into_iter()
             .map(|(_, event)| match event {
                 IimEvent::Send(command) => command.bytes,

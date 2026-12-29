@@ -82,9 +82,7 @@ impl Component for Health {
                         w.found = if sent { Status::NotAnswering } else { Status::Stopped };
                     }
                     let failing = watched.iter().filter(|w| w.status != Status::Answering).count();
-                    if ctx.tlm.failing != failing as u32 {
-                        ctx.tlm.update(|t| t.failing = failing as u32);
-                    }
+                    ctx.tlm.update(|t| t.failing = failing as u32);
                 }
                 HealthEvent::Cmd(HealthCmd::Status) => {
                     for w in &watched {

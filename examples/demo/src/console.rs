@@ -46,7 +46,6 @@ commands! {
 events! {
     pub enum ConsoleEvent {
         Cmd(ConsoleCmd),
-        ParamChanged(&'static str),
         Instance(Handle),
         Recorded(Recorded),
         /// An instance's params, when it starts and whenever one is set.
@@ -54,7 +53,7 @@ events! {
         /// Someone typed a line; see `run`.
         Line((String, Sender<Answer>)),
         /// Time to print telemetry.
-        PrintTlm,
+        PrintTlm every ConsoleParams.tlm_ms ms,
     }
 }
 
@@ -82,7 +81,6 @@ impl Component for Console {
             let console = ctx.address();
             thread::spawn(move || terminal(prompt, &console));
         }
-        let tlm_timer = ctx.timer(|| ConsoleEvent::PrintTlm);
         let mut state = State::default();
         state.add(ctx.handle(), &ctx);
 
@@ -115,11 +113,6 @@ impl Component for Console {
                 }
                 ConsoleEvent::Cmd(ConsoleCmd::Unmute { instance }) => {
                     state.muted.retain(|name| *name != instance);
-                }
-                ConsoleEvent::ParamChanged(name) => {
-                    if name == ConsoleParams::tlm_ms {
-                        tlm_timer.start(Duration::from_millis(ctx.params().tlm_ms.into()));
-                    }
                 }
                 ConsoleEvent::PrintTlm => state.print_tlm(ctx.now_us(), &ctx.params()),
             }

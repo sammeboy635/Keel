@@ -41,13 +41,14 @@ commands! {
 events! {
     pub enum SeptentrioEvent {
         Cmd(SeptentrioCmd),
-        ParamChanged(&'static str),
+        PortChanged on SeptentrioParams.port,
+        BaudChanged on SeptentrioParams.baud,
         /// The receiver sent a block.
         Block(Result<SbfFrame, SbfError>),
         /// Reading failed, so no more blocks will come.
         Stopped,
         /// Time to open the port, or to check that blocks are arriving.
-        Check,
+        Check every serial::CHECK_EVERY,
     }
 }
 
@@ -63,8 +64,6 @@ impl Component for Septentrio {
     type Tlm = SeptentrioTlm;
 
     fn run(self, rx: Inbox<Self>, mut ctx: Context<Self>) {
-        let check = ctx.timer(|| SeptentrioEvent::Check);
-        check.start(serial::CHECK_EVERY);
         let mut link = SerialLink::new();
 
         for event in rx {
@@ -80,15 +79,12 @@ impl Component for Septentrio {
                         ctx.source(read_blocks(input), SeptentrioEvent::Stopped)
                     });
                 }
-                SeptentrioEvent::ParamChanged(SeptentrioParams::baud) => {
+                SeptentrioEvent::BaudChanged => {
                     if let Err(error) = link.set_baud(ctx.params().baud, ctx.now_us()) {
                         log!(ctx, WARN, "Can't change the baud rate: {error}");
                     }
                 }
-                SeptentrioEvent::ParamChanged(SeptentrioParams::port) | SeptentrioEvent::Stopped => {
-                    link.close();
-                }
-                SeptentrioEvent::ParamChanged(_) => {}
+                SeptentrioEvent::PortChanged | SeptentrioEvent::Stopped => link.close(),
                 SeptentrioEvent::Cmd(SeptentrioCmd::Send { command }) => {
                     // The receiver runs a command when it gets a carriage return.
                     if let Err(error) = link.write(format!("{command}\r").as_bytes()) {
@@ -96,10 +92,7 @@ impl Component for Septentrio {
                     }
                 }
             }
-            let status = link.status().to_string();
-            if ctx.tlm.receiver != status {
-                ctx.tlm.update(|t| t.receiver = status);
-            }
+            ctx.tlm.update(|t| t.receiver = link.status().to_string());
         }
     }
 }

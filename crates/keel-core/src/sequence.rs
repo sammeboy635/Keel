@@ -40,11 +40,9 @@ impl<E> IntoIterator for Timetable<E> {
 /// ```
 #[macro_export]
 macro_rules! timetable {
-    (@time $time:literal ms) => { ::std::time::Duration::from_millis($time) };
-    (@time $time:literal s) => { ::std::time::Duration::from_secs($time) };
     ($( $time:literal $unit:ident => $event:expr ),* $(,)?) => {
         $crate::sequence::Timetable::new(::std::vec![
-            $( ($crate::timetable!(@time $time $unit), $event) ),*
+            $( ($crate::when!(@time $time $unit), $event) ),*
         ])
     };
 }

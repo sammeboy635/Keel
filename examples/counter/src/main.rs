@@ -1,7 +1,5 @@
 //! Counts to five, once every half second: `cargo run -p keel-counter`.
 
-use std::time::Duration;
-
 use keel_core::prelude::*;
 
 params! {
@@ -25,8 +23,7 @@ commands! {
 events! {
     pub enum CounterEvent {
         Cmd(CounterCmd),
-        ParamChanged(&'static str),
-        Tick,
+        Tick every CounterParams.period_ms ms,
     }
 }
 
@@ -38,12 +35,9 @@ impl Component for Counter {
     type Tlm = CounterTlm;
 
     fn run(self, rx: Inbox<Self>, mut ctx: Context<Self>) {
-        let tick = ctx.timer(|| CounterEvent::Tick);
-        tick.start(Duration::from_millis(ctx.params().period_ms.into()));
         for event in rx {
             match event {
                 CounterEvent::Cmd(CounterCmd::Reset) => ctx.tlm.update(|t| t.count = 0),
-                CounterEvent::ParamChanged(_) => tick.start(Duration::from_millis(ctx.params().period_ms.into())),
                 CounterEvent::Tick => {
                     ctx.tlm.update(|t| t.count += 1);
                     if ctx.tlm.count == 5 {
@@ -57,14 +51,7 @@ impl Component for Counter {
 
 events! {
     enum PrinterEvent {
-        Cmd(PrinterCmd),
         Recorded(Recorded),
-    }
-}
-
-commands! {
-    enum PrinterCmd {
-        1 Stop => "Stop printing",
     }
 }
 
@@ -79,7 +66,6 @@ impl Component for Printer {
     fn run(self, rx: Inbox<Self>, _ctx: Context<Self>) {
         for event in rx {
             match event {
-                PrinterEvent::Cmd(PrinterCmd::Stop) => return,
                 PrinterEvent::Recorded(item) => {
                     if let (To::Log, Ok(line)) = (item.to, LogPacket::decode(&item.payload)) {
                         let (time, severity) = (line.timestamp_us, line.severity);

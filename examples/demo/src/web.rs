@@ -39,7 +39,7 @@ events! {
         /// A browser wants updates.
         Viewer(SyncSender<String>),
         /// Time to accept connections and send what's new.
-        Tick,
+        Tick every PERIOD,
     }
 }
 
@@ -73,8 +73,6 @@ impl Component for Web {
         let address = format!("Web page at http://127.0.0.1:{port}");
         log!(ctx, HI, "{address}");
 
-        let tick = ctx.timer(|| WebEvent::Tick);
-        tick.start(PERIOD);
         let mut feed = Feed::default();
         feed.add_instance(ctx.handle(), &ctx);
         let mut viewers: Vec<SyncSender<String>> = Vec::new();
@@ -112,11 +110,7 @@ impl Component for Web {
                         thread::spawn(move || serve(&stream, port, self.pages, &web, &console));
                     }
                     feed.send_news(&mut viewers);
-                    // Only when it changes: this update comes back as a `Recorded`.
-                    let count = viewers.len() as u32;
-                    if ctx.tlm.viewers != count {
-                        ctx.tlm.update(|t| t.viewers = count);
-                    }
+                    ctx.tlm.update(|t| t.viewers = viewers.len() as u32);
                 }
             }
         }

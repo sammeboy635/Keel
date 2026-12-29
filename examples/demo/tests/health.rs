@@ -19,7 +19,7 @@ struct Faulty(Receiver<()>);
 
 impl Component for Faulty {
     type Event = PingerEvent;
-    type Params = ();
+    type Params = PingerParams;
     type Tlm = ();
 
     fn run(self, rx: Inbox<Self>, _ctx: Context<Self>) {
@@ -75,8 +75,6 @@ fn health_reports_hangs_recoveries_and_crashes_once_each() {
 
 events! {
     enum TunerEvent {
-        #[allow(dead_code)]
-        Cmd(PingerCmd),
         Instance(Handle),
     }
 }
@@ -91,7 +89,7 @@ impl Component for Tuner {
 
     fn run(self, rx: Inbox<Self>, _ctx: Context<Self>) {
         for event in rx {
-            let TunerEvent::Instance(instance) = event else { continue };
+            let TunerEvent::Instance(instance) = event;
             instance.call(|host| {
                 let _ = host.set_param("interval_ms", Some("5"));
                 let _ = host.set_param("max_pings", Some("7"));
@@ -100,19 +98,24 @@ impl Component for Tuner {
     }
 }
 
+events! {
+    enum TunedEvent {
+        ParamChanged(&'static str),
+    }
+}
+
 /// Reports each param it's told about.
 struct Tuned(Sender<&'static str>);
 
 impl Component for Tuned {
-    type Event = PingerEvent;
+    type Event = TunedEvent;
     type Params = PingerParams;
     type Tlm = ();
 
     fn run(self, rx: Inbox<Self>, _ctx: Context<Self>) {
         for event in rx {
-            if let PingerEvent::ParamChanged(name) = event {
-                self.0.send(name).unwrap();
-            }
+            let TunedEvent::ParamChanged(name) = event;
+            self.0.send(name).unwrap();
         }
     }
 }

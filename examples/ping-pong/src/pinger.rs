@@ -32,8 +32,8 @@ commands! {
 events! {
     pub enum PingerEvent {
         Cmd(PingerCmd),
-        ParamChanged(&'static str),
-        Msg(Frame),
+        IntervalChanged on PingerParams.interval_ms,
+        Pong(PongMsg) from bus,
         /// Time to send the next automatic ping.
         Tick,
     }
@@ -81,15 +81,12 @@ impl Component for Pinger {
                 PingerEvent::Cmd(PingerCmd::Send { count }) => {
                     self.send_ping(&mut ctx, count);
                 }
-                PingerEvent::ParamChanged(name) => {
-                    if ctx.tlm.running && name == PingerParams::interval_ms {
+                PingerEvent::IntervalChanged => {
+                    if ctx.tlm.running {
                         timer.start(Duration::from_millis(ctx.params().interval_ms.into()));
                     }
                 }
-                PingerEvent::Msg(frame) => {
-                    let Some(pong) = frame.decode::<PongMsg>() else {
-                        continue;
-                    };
+                PingerEvent::Pong(pong) => {
                     next_count = pong.count.wrapping_add(1);
                     ctx.tlm.update(|t| {
                         t.received += 1;

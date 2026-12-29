@@ -16,6 +16,7 @@ const PACKAGE: &str = "keel_demo";
 params! {
     pub struct RecorderParams {
         enabled: bool = false => "Record when the program starts; use start and stop for now",
+        flush_ms: u32 = 1000, 100..=60_000 => "Milliseconds between writes to disk; a crash loses what's since the last",
     }
 }
 
@@ -40,9 +41,9 @@ events! {
         Cmd(RecorderCmd),
         Recorded(Recorded),
         /// Time to decide whether to record.
-        Begin,
+        Begin after BEGIN_AFTER,
         /// Time to write buffered data to disk.
-        Flush,
+        Flush every RecorderParams.flush_ms ms,
     }
 }
 
@@ -63,13 +64,9 @@ impl Component for Recorder {
     type Tlm = RecorderTlm;
 
     fn run(self, rx: Inbox<Self>, mut ctx: Context<Self>) {
-        let flush = ctx.timer(|| RecorderEvent::Flush);
-        flush.start(Duration::from_secs(1));
         // The last telemetry from each instance, so that a new file starts complete.
         let mut latest: Vec<Recorded> = Vec::new();
         let mut recording = None;
-        let begin = ctx.timer(|| RecorderEvent::Begin);
-        begin.start_once(BEGIN_AFTER);
         // Everything so far, until it's decided whether to record it.
         let mut held = Some(Vec::new());
 
@@ -126,9 +123,7 @@ impl Component for Recorder {
                 recording = None;
                 failed(&ctx, error);
             }
-            if ctx.tlm.recording != recording.is_some() {
-                ctx.tlm.update(|t| t.recording = recording.is_some());
-            }
+            ctx.tlm.update(|t| t.recording = recording.is_some());
         }
         // Shut down before it was decided.
         if let Some(held) = held.filter(|_| ctx.params().enabled) {

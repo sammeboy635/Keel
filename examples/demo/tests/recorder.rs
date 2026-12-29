@@ -8,7 +8,7 @@ use std::time::Duration;
 use common::Operator;
 use keel_core::prelude::*;
 use keel_ping_pong::messages::{PingMsg, PongMsg};
-use keel_ping_pong::pinger::{Pinger, PingerCmd, PingerEvent};
+use keel_ping_pong::pinger::{Pinger, PingerCmd, PingerEvent, PingerParams};
 use keel_ping_pong::ponger::{Ponger, PongerCmd, PongerEvent};
 use keel_demo::recorder::{Recorder, RecorderCmd, RecorderEvent};
 use keel_demo::saver::Saver;
@@ -18,7 +18,7 @@ struct LastWords;
 
 impl Component for LastWords {
     type Event = PingerEvent;
-    type Params = ();
+    type Params = PingerParams;
     type Tlm = ();
 
     fn run(self, rx: Inbox<Self>, ctx: Context<Self>) {

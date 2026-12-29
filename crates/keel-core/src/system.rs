@@ -4,24 +4,27 @@
 //! names itself. `System::spawn` gives each instance its name, node ID, thread, and channel,
 //! and connects it to the bus, the log, and the instances that reach others.
 
+use std::any::TypeId;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::io;
 use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 use super::bus::{Bus, NodeId, Port, ALL_NODES};
 use super::channel::Deliver;
 use super::clock::{Clock, Micros};
 use super::entry::Severity;
-use super::events::Events;
+use super::events::{Events, Subscriptions};
 use super::handle::{Call, Handle, Host};
 use super::log::{Emitter, Log};
 use super::params::ParamTable;
 use super::sequence::{Sequence, Sequences};
 use super::timer::{Running, Timer, TimerService};
 use super::tlm::{Tlm, TlmTable};
+use super::when::{Period, When};
 
 /// One kind of component. Implement it, then start any number of instances with `System::spawn`.
 pub trait Component: Sized + Send + 'static {
@@ -90,10 +93,41 @@ pub struct Inbox<C: Component> {
     /// For leaving out events of timers that have since been stopped or started again.
     running: Running,
     sequences: Rc<Sequences<C::Event>>,
+    /// The events listed with `every`.
+    repeating: Vec<Repeating>,
+    /// For the events listed with `after`. Kept because dropping a timer cancels it.
+    _once: Vec<Timer>,
+    /// The events listed with `on`: the params each is for, and what makes it.
+    on_params: Vec<(&'static [&'static str], fn() -> C::Event)>,
+    /// Makes a `ParamChanged`, if the component listed it.
+    param_changed: Option<fn(&'static str) -> C::Event>,
+    /// Events for a param that was set, which go before what's in `rx`.
+    next: VecDeque<C::Event>,
     log: Emitter,
 }
 
+/// An event listed with `every`.
+struct Repeating {
+    period: Period,
+    timer: Timer,
+    /// What `period` was when the timer was last started.
+    now: Duration,
+}
+
 impl<C: Component> Inbox<C> {
+    /// Starts the timers whose period isn't what it was, and leaves the others alone.
+    fn update_repeating(&mut self) {
+        let params = self.params.borrow();
+        for repeating in &mut self.repeating {
+            // Always known: `System::spawn` checked.
+            let period = repeating.period.get(&*params).unwrap_or_default();
+            if period != repeating.now {
+                repeating.now = period;
+                repeating.timer.start(period);
+            }
+        }
+    }
+
     /// Whether `start` is still the timer's latest.
     fn is_current(&self, timer: u32, start: u32) -> bool {
         self.running.borrow().get(&timer) == Some(&start)
@@ -105,11 +139,14 @@ impl<C: Component> Iterator for Inbox<C> {
 
     fn next(&mut self) -> Option<C::Event> {
         loop {
+            if let Some(event) = self.next.pop_front() {
+                return Some(event);
+            }
             if let Some(name) = self.changed.pop_front() {
-                match C::Event::param_changed(name) {
-                    Some(event) => return Some(event),
-                    None => continue,
-                }
+                let listed = self.on_params.iter().filter(|(names, _)| names.contains(&name));
+                self.next.extend(listed.map(|(_, event)| event()));
+                self.next.extend(self.param_changed.map(|event| event(name)));
+                continue;
             }
             match self.rx.recv().ok()? {
                 Mail::Event(event) => return Some(event),
@@ -131,6 +168,7 @@ impl<C: Component> Iterator for Inbox<C> {
                         log: &self.log,
                         changed: &mut self.changed,
                     });
+                    self.update_repeating();
                 }
                 Mail::Quit => return None,
             }
@@ -295,8 +333,9 @@ impl System {
     /// Starts `component` as the instance `name` on node `id` and returns its address.
     /// ID 0 makes it a receive-only listener that hears every frame.
     ///
-    /// Panics if the name or nonzero ID is taken, or the name is reserved or isn't
-    /// `[a-z0-9_]+`: these are wiring mistakes, so they fail at startup.
+    /// Panics if the name or nonzero ID is taken, the name is reserved or isn't `[a-z0-9_]+`,
+    /// or an event arrives according to another component's params: these are wiring mistakes, so
+    /// they fail at startup.
     #[track_caller]
     pub fn spawn<C: Component>(
         &mut self,
@@ -305,21 +344,29 @@ impl System {
         component: C,
     ) -> Address<C::Event> {
         self.check_wiring(name, id);
+        let Subscriptions { timed, from_bus, param_changed, recorded, instance } =
+            Subscriptions::<C::Event>::new();
+        let params = C::Params::default();
+        for (when, _) in &timed {
+            let own_params = match when {
+                When::Every(period) => period.get(&params).is_some(),
+                When::After(_) => true,
+                When::On(ty, _) => *ty == TypeId::of::<C::Params>(),
+            };
+            assert!(own_params, "an event of {name} depends on another component's params");
+        }
         let (tx, rx) = mpsc::channel();
         let address = Address { id, tx };
 
-        if C::Event::RECORDS {
+        if let Some(event) = recorded {
             let to = address.clone();
-            self.log
-                .listen(move |item| C::Event::recorded(item).is_some_and(|event| to.send(event)));
+            self.log.listen(move |item| to.send(event(item)));
         }
         self.reaching
             .retain(|deliver| deliver(address.handle(name)));
-        if C::Event::REACHES {
+        if let Some(event) = instance {
             let to = address.clone();
-            let deliver: Deliver<Handle> = Box::new(move |instance| {
-                C::Event::instance(instance).is_some_and(|event| to.send(event))
-            });
+            let deliver: Deliver<Handle> = Box::new(move |handle| to.send(event(handle)));
             self.instances.iter().for_each(|i| {
                 deliver((i.handle)());
             });
@@ -327,7 +374,8 @@ impl System {
         }
         let to = address.clone();
         self.bus.attach(id, move |frame| {
-            C::Event::message(frame).is_none_or(|event| to.send(event))
+            let events = from_bus.iter().filter_map(|event| event(&frame));
+            events.fold(true, |sent, event| to.send(event) && sent)
         });
 
         let log = self.log.emitter(name);
@@ -341,12 +389,17 @@ impl System {
             let params = Rc::new(RefCell::new(C::Params::default()));
             let running = Running::default();
             let sequences = Rc::new(Sequences::new());
-            let inbox = Inbox {
+            let mut inbox = Inbox {
                 rx,
                 params: params.clone(),
                 changed: VecDeque::new(),
                 running: running.clone(),
                 sequences: sequences.clone(),
+                repeating: Vec::new(),
+                _once: Vec::new(),
+                on_params: Vec::new(),
+                param_changed,
+                next: VecDeque::new(),
                 log: log.clone(),
             };
             let ctx = Context {
@@ -362,6 +415,21 @@ impl System {
                 sequences,
                 quit,
             };
+            for (when, event) in timed {
+                match when {
+                    When::Every(period) => {
+                        let timer = ctx.timer(event);
+                        inbox.repeating.push(Repeating { period, timer, now: Duration::ZERO });
+                    }
+                    When::After(delay) => {
+                        let timer = ctx.timer(event);
+                        timer.start_once(delay);
+                        inbox._once.push(timer);
+                    }
+                    When::On(_, names) => inbox.on_params.push((names, event)),
+                }
+            }
+            inbox.update_repeating();
             component.run(inbox, ctx);
         };
         let thread = thread::Builder::new().name(name.to_string()).spawn(run);
@@ -369,7 +437,7 @@ impl System {
         self.instances.push(Instance {
             name,
             id,
-            records: C::Event::RECORDS,
+            records: recorded.is_some(),
             handle: Box::new(move || own.handle(name)),
             quit: Box::new(move || {
                 let _ = to.tx.send(Mail::Quit);

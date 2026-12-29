@@ -9,14 +9,7 @@ use keel_ping_pong::ponger::{Ponger, PongerCmd, PongerEvent};
 
 events! {
     enum PrinterEvent {
-        Cmd(PrinterCmd),
         Recorded(Recorded),
-    }
-}
-
-commands! {
-    enum PrinterCmd {
-        1 Stop => "Stop printing",
     }
 }
 
@@ -31,7 +24,6 @@ impl Component for Printer {
     fn run(self, rx: Inbox<Self>, _ctx: Context<Self>) {
         for event in rx {
             match event {
-                PrinterEvent::Cmd(PrinterCmd::Stop) => return,
                 PrinterEvent::Recorded(item) => {
                     if let (To::Log, Ok(line)) = (item.to, LogPacket::decode(&item.payload)) {
                         let (time, severity) = (line.timestamp_us, line.severity);

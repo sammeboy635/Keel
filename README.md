@@ -21,8 +21,6 @@ It needs Rust 1.85 or later.
 ## A component
 
 ```rust
-use std::time::Duration;
-
 use keel_core::prelude::*;
 
 params! {
@@ -46,8 +44,7 @@ commands! {
 events! {
     pub enum CounterEvent {
         Cmd(CounterCmd),
-        ParamChanged(&'static str),
-        Tick,
+        Tick every CounterParams.period_ms ms,
     }
 }
 
@@ -59,12 +56,9 @@ impl Component for Counter {
     type Tlm = CounterTlm;
 
     fn run(self, rx: Inbox<Self>, mut ctx: Context<Self>) {
-        let tick = ctx.timer(|| CounterEvent::Tick);
-        tick.start(Duration::from_millis(ctx.params().period_ms.into()));
         for event in rx {
             match event {
                 CounterEvent::Cmd(CounterCmd::Reset) => ctx.tlm.update(|t| t.count = 0),
-                CounterEvent::ParamChanged(_) => tick.start(Duration::from_millis(ctx.params().period_ms.into())),
                 CounterEvent::Tick => {
                     ctx.tlm.update(|t| t.count += 1);
                     if ctx.tlm.count == 5 {
@@ -125,16 +119,20 @@ What a component lists in `events!` decides what it's sent:
 
 | Event | Arrives when |
 |---|---|
-| `Cmd(MyCmd)` | an operator sends a command (required) |
-| `Msg(Frame)` | another node sends it a message |
-| `ParamChanged(&'static str)` | one of its params was set |
+| `Cmd(MyCmd)` | an operator sends a command |
+| `Ping(PingMsg) from bus` | another node sends it that message (any name) |
+| `Msg(Frame)` | another node sends it any message |
+| `PortChanged on MyParams.port` | that param was set (any name) |
+| `ParamChanged(&'static str)` | any of its params was set |
 | `Recorded(Recorded)` | any component sends anything |
 | `Instance(Handle)` | another instance exists, once for each |
+| `Tick every 1 s` | that much time has passed, again and again (any name) |
+| `Begin after 250 ms` | that much time has passed since it started, once (any name) |
 | any other name | the component's own timers, sources, and threads send it |
 
 ## The bus
 
-Instances send each other messages by node ID with `ctx.bus.send(id, &message)`. Sending to 0 (`ALL_NODES`) reaches every other node. An instance on node 0 hears everything but can't send.
+Instances send each other messages by node ID with `ctx.bus.send(id, &message)`. Sending to 0 (`ALL_NODES`) reaches every other node. List a message in `events!` to receive it: `Ping(PingMsg) from bus` arrives with its fields and who sent it, `ping.count` and `ping.src`. An instance on node 0 hears everything but can't send.
 
 Frames cross the bus as encoded proto3, declared as `Frame` in [`bus.rs`](crates/keel-core/src/bus.rs), so a network or serial link could carry them as they are. No such link exists yet.
 
@@ -151,7 +149,9 @@ A feature is an ordinary component. What it lists in `events!` decides what it c
 
 ## Timers and sequences
 
-`ctx.timer(|| MyEvent::Tick)` makes a timer that sends the component one of its own events: `start` repeats, `start_once` doesn't, and `reset` counts again from zero.
+For something that happens as long as the component runs, list it in `events!` with how often: `Tick every 1 s`. The time can also be a `Duration`, or come from a param, as in the counter above. Then it changes when the param does. For something that happens once, shortly after it starts: `Begin after 250 ms`.
+
+To start and stop it yourself, `ctx.timer(|| MyEvent::Tick)` makes a timer that sends the component one of its own events: `start` repeats, `start_once` doesn't, and `reset` counts again from zero.
 
 For several events in a row, play a `timetable!` with `ctx.sequence()`:
 
@@ -211,6 +211,8 @@ The library is one crate, [`crates/keel-core`](crates/keel-core). In it:
 | `src/entry.rs` | `Severity`, `LogPacket` |
 | `src/schema.rs`, `proto_wire.rs` | field types, message descriptions, and the wire format |
 | `src/error.rs` | `Malformed` (bad bytes) and `Rejected` (a refused command or param) |
+
+[`docs/ideas.md`](docs/ideas.md) has things it could do but doesn't yet.
 
 ## Test
 

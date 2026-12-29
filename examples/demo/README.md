@@ -68,7 +68,7 @@ Recording is off by default. Turn it on with `recorder start`, or with `param se
 | Topic | Contents |
 |---|---|
 | `/<instance>/<message>` | bus messages that instance sent, such as `/imu/ImuSample` |
-| `/<instance>/tlm` | its telemetry, one field per value, on every update |
+| `/<instance>/tlm` | its telemetry, one field per value, whenever one changes |
 | `/<instance>/param` | the name and new value, each time one of its params is set |
 | `/log` | every log line, including those the console hides |
 

@@ -3,6 +3,7 @@
 //! Components declare commands with `commands!`; `Handle::command` turns words such as
 //! `send 5` into a typed `PingerCmd::Send { count: 5 }` on that instance's channel.
 
+use std::convert::Infallible;
 use std::str::FromStr;
 
 use super::error::Rejected;
@@ -64,6 +65,15 @@ pub trait CommandTable: Sized + 'static {
 
     /// Builds the command declared as `variant` from its positional arguments.
     fn parse(variant: &str, args: &[&str]) -> Result<Self, Rejected>;
+}
+
+/// For components without commands.
+impl CommandTable for Infallible {
+    const CATALOG: &'static [CommandMeta] = &[];
+
+    fn parse(variant: &str, _: &[&str]) -> Result<Self, Rejected> {
+        Err(Rejected(format!("Unknown command: {variant}")))
+    }
 }
 
 /// Takes the next positional argument. Used by the code `commands!` generates.

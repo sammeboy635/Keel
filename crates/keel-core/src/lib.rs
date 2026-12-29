@@ -8,8 +8,6 @@
 //! This is `examples/counter`:
 //!
 //! ```no_run
-//! use std::time::Duration;
-//!
 //! use keel_core::prelude::*;
 //!
 //! params! {
@@ -33,8 +31,7 @@
 //! events! {
 //!     pub enum CounterEvent {
 //!         Cmd(CounterCmd),
-//!         ParamChanged(&'static str),
-//!         Tick,
+//!         Tick every CounterParams.period_ms ms,
 //!     }
 //! }
 //!
@@ -46,12 +43,9 @@
 //!     type Tlm = CounterTlm;
 //!
 //!     fn run(self, rx: Inbox<Self>, mut ctx: Context<Self>) {
-//!         let tick = ctx.timer(|| CounterEvent::Tick);
-//!         tick.start(Duration::from_millis(ctx.params().period_ms.into()));
 //!         for event in rx {
 //!             match event {
 //!                 CounterEvent::Cmd(CounterCmd::Reset) => ctx.tlm.update(|t| t.count = 0),
-//!                 CounterEvent::ParamChanged(_) => tick.start(Duration::from_millis(ctx.params().period_ms.into())),
 //!                 CounterEvent::Tick => {
 //!                     ctx.tlm.update(|t| t.count += 1);
 //!                     if ctx.tlm.count == 5 {
@@ -65,14 +59,7 @@
 //!
 //! events! {
 //!     enum PrinterEvent {
-//!         Cmd(PrinterCmd),
 //!         Recorded(Recorded),
-//!     }
-//! }
-//!
-//! commands! {
-//!     enum PrinterCmd {
-//!         1 Stop => "Stop printing",
 //!     }
 //! }
 //!
@@ -87,7 +74,6 @@
 //!     fn run(self, rx: Inbox<Self>, _ctx: Context<Self>) {
 //!         for event in rx {
 //!             match event {
-//!                 PrinterEvent::Cmd(PrinterCmd::Stop) => return,
 //!                 PrinterEvent::Recorded(item) => {
 //!                     if let (To::Log, Ok(line)) = (item.to, LogPacket::decode(&item.payload)) {
 //!                         let (time, severity) = (line.timestamp_us, line.severity);
@@ -139,3 +125,4 @@ pub mod sequence;
 pub mod system;
 pub mod timer;
 pub mod tlm;
+pub mod when;

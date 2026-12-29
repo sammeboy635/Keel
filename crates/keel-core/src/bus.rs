@@ -7,6 +7,7 @@
 //!
 //! Frames enter the pipe as encoded bytes, so a UDP or serial link can carry them as is.
 
+use std::ops::Deref;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::{self, JoinHandle};
 
@@ -40,6 +41,33 @@ impl Frame {
         let frame = <Self as ProtoMessage>::decode(data)?;
         let valid = frame.src != ALL_NODES && frame.kind != 0;
         valid.then_some(frame).ok_or(Malformed)
+    }
+}
+
+/// A message that an event listed with `from bus` holds, and who sent it. Read the message's fields
+/// directly: `ping.count`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Received<M> {
+    /// The node that sent it, for replying.
+    pub src: NodeId,
+    /// The message itself.
+    pub message: M,
+}
+
+impl<M: ProtoMessage> Received<M> {
+    /// `None` if the frame holds another kind of message or is malformed.
+    pub fn from_frame(frame: &Frame) -> Option<Self> {
+        const { assert!(M::KIND != 0, "messages of kind 0 aren't sent on the bus") };
+        let message = frame.decode()?;
+        Some(Self { src: frame.src, message })
+    }
+}
+
+impl<M> Deref for Received<M> {
+    type Target = M;
+
+    fn deref(&self) -> &M {
+        &self.message
     }
 }
 

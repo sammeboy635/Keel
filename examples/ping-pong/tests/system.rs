@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use keel_core::prelude::*;
 use keel_ping_pong::messages::{PingMsg, PongMsg};
-use keel_ping_pong::pinger::PingerEvent;
+use keel_ping_pong::pinger::{PingerEvent, PingerParams};
 use keel_ping_pong::ponger::{Ponger, PongerCmd, PongerEvent};
 
 #[test]
@@ -29,17 +29,15 @@ struct Probe {
 
 impl Component for Probe {
     type Event = PingerEvent;
-    type Params = ();
+    type Params = PingerParams;
     type Tlm = ();
 
     fn run(self, rx: Inbox<Self>, ctx: Context<Self>) {
         let ping = PingMsg { timestamp_us: Micros(1), count: self.count };
         assert!(ctx.bus.send(self.dst, &ping));
         for event in rx {
-            if let PingerEvent::Msg(frame) = event {
-                if let Some(pong) = frame.decode::<PongMsg>() {
-                    self.result.send((frame.src, pong.count)).unwrap();
-                }
+            if let PingerEvent::Pong(pong) = event {
+                self.result.send((pong.src, pong.count)).unwrap();
             }
         }
     }

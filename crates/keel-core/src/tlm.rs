@@ -1,6 +1,7 @@
 //! Declarative telemetry: the current state of every instance, always readable.
 //!
-//! `ctx.tlm.update` changes a component's telemetry and sends the whole table as one message.
+//! `ctx.tlm.update` changes a component's telemetry and, if anything is different, sends the whole
+//! table as one message.
 //! The console keeps the latest from each instance.
 
 use std::ops::Deref;
@@ -34,9 +35,12 @@ impl TlmTable for () {
 
 /// A component's telemetry, `ctx.tlm`.
 ///
-/// Read fields directly (`ctx.tlm.sent`); change them with `update`, which also sends them.
+/// Read fields directly (`ctx.tlm.sent`); change them with `update`, which also sends them
+/// if they're different.
 pub struct Tlm<T> {
     table: T,
+    /// The table as it was last sent.
+    sent: Vec<u8>,
     log: Emitter,
 }
 
@@ -44,25 +48,31 @@ impl<T: TlmTable> Tlm<T> {
     /// Starts from defaults and sends them.
     pub fn new(log: Emitter) -> Self {
         let table = T::default();
-        let tlm = Self { table, log };
+        let sent = table.to_bytes();
+        let tlm = Self { table, sent, log };
         tlm.send();
         tlm
     }
 
     /// Changes any number of fields together. Each changed field that has log text writes
-    /// one line, showing the values after the change.
+    /// one line, showing the values after the change. If nothing is different, nothing is sent,
+    /// so there's no need to check first.
     pub fn update(&mut self, change: impl FnOnce(&mut T)) {
         let old = self.table.clone();
         change(&mut self.table);
         self.table.log_changes(&old, &self.log);
-        self.send();
+        let bytes = self.table.to_bytes();
+        if bytes != self.sent {
+            self.sent = bytes;
+            self.send();
+        }
     }
 
     fn send(&self) {
         if !T::SCHEMA.fields.is_empty() {
             let now_us = self.log.now_us();
             self.log
-                .send(now_us, To::Tlm, T::SCHEMA, self.table.to_bytes());
+                .send(now_us, To::Tlm, T::SCHEMA, self.sent.clone());
         }
     }
 }

@@ -4,45 +4,75 @@ use super::bus::Frame;
 use super::commands::CommandTable;
 use super::handle::Handle;
 use super::log::Recorded;
+use super::when::When;
 
-/// How the framework delivers things to a component. Implemented by `events!`; `None` means
-/// the component didn't list that kind of event.
+/// How the framework delivers things to a component. Implemented by `events!`.
 pub trait Events: Sized + Send + 'static {
-    /// What `Cmd` holds, declared with `commands!`.
+    /// What `Cmd` holds, declared with `commands!`. `Infallible` if the component has no commands.
     type Command: CommandTable;
-    /// Whether the component wants everything the log records.
-    const RECORDS: bool = false;
-    /// Whether the component wants a handle to every other instance.
-    const REACHES: bool = false;
 
     /// Makes a `Cmd`.
     fn command(cmd: Self::Command) -> Self;
 
-    /// Makes a `Msg`.
-    fn message(_: Frame) -> Option<Self> {
-        None
+    /// Subscribes to what every other event needs.
+    fn subscribe(to: &mut Subscriptions<Self>);
+}
+
+/// What a component's events are waiting for, and what makes each one. All but `Cmd`, and those the
+/// component sends itself.
+pub struct Subscriptions<E> {
+    pub(crate) timed: Vec<(When, fn() -> E)>,
+    /// Each makes an event from a frame, or `None` if it's for another kind of message.
+    pub(crate) from_bus: Vec<fn(&Frame) -> Option<E>>,
+    pub(crate) param_changed: Option<fn(&'static str) -> E>,
+    pub(crate) recorded: Option<fn(Recorded) -> E>,
+    pub(crate) instance: Option<fn(Handle) -> E>,
+}
+
+impl<E: Events> Subscriptions<E> {
+    /// Everything that `E` subscribes to.
+    pub(crate) fn new() -> Self {
+        let mut subscriptions = Self {
+            timed: Vec::new(),
+            from_bus: Vec::new(),
+            param_changed: None,
+            recorded: None,
+            instance: None,
+        };
+        E::subscribe(&mut subscriptions);
+        subscriptions
     }
 
-    /// Makes a `Recorded`.
-    fn recorded(_: Recorded) -> Option<Self> {
-        None
+    /// For an event listed with `every`, `after`, or `on`.
+    pub fn timed(&mut self, when: When, event: fn() -> E) {
+        self.timed.push((when, event));
     }
 
-    /// Makes an `Instance`.
-    fn instance(_: Handle) -> Option<Self> {
-        None
+    /// For `Msg`, and events listed with `from bus`.
+    pub fn from_bus(&mut self, event: fn(&Frame) -> Option<E>) {
+        self.from_bus.push(event);
     }
 
-    /// Makes a `ParamChanged`.
-    fn param_changed(_: &'static str) -> Option<Self> {
-        None
+    /// For `ParamChanged`.
+    pub fn param_changed(&mut self, event: fn(&'static str) -> E) {
+        self.param_changed = Some(event);
+    }
+
+    /// For `Recorded`.
+    pub fn recorded(&mut self, event: fn(Recorded) -> E) {
+        self.recorded = Some(event);
+    }
+
+    /// For `Instance`.
+    pub fn instance(&mut self, event: fn(Handle) -> E) {
+        self.instance = Some(event);
     }
 }
 
 /// Declare what a component reacts to. Listing one of these is what makes it arrive:
 ///
-/// - `Cmd(MyCmd)`: an operator command. Required.
-/// - `Msg(Frame)`: a message from the bus. Ignore kinds you don't handle: anyone can broadcast.
+/// - `Cmd(MyCmd)`: an operator command.
+/// - `Msg(Frame)`: every message from the bus, whatever its kind. To get only some, use `from bus`.
 /// - `ParamChanged(&'static str)`: the name of a param that was just set. Compare it with
 ///   the constant that `params!` makes, such as `MyParams::baud`.
 /// - `Recorded(Recorded)`: every bus message, log line, telemetry update, and param change,
@@ -51,37 +81,91 @@ pub trait Events: Sized + Send + 'static {
 /// - `Instance(Handle)`: every other instance, once each, including ones started later. For
 ///   features that work on all of them, such as health.
 ///
-/// Any other variant is the component's own, usually for a timer: `ctx.timer(|| MyEvent::Tick)`.
+/// Any other variant is the component's own. With `every`, it arrives that often for as long as
+/// the component runs, first after one period:
+///
+/// - `Tick every 500 ms` or `Tick every 1 s`
+/// - `Tick every PERIOD`: a `Duration`. Put anything longer than a path in parentheses.
+/// - `Tick every MyParams.period_ms ms`: one of the component's `u32` params, in `ms` or `s`.
+///   Setting it to something else starts the timer again with that. Zero stops it until then.
+/// - `Tick every (|p: &MyParams| ...)`: a `Duration` worked out from the params, which is kept up
+///   to date in the same way.
+///
+/// With `after`, it arrives once, that long after the component starts: `Begin after 250 ms`. That
+/// takes a number or a `Duration`, but no params.
+///
+/// With `on`, it arrives when one of the component's params is set: `PortChanged on MyParams.port`,
+/// or `Changed on MyParams.{rate, size}` for either of them.
+///
+/// With `from bus`, it arrives with each message of that type: `Ping(PingMsg) from bus`. It holds a
+/// [`Received`](crate::bus::Received), so `ping.count` is the message's field and `ping.src` is who
+/// sent it.
+///
+/// For a timer that the component itself starts and stops, list just `Tick` and use
+/// `ctx.timer(|| MyEvent::Tick)`.
 #[macro_export]
 macro_rules! events {
-    (@deliver Cmd $ty:ty) => {
+    // Looks for `Cmd` among the variants, because `Events` needs a type either way.
+    (@command [Cmd $ty:ty] $( $rest:tt )*) => {
         type Command = $ty;
         fn command(cmd: $ty) -> Self { Self::Cmd(cmd) }
     };
-    (@deliver Msg $ty:ty) => {
-        fn message(frame: $ty) -> Option<Self> { Some(Self::Msg(frame)) }
+    (@command [$( $other:tt )+] $( $rest:tt )*) => { $crate::events!(@command $( $rest )*); };
+    (@command) => {
+        type Command = ::std::convert::Infallible;
+        fn command(cmd: ::std::convert::Infallible) -> Self { match cmd {} }
     };
-    (@deliver ParamChanged $ty:ty) => {
-        fn param_changed(name: $ty) -> Option<Self> { Some(Self::ParamChanged(name)) }
+    // The enum, one variant at a time, because `from bus` changes what the variant holds.
+    (@enum $head:tt [$( $done:tt )*]
+        { [$( $meta:tt )*] $variant:ident [$ty:ty] [from bus] } $( $rest:tt )*
+    ) => {
+        $crate::events!(@enum $head
+            [$( $done )* $( $meta )* $variant($crate::bus::Received<$ty>),] $( $rest )*);
     };
-    (@deliver Recorded $ty:ty) => {
-        const RECORDS: bool = true;
-        fn recorded(item: $ty) -> Option<Self> { Some(Self::Recorded(item)) }
+    (@enum $head:tt [$( $done:tt )*]
+        { [$( $meta:tt )*] $variant:ident [$( $ty:ty )?] $when:tt } $( $rest:tt )*
+    ) => {
+        $crate::events!(@enum $head
+            [$( $done )* $( $meta )* $variant $( ( $ty ) )?,] $( $rest )*);
     };
-    (@deliver Instance $ty:ty) => {
-        const REACHES: bool = true;
-        fn instance(handle: $ty) -> Option<Self> { Some(Self::Instance(handle)) }
+    (@enum [$vis:vis $name:ident] [$( $done:tt )*]) => {
+        $vis enum $name { $( $done )* }
     };
-    (@deliver $own:ident $( $ty:ty )?) => {};
+    (@subscribe $to:ident [Msg $ty:ty]) => {
+        $to.from_bus(|frame| Some(Self::Msg(frame.clone())));
+    };
+    (@subscribe $to:ident [ParamChanged $ty:ty]) => { $to.param_changed(Self::ParamChanged); };
+    (@subscribe $to:ident [Recorded $ty:ty]) => { $to.recorded(Self::Recorded); };
+    (@subscribe $to:ident [Instance $ty:ty]) => { $to.instance(Self::Instance); };
+    // `Cmd`, or the component's own.
+    (@subscribe $to:ident [$variant:ident $( $ty:ty )?]) => {};
+    (@subscribe $to:ident [$variant:ident $ty:ty] from bus) => {
+        $to.from_bus(|frame| $crate::bus::Received::from_frame(frame).map(Self::$variant));
+    };
+    (@subscribe $to:ident $variant:tt from $( $rest:tt )*) => {
+        ::std::compile_error!("write it as `Ping(PingMsg) from bus`");
+    };
+    (@subscribe $to:ident [$variant:ident $( $ty:ty )?] $( $when:tt )+) => {
+        $to.timed($crate::when!($( $when )+), || Self::$variant);
+    };
     ($vis:vis enum $name:ident {
-        $( $(#[$meta:meta])* $variant:ident $( ( $ty:ty ) )? ),* $(,)?
+        $(
+            $(#[$meta:meta])* $variant:ident $( ( $ty:ty ) )?
+            $( $when:ident $time:tt $( :: $path:ident )* $( . $param:tt )? $( $unit:ident )? )?
+        ),* $(,)?
     }) => {
-        $vis enum $name {
-            $( $(#[$meta])* $variant $( ( $ty ) )?, )*
-        }
+        $crate::events!(@enum [$vis $name] [] $( {
+            [$( #[$meta] )*] $variant [$( $ty )?]
+            [$( $when $time $( :: $path )* $( . $param )? $( $unit )? )?]
+        } )*);
 
         impl $crate::events::Events for $name {
-            $( $crate::events!(@deliver $variant $( $ty )?); )*
+            $crate::events!(@command $( [$variant $( $ty )?] )*);
+
+            fn subscribe(_to: &mut $crate::events::Subscriptions<Self>) {
+                $( $crate::events!(@subscribe _to [$variant $( $ty )?]
+                    $( $when $time $( :: $path )* $( . $param )? $( $unit )? )?); )*
+            }
         }
     };
 }

@@ -24,7 +24,7 @@ commands! {
 events! {
     pub enum PongerEvent {
         Cmd(PongerCmd),
-        Msg(Frame),
+        Ping(PingMsg) from bus,
     }
 }
 
@@ -45,19 +45,16 @@ impl Component for Ponger {
                 PongerEvent::Cmd(PongerCmd::Stop) => {
                     ctx.tlm.update(|t| t.active = false);
                 }
-                PongerEvent::Msg(frame) => {
+                PongerEvent::Ping(ping) => {
                     if !ctx.tlm.active {
-                        log!(ctx, LO, "Stopped: ignored node {}", frame.src);
+                        log!(ctx, LO, "Stopped: ignored node {}", ping.src);
                         continue;
                     }
-                    let Some(ping) = frame.decode::<PingMsg>() else {
-                        continue;
-                    };
                     let pong = PongMsg {
                         timestamp_us: ctx.now_us(),
                         count: ping.count.wrapping_add(ctx.params().step),
                     };
-                    if ctx.bus.send(frame.src, &pong) {
+                    if ctx.bus.send(ping.src, &pong) {
                         ctx.tlm.update(|t| t.replies += 1);
                     }
                 }
