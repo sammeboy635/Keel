@@ -20,6 +20,7 @@ use super::entry::Severity;
 use super::events::{Events, Subscriptions};
 use super::handle::{Call, Handle, Host};
 use super::log::{Emitter, Log};
+use super::messages::Message;
 use super::params::ParamTable;
 use super::sequence::{Sequence, Sequences};
 use super::timer::{Running, Timer, TimerService};
@@ -61,6 +62,22 @@ impl<E> Address<E> {
     /// `false` if the instance has stopped.
     pub fn send(&self, event: E) -> bool {
         self.tx.send(Mail::Event(event)).is_ok()
+    }
+
+    /// Passes on what `events` makes of each message. It runs on the pipe's thread, so the component
+    /// only wakes for messages it wants.
+    fn listener(
+        &self,
+        events: Vec<fn(&Message) -> Option<E>>,
+    ) -> impl Fn(&Message) -> bool + Send + 'static
+    where
+        E: Send + 'static,
+    {
+        let to = self.clone();
+        move |message| {
+            let wanted = events.iter().filter_map(|event| event(message));
+            wanted.fold(true, |sent, event| to.send(event) && sent)
+        }
     }
 
     fn handle(&self, name: &'static str) -> Handle
@@ -292,7 +309,7 @@ const RESERVED: [&str; 7] = ["param", "tlm", "help", "quit", "exit", "all", BUS]
 struct Instance {
     name: &'static str,
     id: NodeId,
-    /// Lists `Recorded` in its events.
+    /// Lists `Recorded` or something `from log` in its events.
     records: bool,
     handle: Box<dyn Fn() -> Handle>,
     quit: Box<dyn Fn()>,
@@ -320,7 +337,7 @@ impl System {
         let log = Log::spawn(clock);
         let (quit, quits) = mpsc::channel();
         Self {
-            bus: Bus::spawn(log.emitter(BUS)),
+            bus: Bus::spawn(log.emitter(BUS, ALL_NODES)),
             log,
             timers,
             instances: Vec::new(),
@@ -331,7 +348,7 @@ impl System {
     }
 
     /// Starts `component` as the instance `name` on node `id` and returns its address.
-    /// ID 0 makes it a receive-only listener that hears every frame.
+    /// ID 0 makes it a receive-only listener that hears every message.
     ///
     /// Panics if the name or nonzero ID is taken, the name is reserved or isn't `[a-z0-9_]+`,
     /// or an event arrives according to another component's params: these are wiring mistakes, so
@@ -344,7 +361,7 @@ impl System {
         component: C,
     ) -> Address<C::Event> {
         self.check_wiring(name, id);
-        let Subscriptions { timed, from_bus, param_changed, recorded, instance } =
+        let Subscriptions { timed, from_bus, from_log, param_changed, instance } =
             Subscriptions::<C::Event>::new();
         let params = C::Params::default();
         for (when, _) in &timed {
@@ -358,9 +375,9 @@ impl System {
         let (tx, rx) = mpsc::channel();
         let address = Address { id, tx };
 
-        if let Some(event) = recorded {
-            let to = address.clone();
-            self.log.listen(move |item| to.send(event(item)));
+        let records = !from_log.is_empty();
+        if records {
+            self.log.listen(address.listener(from_log));
         }
         self.reaching
             .retain(|deliver| deliver(address.handle(name)));
@@ -372,15 +389,11 @@ impl System {
             });
             self.reaching.push(deliver);
         }
-        let to = address.clone();
-        self.bus.attach(id, move |frame| {
-            let events = from_bus.iter().filter_map(|event| event(&frame));
-            events.fold(true, |sent, event| to.send(event) && sent)
-        });
+        self.bus.attach(id, address.listener(from_bus));
 
-        let log = self.log.emitter(name);
+        let log = self.log.emitter(name, id);
         let tlm = Tlm::new(log.clone());
-        let bus = self.bus.port(id, log.clone());
+        let bus = self.bus.port(log.clone());
         let timers = self.timers.clone();
         let quit = self.quit.clone();
         let own = address.clone();
@@ -437,7 +450,7 @@ impl System {
         self.instances.push(Instance {
             name,
             id,
-            records: recorded.is_some(),
+            records,
             handle: Box::new(move || own.handle(name)),
             quit: Box::new(move || {
                 let _ = to.tx.send(Mail::Quit);

@@ -14,13 +14,13 @@ pub const LIMIT: usize = 1000;
 #[derive(Default)]
 pub struct History {
     /// Each with its number, counting from 0.
-    items: VecDeque<(u64, Recorded)>,
+    items: VecDeque<(u64, Message)>,
     messages: usize,
     added: u64,
 }
 
 impl History {
-    pub fn add(&mut self, item: Recorded) {
+    pub fn add(&mut self, item: Message) {
         if self.items.len() == LIMIT {
             // Makes room by dropping its own kind, unless the other has more than its half.
             let drop_message = if is_message(&item) {
@@ -43,13 +43,13 @@ impl History {
     }
 
     /// What's still kept, from number `first` on.
-    pub fn since(&self, first: u64) -> impl Iterator<Item = &Recorded> {
+    pub fn since(&self, first: u64) -> impl Iterator<Item = &Message> {
         let start = self.items.partition_point(|(number, _)| *number < first);
         self.items.iter().skip(start).map(|(_, item)| item)
     }
 }
 
-fn is_message(item: &Recorded) -> bool {
+fn is_message(item: &Message) -> bool {
     matches!(item.to, To::Node(_))
 }
 
@@ -57,8 +57,8 @@ fn is_message(item: &Recorded) -> bool {
 mod tests {
     use super::*;
 
-    fn item(to: To) -> Recorded {
-        Recorded { at_us: Micros(0), source: "a", to, schema: LogPacket::SCHEMA, payload: Vec::new() }
+    fn item(to: To) -> Message {
+        Message { at_us: Micros(0), source: "a", node: 1, to, schema: LogPacket::SCHEMA, payload: Vec::new() }
     }
 
     #[test]

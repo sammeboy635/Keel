@@ -23,8 +23,8 @@ events! {
         Cmd(SaverCmd),
         /// A component started: give it back its saved values.
         Instance(Handle),
-        /// Something was sent: if it's a `ParamChange`, save it.
-        Recorded(Recorded),
+        /// Someone's param was set.
+        Changed(ParamChange) from log,
     }
 }
 
@@ -62,14 +62,12 @@ impl Component for Saver {
                     instances.push(handle.name);
                     continue;
                 }
-                SaverEvent::Recorded(item) => {
-                    if item.to != To::Param || !instances.contains(&item.source) {
+                SaverEvent::Changed(change) => {
+                    if !instances.contains(&change.source) {
                         continue;
                     }
-                    let Ok(ParamChange { name, value }) = ParamChange::decode(&item.payload) else {
-                        continue;
-                    };
-                    let path = format!("{}.{name}", item.source);
+                    let path = format!("{}.{}", change.source, change.name);
+                    let value = change.message.value;
                     // Restored values come back here too, and are already in the file.
                     if values.get(&path) == Some(&value) {
                         continue;

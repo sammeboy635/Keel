@@ -1,64 +1,24 @@
 //! The log: one stream of everything that components send.
 //!
 //! Log lines, telemetry, param changes, and bus messages are all the same thing here: a
-//! proto3 message with its time, source, and schema. Only `To` tells them apart.
+//! `Message`. Only its `To` and its schema tell them apart.
 //!
 //! It keeps and prints nothing itself. It passes everything on to the components that list
-//! `Recorded` in their events, such as the console and the recorder.
+//! `Recorded` in their events, such as the console and the recorder, or one type `from log`.
 
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::{self, JoinHandle};
 
 use super::bus::NodeId;
-use super::channel::Deliver;
+use super::channel::Listener;
 use super::clock::{Clock, Micros};
 use super::entry::{LogPacket, Severity};
-use super::messages::ProtoMessage;
+use super::messages::{Message, ProtoMessage, To};
 use super::schema::Schema;
 
-/// Where a message is going.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum To {
-    /// Another component, over the bus.
-    Node(NodeId),
-    /// The log, as a `LogPacket`.
-    Log,
-    /// Whoever wants the sender's latest telemetry.
-    Tlm,
-    /// Whoever wants to know that one of the sender's params was set, as a `ParamChange`.
-    Param,
-}
-
-/// Any message a component sent. Components that list `Recorded` in `events!` get them all.
-#[derive(Debug, Clone)]
-pub struct Recorded {
-    /// When it was sent, on the system's clock.
-    pub at_us: Micros,
-    /// The instance that sent it.
-    pub source: &'static str,
-    /// Where it was going.
-    pub to: To,
-    /// What kind of message it is, and how to read `payload`.
-    pub schema: Schema,
-    /// The encoded message.
-    pub payload: Vec<u8>,
-}
-
-impl Recorded {
-    /// A name for this stream of messages, such as `/nav_pinger/PingMsg`.
-    pub fn topic(&self) -> String {
-        match self.to {
-            To::Node(_) => format!("/{}/{}", self.source, self.schema.name),
-            To::Log => "/log".to_string(),
-            To::Tlm => format!("/{}/tlm", self.source),
-            To::Param => format!("/{}/param", self.source),
-        }
-    }
-}
-
 enum LogMsg {
-    Record(Recorded),
-    Listen(Deliver<Recorded>),
+    Record(Message),
+    Listen(Listener),
     Sync(Sender<()>),
     Quit,
 }
@@ -67,6 +27,7 @@ enum LogMsg {
 #[derive(Clone)]
 pub struct Emitter {
     source: &'static str,
+    node: NodeId,
     clock: Clock,
     tx: Sender<LogMsg>,
 }
@@ -77,15 +38,24 @@ impl Emitter {
         Micros((self.clock.now_us)())
     }
 
-    /// Every message goes through here.
+    /// The instance's node ID.
+    pub(super) fn node(&self) -> NodeId {
+        self.node
+    }
+
+    /// Makes a message from this instance.
+    pub(super) fn message(&self, at_us: Micros, to: To, schema: Schema, payload: Vec<u8>) -> Message {
+        Message { at_us, source: self.source, node: self.node, to, schema, payload }
+    }
+
+    /// Records one message. Every one goes through here.
+    pub(super) fn record(&self, message: Message) {
+        let _ = self.tx.send(LogMsg::Record(message));
+    }
+
+    /// Records a message from this instance.
     pub fn send(&self, at_us: Micros, to: To, schema: Schema, payload: Vec<u8>) {
-        let _ = self.tx.send(LogMsg::Record(Recorded {
-            at_us,
-            source: self.source,
-            to,
-            schema,
-            payload,
-        }));
+        self.record(self.message(at_us, to, schema, payload));
     }
 
     /// Logs one line without keeping any value. If the ground should be able to ask for the
@@ -137,17 +107,18 @@ impl Log {
         Self { clock, tx, thread }
     }
 
-    /// A handle for the instance `source` to send with.
-    pub fn emitter(&self, source: &'static str) -> Emitter {
+    /// A handle for the instance `source`, on node `node`, to send with.
+    pub fn emitter(&self, source: &'static str, node: NodeId) -> Emitter {
         Emitter {
             source,
+            node,
             clock: self.clock,
             tx: self.tx.clone(),
         }
     }
 
     /// Passes on everything heard from now on.
-    pub fn listen(&self, deliver: impl Fn(Recorded) -> bool + Send + 'static) {
+    pub fn listen(&self, deliver: impl Fn(&Message) -> bool + Send + 'static) {
         let _ = self.tx.send(LogMsg::Listen(Box::new(deliver)));
     }
 
@@ -166,10 +137,10 @@ impl Log {
 }
 
 fn run(rx: Receiver<LogMsg>) {
-    let mut listeners: Vec<Deliver<Recorded>> = Vec::new();
+    let mut listeners: Vec<Listener> = Vec::new();
     for msg in rx {
         match msg {
-            LogMsg::Record(item) => listeners.retain(|deliver| deliver(item.clone())),
+            LogMsg::Record(message) => listeners.retain(|deliver| deliver(&message)),
             LogMsg::Listen(deliver) => listeners.push(deliver),
             LogMsg::Sync(reply) => {
                 let _ = reply.send(());

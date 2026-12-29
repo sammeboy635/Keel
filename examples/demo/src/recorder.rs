@@ -39,7 +39,7 @@ commands! {
 events! {
     pub enum RecorderEvent {
         Cmd(RecorderCmd),
-        Recorded(Recorded),
+        Recorded(Message),
         /// Time to decide whether to record.
         Begin after BEGIN_AFTER,
         /// Time to write buffered data to disk.
@@ -65,7 +65,7 @@ impl Component for Recorder {
 
     fn run(self, rx: Inbox<Self>, mut ctx: Context<Self>) {
         // The last telemetry from each instance, so that a new file starts complete.
-        let mut latest: Vec<Recorded> = Vec::new();
+        let mut latest: Vec<Message> = Vec::new();
         let mut recording = None;
         // Everything so far, until it's decided whether to record it.
         let mut held = Some(Vec::new());
@@ -135,7 +135,7 @@ impl Component for Recorder {
 
 impl Recorder {
     /// Starts a new file with `first` in it; `None` if that failed.
-    fn open(&self, ctx: &Context<Self>, first: &[Recorded]) -> Option<Recording> {
+    fn open(&self, ctx: &Context<Self>, first: &[Message]) -> Option<Recording> {
         match Recording::start(&self.dir, ctx.now_us(), first) {
             Ok(new) => {
                 log!(ctx, HI, "Recording to {}", new.path.display());
@@ -150,9 +150,9 @@ impl Recorder {
 }
 
 /// Copies of `items` with the current time.
-fn sent_now(ctx: &Context<Recorder>, items: &[Recorded]) -> Vec<Recorded> {
+fn sent_now(ctx: &Context<Recorder>, items: &[Message]) -> Vec<Message> {
     let at_us = ctx.now_us();
-    let copy = |item: &Recorded| Recorded { at_us, ..item.clone() };
+    let copy = |item: &Message| Message { at_us, ..item.clone() };
     items.iter().map(copy).collect()
 }
 
@@ -176,7 +176,7 @@ struct Recording {
 }
 
 impl Recording {
-    fn start(dir: &PathBuf, now_us: Micros, first: &[Recorded]) -> io::Result<Self> {
+    fn start(dir: &PathBuf, now_us: Micros, first: &[Message]) -> io::Result<Self> {
         let unix = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
         fs::create_dir_all(dir)?;
         let path = dir.join(format!("{}.mcap", unix.as_millis()));
@@ -193,7 +193,7 @@ impl Recording {
         Ok(new)
     }
 
-    fn write(&mut self, item: &Recorded) -> io::Result<()> {
+    fn write(&mut self, item: &Message) -> io::Result<()> {
         self.records += 1;
         self.mcap.write(
             &item.topic(),

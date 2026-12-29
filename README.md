@@ -121,10 +121,11 @@ What a component lists in `events!` decides what it's sent:
 |---|---|
 | `Cmd(MyCmd)` | an operator sends a command |
 | `Ping(PingMsg) from bus` | another node sends it that message (any name) |
-| `Msg(Frame)` | another node sends it any message |
+| `Msg(Message)` | another node sends it any message |
 | `PortChanged on MyParams.port` | that param was set (any name) |
 | `ParamChanged(&'static str)` | any of its params was set |
-| `Recorded(Recorded)` | any component sends anything |
+| `Changed(ParamChange) from log` | any component sends that message, to anyone (any name) |
+| `Recorded(Message)` | any component sends anything |
 | `Instance(Handle)` | another instance exists, once for each |
 | `Tick every 1 s` | that much time has passed, again and again (any name) |
 | `Begin after 250 ms` | that much time has passed since it started, once (any name) |
@@ -134,7 +135,11 @@ What a component lists in `events!` decides what it's sent:
 
 Instances send each other messages by node ID with `ctx.bus.send(id, &message)`. Sending to 0 (`ALL_NODES`) reaches every other node. List a message in `events!` to receive it: `Ping(PingMsg) from bus` arrives with its fields and who sent it, `ping.count` and `ping.src`. An instance on node 0 hears everything but can't send.
 
-Frames cross the bus as encoded proto3, declared as `Frame` in [`bus.rs`](crates/keel-core/src/bus.rs), so a network or serial link could carry them as they are. No such link exists yet.
+Everything a component sends is a `Message`, whether it goes to another component, the log, or telemetry: who sent it and when, where it's going, and its contents as proto3. `message.decode::<PingMsg>()` reads the contents, or gives `None` if it's something else.
+
+[`docs/sending.md`](docs/sending.md) has charts of how it all travels.
+
+To send one over a network or serial link, there's `Frame` in [`bus.rs`](crates/keel-core/src/bus.rs). No such link exists yet.
 
 ## Features that work on every component
 
@@ -142,7 +147,8 @@ A feature is an ordinary component. What it lists in `events!` decides what it c
 
 | Event | Gives it | Example |
 |---|---|---|
-| `Recorded(Recorded)` | everything any component sends | [recorder](examples/demo/src/recorder.rs), [console](examples/demo/src/console.rs), [web](examples/demo/src/web.rs) |
+| `Recorded(Message)` | everything any component sends | [recorder](examples/demo/src/recorder.rs), [console](examples/demo/src/console.rs), [web](examples/demo/src/web.rs) |
+| `Changed(ParamChange) from log` | one type of message, whoever sends it | [saver](examples/demo/src/saver.rs) |
 | `Instance(Handle)` | a handle to every other instance | [health](examples/demo/src/health.rs), [saver](examples/demo/src/saver.rs), [console](examples/demo/src/console.rs), [web](examples/demo/src/web.rs) |
 
 `handle.call(|host| ...)` runs a function on that instance's own thread, between its events, where it can read and set params (`host.params`, `host.set_param`). It returns `false` if the instance has stopped. `handle.command(&["send", "5"])` sends it a command, as if typed; `handle.commands` lists them. Neither waits, so a hung component can't hang the feature too. The components being reached need no code for any of this.
@@ -202,9 +208,9 @@ The library is one crate, [`crates/keel-core`](crates/keel-core). In it:
 |---|---|
 | `src/prelude.rs` | what a component normally needs |
 | `src/system.rs` | `Component`, `Context`, `System`: instances, wiring, and shutdown |
-| `src/bus.rs` | `Frame`, `Port`, and the thread that routes frames |
-| `src/log.rs` | `ctx.log`, `log!`, and the stream of everything sent (`Recorded`) |
-| `src/params.rs`, `tlm.rs`, `commands.rs`, `events.rs`, `messages.rs` | the tables |
+| `src/bus.rs` | `Port`, the thread that routes messages, and `Frame` for links |
+| `src/log.rs` | `ctx.log`, `log!`, and the stream of everything sent |
+| `src/params.rs`, `tlm.rs`, `commands.rs`, `events.rs`, `messages.rs` | the tables; `Message` is in `messages.rs` |
 | `src/handle.rs` | `Handle`: reaches another instance |
 | `src/timer.rs`, `clock.rs` | timers, where time comes from, and `Micros` |
 | `src/sequence.rs` | `Sequence` and `timetable!`: events at set times |

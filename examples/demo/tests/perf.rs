@@ -22,7 +22,7 @@ events! {
         /// Required, but nothing sends one.
         #[allow(dead_code)]
         Cmd(PingerCmd),
-        Msg(Frame),
+        Msg(Message),
         /// The number of the timer that fired.
         Tick(usize),
     }
@@ -153,8 +153,8 @@ impl Component for Caller {
         }
 
         for event in rx {
-            let BenchEvent::Msg(frame) = event else { continue };
-            if frame.decode::<PongMsg>().is_none() {
+            let BenchEvent::Msg(message) = event else { continue };
+            if message.decode::<PongMsg>().is_none() {
                 continue;
             }
             times.push(sent.pop_front().expect("more pongs than pings").elapsed());
@@ -221,8 +221,8 @@ impl Component for Sink {
         let mut received = 0;
         let mut in_order = true;
         for event in rx {
-            let BenchEvent::Msg(frame) = event else { continue };
-            let Some(ping) = frame.decode::<PingMsg>() else { continue };
+            let BenchEvent::Msg(message) = event else { continue };
+            let Some(ping) = message.decode::<PingMsg>() else { continue };
             in_order &= ping.count == received;
             received += 1;
             if received == self.count {

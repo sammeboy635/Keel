@@ -47,7 +47,7 @@ events! {
     pub enum ConsoleEvent {
         Cmd(ConsoleCmd),
         Instance(Handle),
-        Recorded(Recorded),
+        Recorded(Message),
         /// An instance's params, when it starts and whenever one is set.
         Params((&'static str, Vec<ParamInfo>)),
         /// Someone typed a line; see `run`.
@@ -179,7 +179,7 @@ struct State {
     /// Log lines and messages, printed or not.
     history: History,
     /// The last telemetry from each instance.
-    tlm: Vec<Recorded>,
+    tlm: Vec<Message>,
     muted: Vec<String>,
 }
 
@@ -301,7 +301,7 @@ impl State {
     /// The last `count` lines and messages in time order, printed or not. With an
     /// `instance`, only its lines and the messages it sent or received.
     fn show(&self, instance: Option<&str>, count: usize) -> Vec<String> {
-        let wanted = |item: &&Recorded| instance.is_none_or(|name| self.involves(item, name));
+        let wanted = |item: &&Message| instance.is_none_or(|name| self.involves(item, name));
         let mut items: Vec<_> = self.history.since(0).filter(wanted).collect();
         // Components send at the same time, so items can arrive slightly out of order.
         items.sort_by_key(|item| item.at_us);
@@ -309,7 +309,7 @@ impl State {
         items[skip..].iter().map(|item| self.text(item)).collect()
     }
 
-    fn involves(&self, item: &Recorded, name: &str) -> bool {
+    fn involves(&self, item: &Message, name: &str) -> bool {
         let received = match item.to {
             // A broadcast reached every node.
             To::Node(ALL_NODES) => self.find(name).is_some(),
@@ -322,7 +322,7 @@ impl State {
 
 /// Printing.
 impl State {
-    fn record(&mut self, item: Recorded, params: &ConsoleParams) {
+    fn record(&mut self, item: Message, params: &ConsoleParams) {
         match item.to {
             To::Node(_) | To::Log => {}
             To::Tlm => {
@@ -341,10 +341,10 @@ impl State {
         self.history.add(item);
     }
 
-    fn prints(&self, item: &Recorded, params: &ConsoleParams) -> bool {
+    fn prints(&self, item: &Message, params: &ConsoleParams) -> bool {
         let wanted = match item.to {
             To::Node(_) => params.messages,
-            To::Log => LogPacket::decode(&item.payload).is_ok_and(|p| p.severity >= params.level),
+            To::Log => item.decode::<LogPacket>().is_some_and(|p| p.severity >= params.level),
             To::Tlm | To::Param => true,
         };
         wanted && params.print && !self.muted.iter().any(|name| *name == item.source)
@@ -352,11 +352,11 @@ impl State {
 
     fn print_tlm(&self, at_us: Micros, params: &ConsoleParams) {
         for item in self.tlm.iter().filter(|item| self.prints(item, params)) {
-            self.print(&Recorded { at_us, ..item.clone() }, params);
+            self.print(&Message { at_us, ..item.clone() }, params);
         }
     }
 
-    fn print(&self, item: &Recorded, params: &ConsoleParams) {
+    fn print(&self, item: &Message, params: &ConsoleParams) {
         println!("{}", self.text(item));
         if params.wire {
             let (size, bytes) = (item.payload.len(), hex(&item.payload));
@@ -364,7 +364,7 @@ impl State {
         }
     }
 
-    fn text(&self, item: &Recorded) -> String {
+    fn text(&self, item: &Message) -> String {
         let fields = || item.schema.format(&item.payload);
         let (tag, text) = match item.to {
             To::Node(dst) => {
@@ -373,9 +373,9 @@ impl State {
             }
             To::Tlm => ("TLM", fields()),
             To::Param => ("PARAM", fields()),
-            To::Log => match LogPacket::decode(&item.payload) {
-                Ok(line) => (line.severity.name(), line.message),
-                Err(_) => ("LOG", fields()),
+            To::Log => match item.decode::<LogPacket>() {
+                Some(line) => (line.severity.name(), line.message),
+                None => ("LOG", fields()),
             },
         };
         let (time, source) = (item.at_us, item.source);
@@ -431,8 +431,8 @@ mod tests {
     fn after(send: impl FnOnce(&dyn Fn(&'static str) -> Emitter)) -> State {
         let log = Log::spawn(Clock::os());
         let (tx, recorded) = mpsc::channel();
-        log.listen(move |item| tx.send(item).is_ok());
-        send(&|name| log.emitter(name));
+        log.listen(move |item| tx.send(item.clone()).is_ok());
+        send(&|name| log.emitter(name, 1));
         log.stop();
         let mut state = State::default();
         for (name, id) in [("a", 1), ("b", 2)] {
@@ -478,7 +478,7 @@ mod tests {
         let line = |source, severity| {
             let packet = LogPacket { severity, ..LogPacket::default() };
             let (schema, payload) = (LogPacket::SCHEMA, packet.to_bytes());
-            Recorded { at_us: Micros(0), source, to: To::Log, schema, payload }
+            Message { at_us: Micros(0), source, node: 1, to: To::Log, schema, payload }
         };
         let mut params = ConsoleParams::default();
         let prints = |state: &State, params: &ConsoleParams, source, severity| {
@@ -531,7 +531,7 @@ mod tests {
 
         let sources: Vec<_> = state.tlm.iter().map(|item| item.source).collect();
         assert_eq!(sources, ["a", "b"]);
-        let Recorded { schema, payload, .. } = &state.tlm[0];
+        let Message { schema, payload, .. } = &state.tlm[0];
         // n is 0, so it isn't sent.
         assert_eq!(payload[..], [0x08, 1, 0x19, 0, 0, 0, 0, 0, 0, 0x04, 0x40]);
         let values = [Value::Bool(true), Value::Uint(0), Value::Float(2.5)];

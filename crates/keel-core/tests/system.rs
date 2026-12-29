@@ -16,7 +16,7 @@ commands! {
 events! {
     enum WorkerEvent {
         Cmd(WorkerCmd),
-        Recorded(Recorded),
+        Recorded(Message),
         Tick,
     }
 }
@@ -44,9 +44,9 @@ impl Component for Listener {
 
     fn run(self, rx: Inbox<Self>, _ctx: Context<Self>) {
         for event in rx {
-            if let WorkerEvent::Recorded(item) = event {
-                if item.to == To::Log {
-                    let _ = self.0.send(LogPacket::decode(&item.payload).unwrap());
+            if let WorkerEvent::Recorded(message) = event {
+                if let Some(line) = message.decode::<LogPacket>() {
+                    let _ = self.0.send(line);
                 }
             }
         }

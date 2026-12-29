@@ -6,8 +6,8 @@ use super::bus::NodeId;
 use super::channel::Deliver;
 use super::commands::{CommandMeta, CommandTable};
 use super::error::Rejected;
-use super::log::{log, Emitter, To};
-use super::messages::ProtoMessage;
+use super::log::{log, Emitter};
+use super::messages::{ProtoMessage, To};
 use super::params::{unknown, ParamChange, ParamTable};
 use super::schema::Value;
 

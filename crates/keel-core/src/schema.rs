@@ -8,7 +8,7 @@ use super::error::Malformed;
 use super::proto_wire::{Fields, Wire};
 
 /// The proto3 type of a field.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum FieldType {
     /// `f64`
     Double,
@@ -171,7 +171,7 @@ impl From<bool> for Value {
 }
 
 /// Describes one field of a message.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FieldDef {
     /// Its proto3 field number.
     pub number: u32,
@@ -201,9 +201,11 @@ impl FieldDef {
     }
 }
 
-/// One message's name and fields.
-#[derive(Debug, Clone, Copy)]
+/// What kind of message something is: its number, name, and fields.
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Schema {
+    /// Its `KIND`. 0 if it isn't sent on the bus.
+    pub kind: u32,
     /// The message's name, without a package.
     pub name: &'static str,
     /// Its fields, in the order declared.

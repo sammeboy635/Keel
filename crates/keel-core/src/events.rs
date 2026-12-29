@@ -1,9 +1,8 @@
 //! What a component reacts to: the items of its `for event in rx` loop.
 
-use super::bus::Frame;
 use super::commands::CommandTable;
 use super::handle::Handle;
-use super::log::Recorded;
+use super::messages::Message;
 use super::when::When;
 
 /// How the framework delivers things to a component. Implemented by `events!`.
@@ -22,10 +21,11 @@ pub trait Events: Sized + Send + 'static {
 /// component sends itself.
 pub struct Subscriptions<E> {
     pub(crate) timed: Vec<(When, fn() -> E)>,
-    /// Each makes an event from a frame, or `None` if it's for another kind of message.
-    pub(crate) from_bus: Vec<fn(&Frame) -> Option<E>>,
+    /// Each makes an event from a message, or `None` if it's for another kind of message.
+    pub(crate) from_bus: Vec<fn(&Message) -> Option<E>>,
+    /// The same, for everything that anyone sends.
+    pub(crate) from_log: Vec<fn(&Message) -> Option<E>>,
     pub(crate) param_changed: Option<fn(&'static str) -> E>,
-    pub(crate) recorded: Option<fn(Recorded) -> E>,
     pub(crate) instance: Option<fn(Handle) -> E>,
 }
 
@@ -35,8 +35,8 @@ impl<E: Events> Subscriptions<E> {
         let mut subscriptions = Self {
             timed: Vec::new(),
             from_bus: Vec::new(),
+            from_log: Vec::new(),
             param_changed: None,
-            recorded: None,
             instance: None,
         };
         E::subscribe(&mut subscriptions);
@@ -49,18 +49,18 @@ impl<E: Events> Subscriptions<E> {
     }
 
     /// For `Msg`, and events listed with `from bus`.
-    pub fn from_bus(&mut self, event: fn(&Frame) -> Option<E>) {
+    pub fn from_bus(&mut self, event: fn(&Message) -> Option<E>) {
         self.from_bus.push(event);
+    }
+
+    /// For `Recorded`, and events listed with `from log`.
+    pub fn from_log(&mut self, event: fn(&Message) -> Option<E>) {
+        self.from_log.push(event);
     }
 
     /// For `ParamChanged`.
     pub fn param_changed(&mut self, event: fn(&'static str) -> E) {
         self.param_changed = Some(event);
-    }
-
-    /// For `Recorded`.
-    pub fn recorded(&mut self, event: fn(Recorded) -> E) {
-        self.recorded = Some(event);
     }
 
     /// For `Instance`.
@@ -72,12 +72,12 @@ impl<E: Events> Subscriptions<E> {
 /// Declare what a component reacts to. Listing one of these is what makes it arrive:
 ///
 /// - `Cmd(MyCmd)`: an operator command.
-/// - `Msg(Frame)`: every message from the bus, whatever its kind. To get only some, use `from bus`.
+/// - `Msg(Message)`: every message from the bus, whatever its kind. To get only some, use `from bus`.
 /// - `ParamChanged(&'static str)`: the name of a param that was just set. Compare it with
 ///   the constant that `params!` makes, such as `MyParams::baud`.
-/// - `Recorded(Recorded)`: every bus message, log line, telemetry update, and param change,
+/// - `Recorded(Message)`: every bus message, log line, telemetry update, and param change,
 ///   for recorders and downlinks. Don't log or update telemetry for each one: that arrives
-///   here too, so it would never end.
+///   here too, so it would never end. To get only some, use `from log`.
 /// - `Instance(Handle)`: every other instance, once each, including ones started later. For
 ///   features that work on all of them, such as health.
 ///
@@ -101,6 +101,9 @@ impl<E: Events> Subscriptions<E> {
 /// [`Received`](crate::bus::Received), so `ping.count` is the message's field and `ping.src` is who
 /// sent it.
 ///
+/// With `from log`, it arrives with each message of that type that anyone sends, to anyone:
+/// `Changed(ParamChange) from log`. It holds the same, and `change.source` is the sender's name.
+///
 /// For a timer that the component itself starts and stops, list just `Tick` and use
 /// `ctx.timer(|| MyEvent::Tick)`.
 #[macro_export]
@@ -115,9 +118,9 @@ macro_rules! events {
         type Command = ::std::convert::Infallible;
         fn command(cmd: ::std::convert::Infallible) -> Self { match cmd {} }
     };
-    // The enum, one variant at a time, because `from bus` changes what the variant holds.
+    // The enum, one variant at a time, because `from` changes what the variant holds.
     (@enum $head:tt [$( $done:tt )*]
-        { [$( $meta:tt )*] $variant:ident [$ty:ty] [from bus] } $( $rest:tt )*
+        { [$( $meta:tt )*] $variant:ident [$ty:ty] [from $pipe:ident] } $( $rest:tt )*
     ) => {
         $crate::events!(@enum $head
             [$( $done )* $( $meta )* $variant($crate::bus::Received<$ty>),] $( $rest )*);
@@ -132,18 +135,23 @@ macro_rules! events {
         $vis enum $name { $( $done )* }
     };
     (@subscribe $to:ident [Msg $ty:ty]) => {
-        $to.from_bus(|frame| Some(Self::Msg(frame.clone())));
+        $to.from_bus(|message| Some(Self::Msg(message.clone())));
     };
     (@subscribe $to:ident [ParamChanged $ty:ty]) => { $to.param_changed(Self::ParamChanged); };
-    (@subscribe $to:ident [Recorded $ty:ty]) => { $to.recorded(Self::Recorded); };
+    (@subscribe $to:ident [Recorded $ty:ty]) => {
+        $to.from_log(|message| Some(Self::Recorded(message.clone())));
+    };
     (@subscribe $to:ident [Instance $ty:ty]) => { $to.instance(Self::Instance); };
     // `Cmd`, or the component's own.
     (@subscribe $to:ident [$variant:ident $( $ty:ty )?]) => {};
     (@subscribe $to:ident [$variant:ident $ty:ty] from bus) => {
-        $to.from_bus(|frame| $crate::bus::Received::from_frame(frame).map(Self::$variant));
+        $to.from_bus(|message| $crate::bus::Received::from_bus(message).map(Self::$variant));
+    };
+    (@subscribe $to:ident [$variant:ident $ty:ty] from log) => {
+        $to.from_log(|message| $crate::bus::Received::from_message(message).map(Self::$variant));
     };
     (@subscribe $to:ident $variant:tt from $( $rest:tt )*) => {
-        ::std::compile_error!("write it as `Ping(PingMsg) from bus`");
+        ::std::compile_error!("write it as `Ping(PingMsg) from bus` or `Ping(PingMsg) from log`");
     };
     (@subscribe $to:ident [$variant:ident $( $ty:ty )?] $( $when:tt )+) => {
         $to.timed($crate::when!($( $when )+), || Self::$variant);

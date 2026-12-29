@@ -6,7 +6,8 @@
 
 use std::ops::Deref;
 
-use super::log::{Emitter, To};
+use super::log::Emitter;
+use super::messages::To;
 use super::schema::Schema;
 
 /// A component's telemetry. Implemented by `tlm!`.
@@ -22,6 +23,7 @@ pub trait TlmTable: Default + Clone + Send + 'static {
 
 impl TlmTable for () {
     const SCHEMA: Schema = Schema {
+        kind: 0,
         name: "",
         fields: &[],
     };
@@ -121,6 +123,7 @@ macro_rules! tlm {
 
         impl $crate::tlm::TlmTable for $name {
             const SCHEMA: $crate::schema::Schema = $crate::schema::Schema {
+                kind: 0,
                 name: stringify!($name),
                 fields: &$crate::schema::number([$(
                     $crate::schema::FieldDef {

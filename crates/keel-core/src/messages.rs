@@ -1,11 +1,13 @@
-//! Declarative proto3 messages.
+//! Declarative proto3 messages, and `Message`, which carries one from its sender.
 
+use super::bus::NodeId;
+use super::clock::Micros;
 use super::error::Malformed;
 use super::schema::Schema;
 
 /// Implemented by `messages!`.
 pub trait ProtoMessage: Sized {
-    /// Tells receivers what a frame's payload is. 0 if it isn't sent on the bus.
+    /// Its number on the wire. 0 if it isn't sent on the bus.
     const KIND: u32;
     /// Its name and fields.
     const SCHEMA: Schema;
@@ -14,6 +16,56 @@ pub trait ProtoMessage: Sized {
     fn to_bytes(&self) -> Vec<u8>;
     /// Decodes proto3 bytes. Fields it doesn't know are skipped.
     fn decode(data: &[u8]) -> Result<Self, Malformed>;
+}
+
+/// Where a message is going.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum To {
+    /// Another component, over the bus.
+    Node(NodeId),
+    /// The log, as a `LogPacket`.
+    Log,
+    /// Whoever wants the sender's latest telemetry.
+    Tlm,
+    /// Whoever wants to know that one of the sender's params was set, as a `ParamChange`.
+    Param,
+}
+
+/// Anything a component sent: a message to another one, a log line, telemetry, or a param change.
+///
+/// Those sent to a component arrive as its `Msg`, or decoded with `from bus`. Components that list
+/// `Recorded` in `events!` get everything.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Message {
+    /// When it was sent, on the system's clock.
+    pub at_us: Micros,
+    /// The instance that sent it.
+    pub source: &'static str,
+    /// That instance's node ID, for replying. `ALL_NODES` if it can't get replies.
+    pub node: NodeId,
+    /// Where it was going.
+    pub to: To,
+    /// What kind it is, and how to read `payload`.
+    pub schema: Schema,
+    /// The contents, encoded as proto3.
+    pub payload: Vec<u8>,
+}
+
+impl Message {
+    /// The contents as an `M`, or `None` if it's another kind of message or malformed.
+    pub fn decode<M: ProtoMessage>(&self) -> Option<M> {
+        (self.schema == M::SCHEMA).then(|| M::decode(&self.payload).ok())?
+    }
+
+    /// A name for this stream of messages, such as `/nav_pinger/PingMsg`.
+    pub fn topic(&self) -> String {
+        match self.to {
+            To::Node(_) => format!("/{}/{}", self.source, self.schema.name),
+            To::Log => "/log".to_string(),
+            To::Tlm => format!("/{}/tlm", self.source),
+            To::Param => format!("/{}/param", self.source),
+        }
+    }
 }
 
 /// Declare every message in one place, so that duplicate numbers can't compile:
@@ -51,6 +103,7 @@ macro_rules! messages {
             impl $crate::messages::ProtoMessage for $name {
                 const KIND: u32 = $kind;
                 const SCHEMA: $crate::schema::Schema = $crate::schema::Schema {
+                    kind: $kind,
                     name: stringify!($name),
                     fields: &[$(
                         $crate::schema::FieldDef {

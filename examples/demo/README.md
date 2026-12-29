@@ -46,7 +46,7 @@ The console is an ordinary component, `src/console.rs`. It prints what the other
 - It never waits for an instance, so one that hangs can't hang it. Only the line that needs its answer waits, for up to 5 seconds.
 - Only whoever typed a line gets its answer. What was done is logged for everyone, wherever it was typed: `Ran recorder stop` for commands, and the new value for params.
 - `console.print` off hides the log but not answers, for a terminal with only what you type.
-- Spawn it first. At shutdown, components that list `Recorded` stop in reverse order, so it also prints the others' last lines.
+- Spawn it first. At shutdown, components that list `Recorded` or `from log` stop in reverse order, so it also prints the others' last lines.
 
 ## Web page
 

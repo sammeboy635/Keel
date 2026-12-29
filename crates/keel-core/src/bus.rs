@@ -2,35 +2,43 @@
 //!
 //! | ID   | Sending to it      | Listening as it          |
 //! |------|--------------------|--------------------------|
-//! | 0    | reaches every node | hears every frame        |
+//! | 0    | reaches every node | hears every message      |
 //! | 1..  | reaches that node  | hears its own ID, plus 0 |
 //!
-//! Frames enter the pipe as encoded bytes, so a UDP or serial link can carry them as is.
+//! The pipe carries the same `Message` that the log records. `Frame` is how one would travel over a
+//! UDP or serial link.
 
 use std::ops::Deref;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::{self, JoinHandle};
 
-use super::channel::Deliver;
+use super::channel::Listener;
 use super::entry::Severity;
 use super::error::Malformed;
-use super::log::{Emitter, To};
-use super::messages::ProtoMessage;
+use super::log::Emitter;
+use super::messages::{Message, ProtoMessage, To};
 
 /// A node's address on the bus. Each instance has one, given to `System::spawn`.
 pub type NodeId = u32;
 
-/// Broadcast when sending; every frame when listening.
+/// Broadcast when sending; every message when listening.
 pub const ALL_NODES: NodeId = 0;
 
 crate::messages! {
-    /// Everything on the bus travels in one of these. A `dst` of `ALL_NODES` is every node.
+    /// A bus message as bytes, for a link to another computer. A `dst` of `ALL_NODES` is every node.
     /// Replies go to `src`, which is never `ALL_NODES`. `kind` is the payload's
     /// `ProtoMessage::KIND`; each app numbers its own messages, from 1.
     0 Frame { 1 dst: NodeId, 2 src: NodeId, 3 kind: u32, 4 payload: Vec<u8> }
 }
 
 impl Frame {
+    /// The frame for `message`, or `None` if it wasn't sent on the bus.
+    pub fn new(message: &Message) -> Option<Self> {
+        let To::Node(dst) = message.to else { return None };
+        let (src, kind) = (message.node, message.schema.kind);
+        Some(Self { dst, src, kind, payload: message.payload.clone() })
+    }
+
     /// The payload as an `M`, or `None` if it is another kind of message or malformed.
     pub fn decode<M: ProtoMessage>(&self) -> Option<M> {
         (self.kind == M::KIND).then(|| M::decode(&self.payload).ok())?
@@ -44,22 +52,28 @@ impl Frame {
     }
 }
 
-/// A message that an event listed with `from bus` holds, and who sent it. Read the message's fields
+/// A message that an event listed with `from bus` or `from log` holds, and who sent it. Read the message's fields
 /// directly: `ping.count`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Received<M> {
     /// The node that sent it, for replying.
     pub src: NodeId,
+    /// The name of the instance that sent it.
+    pub source: &'static str,
     /// The message itself.
     pub message: M,
 }
 
 impl<M: ProtoMessage> Received<M> {
-    /// `None` if the frame holds another kind of message or is malformed.
-    pub fn from_frame(frame: &Frame) -> Option<Self> {
+    /// `None` if it's another kind of message or malformed.
+    pub fn from_message(message: &Message) -> Option<Self> {
+        Some(Self { src: message.node, source: message.source, message: message.decode()? })
+    }
+
+    /// The same, but only compiles for messages that can be sent on the bus.
+    pub fn from_bus(message: &Message) -> Option<Self> {
         const { assert!(M::KIND != 0, "messages of kind 0 aren't sent on the bus") };
-        let message = frame.decode()?;
-        Some(Self { src: frame.src, message })
+        Self::from_message(message)
     }
 }
 
@@ -72,14 +86,13 @@ impl<M> Deref for Received<M> {
 }
 
 enum BusMsg {
-    Attach(NodeId, Deliver<Frame>),
-    Frame(Vec<u8>),
+    Attach(NodeId, Listener),
+    Message(Message),
     Quit,
 }
 
 /// One node's end of the pipe.
 pub struct Port {
-    id: NodeId,
     tx: Sender<BusMsg>,
     log: Emitter,
 }
@@ -91,47 +104,41 @@ impl Port {
     /// no address to reply to, so they can't send.
     pub fn send<M: ProtoMessage>(&self, dst: NodeId, msg: &M) -> bool {
         const { assert!(M::KIND != 0, "messages of kind 0 aren't sent on the bus") };
-        if self.id == ALL_NODES {
+        if self.log.node() == ALL_NODES {
             return false;
         }
         let now_us = self.log.now_us();
-        let frame = Frame {
-            dst,
-            src: self.id,
-            kind: M::KIND,
-            payload: msg.to_bytes(),
-        };
-        let sent = self.tx.send(BusMsg::Frame(frame.to_bytes())).is_ok();
+        let message = self.log.message(now_us, To::Node(dst), M::SCHEMA, msg.to_bytes());
+        let sent = self.tx.send(BusMsg::Message(message.clone())).is_ok();
         if sent {
-            self.log
-                .send(now_us, To::Node(dst), M::SCHEMA, frame.payload);
+            self.log.record(message);
         }
         sent
     }
 }
 
-/// Owns the thread that routes frames.
+/// Owns the thread that routes messages.
 pub struct Bus {
     tx: Sender<BusMsg>,
     thread: JoinHandle<()>,
 }
 
 impl Bus {
-    /// Starts the thread. `log` is where it warns about frames it can't deliver.
+    /// Starts the thread. `log` is where it warns about messages it can't deliver.
     pub fn spawn(log: Emitter) -> Self {
         let (tx, rx) = mpsc::channel();
         let thread = thread::spawn(move || run(rx, log));
         Self { tx, thread }
     }
 
-    /// `log` is the sender's own, where everything it sends is recorded.
-    pub fn port(&self, id: NodeId, log: Emitter) -> Port {
+    /// `log` is the sender's own, which says who it is and records everything it sends.
+    pub fn port(&self, log: Emitter) -> Port {
         let tx = self.tx.clone();
-        Port { id, tx, log }
+        Port { tx, log }
     }
 
-    /// Calls `deliver` with every frame that node `id` should hear.
-    pub fn attach(&self, id: NodeId, deliver: impl Fn(Frame) -> bool + Send + 'static) {
+    /// Calls `deliver` with every message that node `id` should hear.
+    pub fn attach(&self, id: NodeId, deliver: impl Fn(&Message) -> bool + Send + 'static) {
         let _ = self.tx.send(BusMsg::Attach(id, Box::new(deliver)));
     }
 
@@ -147,8 +154,8 @@ fn run(rx: Receiver<BusMsg>, log: Emitter) {
     for msg in rx {
         match msg {
             BusMsg::Attach(id, deliver) => nodes.push((id, deliver)),
-            BusMsg::Frame(wire) => {
-                if let Err(problem) = route(&wire, &nodes) {
+            BusMsg::Message(message) => {
+                if let Err(problem) = route(&message, &nodes) {
                     log.write(Severity::WARN, problem);
                 }
             }
@@ -157,16 +164,15 @@ fn run(rx: Receiver<BusMsg>, log: Emitter) {
     }
 }
 
-/// Delivers one encoded frame, or says why it couldn't.
-fn route(wire: &[u8], nodes: &[(NodeId, Deliver<Frame>)]) -> Result<(), String> {
-    let frame = Frame::from_bytes(wire)
-        .map_err(|_| format!("Dropped malformed frame ({} bytes)", wire.len()))?;
-    let Frame { dst, src, kind, .. } = frame;
+/// Delivers one message, or says why it couldn't.
+fn route(message: &Message, nodes: &[(NodeId, Listener)]) -> Result<(), String> {
+    let (src, kind) = (message.node, message.schema.kind);
+    let To::Node(dst) = message.to else { return Ok(()) };
     let mut routed = dst == ALL_NODES;
     for (id, deliver) in nodes {
         let addressed = *id == dst || (dst == ALL_NODES && *id != src);
         if addressed || *id == ALL_NODES {
-            let delivered = deliver(frame.clone());
+            let delivered = deliver(message);
             routed |= addressed && delivered;
         }
     }
@@ -213,15 +219,15 @@ mod tests {
     fn addressing_rules() {
         let log = Log::spawn(Clock::os());
         let (tx, recorded) = mpsc::channel();
-        log.listen(move |item| tx.send(item).is_ok());
-        let bus = Bus::spawn(log.emitter("bus"));
+        log.listen(move |item| tx.send(item.clone()).is_ok());
+        let bus = Bus::spawn(log.emitter("bus", ALL_NODES));
         let inboxes = [ALL_NODES, 1, 2, 3].map(|id| {
             let (tx, rx) = mpsc::channel();
-            bus.attach(id, move |frame| tx.send(frame).is_ok());
+            bus.attach(id, move |message| tx.send(message.clone()).is_ok());
             rx
         });
 
-        let port = |id| bus.port(id, log.emitter("test"));
+        let port = |id| bus.port(log.emitter("test", id));
         assert!(port(2).send(1, &Note { n: 10 }));
         assert!(port(2).send(ALL_NODES, &Note { n: 20 }));
         assert!(port(2).send(77, &Note { n: 30 }));
@@ -230,7 +236,7 @@ mod tests {
 
         let heard = inboxes.map(|rx| {
             rx.try_iter()
-                .map(|f| f.decode::<Note>().unwrap().n)
+                .map(|m| m.decode::<Note>().unwrap().n)
                 .collect::<Vec<_>>()
         });
         assert_eq!(heard[0], [10, 20, 30], "0 hears everything");
