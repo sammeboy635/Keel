@@ -22,14 +22,14 @@ pub trait ProtoMessage: Sized {
 /// use keel_core::prelude::*;
 ///
 /// messages! {
-///     1 PingMsg { 1 timestamp_us: u64, 2 count: u32 }
-///     2 PongMsg { 1 timestamp_us: u64, 2 count: u32 }
+///     1 PingMsg { 1 timestamp_us: Micros, 2 count: u32 }
+///     2 PongMsg { 1 timestamp_us: Micros, 2 count: u32 }
 /// }
 /// ```
 ///
 /// The first number is the message's `KIND`; the others are proto3 field numbers. Both are
 /// part of the wire format: keep them stable. Fields can be any `schema::Field`, such as
-/// `u32`, `u64`, `bool`, `f64`, or `String`.
+/// `u32`, `u64`, `bool`, `f64`, or `String`, or your own made with `field_type!`.
 #[macro_export]
 macro_rules! messages {
     ($(

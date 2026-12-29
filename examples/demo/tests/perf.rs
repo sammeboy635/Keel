@@ -84,13 +84,13 @@ impl Component for Ticker {
     type Tlm = ();
 
     fn run(self, rx: Inbox<Self>, ctx: Context<Self>) {
-        let period = self.period.as_micros() as u64;
+        let period = self.period.as_micros();
         let mut missed = 0;
         // Each timer, and when its next event is due.
         let mut timers: Vec<_> = (0..self.timers)
             .map(|n| {
                 let timer = ctx.timer(move || BenchEvent::Tick(n));
-                let due = ctx.now_us() + period;
+                let due = ctx.now_us() + self.period;
                 timer.every(self.period);
                 (timer, due)
             })
@@ -100,10 +100,10 @@ impl Component for Ticker {
         for event in rx {
             let BenchEvent::Tick(n) = event else { continue };
             let (_, due) = &mut timers[n];
-            let us = ctx.now_us().saturating_sub(*due);
-            late.push(Duration::from_micros(us % period));
+            let us = ctx.now_us().since(*due).as_micros();
+            late.push(Duration::from_micros((us % period) as u64));
             missed += (us / period) as usize;
-            *due += period * (us / period + 1);
+            *due = *due + self.period * (us / period + 1) as u32;
             if late.len() == self.ticks {
                 let _ = self.result.send((late, missed));
                 return;

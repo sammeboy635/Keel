@@ -254,7 +254,7 @@ impl Feed {
             }
         };
         let (name, at, severity, text) =
-            (quote(item.source), item.at_us, quote(severity), quote(&text));
+            (quote(item.source), item.at_us.as_micros(), quote(severity), quote(&text));
         Some(format!(r#"{{"name":{name},"at_us":{at},"severity":{severity},"text":{text}}}"#))
     }
 
@@ -297,7 +297,7 @@ fn tlm_json(item: &Recorded) -> Option<String> {
     let fields = list(fields.map(|(field, value)| {
         object(&[("name", field.name), ("value", &value.to_string()), ("doc", field.doc)])
     }));
-    let (name, at) = (quote(item.source), item.at_us);
+    let (name, at) = (quote(item.source), item.at_us.as_micros());
     Some(format!(r#"{{"name":{name},"at_us":{at},"fields":{fields}}}"#))
 }
 
@@ -325,4 +325,24 @@ fn quote(text: &str) -> String {
     }
     out.push('"');
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn times_are_sent_in_microseconds() {
+        let item = |to| Recorded {
+            at_us: Micros(1_500_000),
+            source: "a",
+            to,
+            schema: LogPacket::SCHEMA,
+            payload: Vec::new(),
+        };
+        let line = Feed::default().line_json(&item(To::Node(1))).unwrap();
+        assert!(line.contains(r#""at_us":1500000,"#), "{line}");
+        let tlm = tlm_json(&item(To::Tlm)).unwrap();
+        assert!(tlm.contains(r#""at_us":1500000,"#), "{tlm}");
+    }
 }

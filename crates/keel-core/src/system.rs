@@ -13,7 +13,7 @@ use std::thread::{self, JoinHandle};
 
 use super::bus::{Bus, NodeId, Port, ALL_NODES};
 use super::channel::Deliver;
-use super::clock::Clock;
+use super::clock::{Clock, Micros};
 use super::entry::Severity;
 use super::events::Events;
 use super::handle::{Call, Handle, Host};
@@ -130,8 +130,8 @@ pub struct Context<C: Component> {
 }
 
 impl<C: Component> Context<C> {
-    /// Microseconds on the system's clock.
-    pub fn now_us(&self) -> u64 {
+    /// The time on the system's clock.
+    pub fn now_us(&self) -> Micros {
         self.log.now_us()
     }
 

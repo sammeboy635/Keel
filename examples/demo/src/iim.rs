@@ -292,7 +292,7 @@ struct Samples {
     last_counter: Option<u8>,
     latest: Option<ImuSample>,
     /// When telemetry was last updated, and the count then.
-    shown: (u64, u32),
+    shown: (Micros, u32),
 }
 
 impl Samples {
@@ -329,9 +329,9 @@ impl Samples {
     }
 
     /// Samples per second since the last call, to one decimal.
-    fn rate_hz(&mut self, now_us: u64) -> f64 {
+    fn rate_hz(&mut self, now_us: Micros) -> f64 {
         let (then_us, count) = std::mem::replace(&mut self.shown, (now_us, self.count));
-        let seconds = now_us.saturating_sub(then_us).max(1) as f64 / 1e6;
+        let seconds = now_us.since(then_us).max(Duration::from_micros(1)).as_secs_f64();
         let rate = f64::from(self.count.wrapping_sub(count)) / seconds;
         (rate * 10.0).round() / 10.0
     }
@@ -381,9 +381,9 @@ mod tests {
 
     #[test]
     fn measures_the_rate_since_the_last_time() {
-        let mut samples = Samples { shown: (1_000_000, 0), count: 100, ..Default::default() };
-        assert_eq!(samples.rate_hz(1_500_000), 200.0);
-        assert_eq!(samples.rate_hz(2_500_000), 0.0);
+        let mut samples = Samples { shown: (Micros(1_000_000), 0), count: 100, ..Default::default() };
+        assert_eq!(samples.rate_hz(Micros(1_500_000)), 200.0);
+        assert_eq!(samples.rate_hz(Micros(2_500_000)), 0.0);
     }
 
     #[test]

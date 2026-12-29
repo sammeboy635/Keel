@@ -357,7 +357,7 @@ impl State {
         wanted && params.print && !self.muted.iter().any(|name| *name == item.source)
     }
 
-    fn print_tlm(&self, at_us: u64, params: &ConsoleParams) {
+    fn print_tlm(&self, at_us: Micros, params: &ConsoleParams) {
         for item in self.tlm.iter().filter(|item| self.prints(item, params)) {
             self.print(&Recorded { at_us, ..item.clone() }, params);
         }
@@ -385,8 +385,8 @@ impl State {
                 Err(_) => ("LOG", fields()),
             },
         };
-        let (seconds, source) = (item.at_us as f64 / 1e6, item.source);
-        format!("{seconds:>9.3} {tag:<5} {source:<12} {text}")
+        let (time, source) = (item.at_us, item.source);
+        format!("{time:>9} {tag:<5} {source:<12} {text}")
     }
 
     /// Names a node, so messages read `-> health` and not `-> 4`.
@@ -485,7 +485,7 @@ mod tests {
         let line = |source, severity| {
             let packet = LogPacket { severity, ..LogPacket::default() };
             let (schema, payload) = (LogPacket::SCHEMA, packet.to_bytes());
-            Recorded { at_us: 0, source, to: To::Log, schema, payload }
+            Recorded { at_us: Micros(0), source, to: To::Log, schema, payload }
         };
         let mut params = ConsoleParams::default();
         let prints = |state: &State, params: &ConsoleParams, source, severity| {

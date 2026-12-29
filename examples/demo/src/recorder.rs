@@ -181,7 +181,7 @@ struct Recording {
 }
 
 impl Recording {
-    fn start(dir: &PathBuf, now_us: u64, first: &[Recorded]) -> io::Result<Self> {
+    fn start(dir: &PathBuf, now_us: Micros, first: &[Recorded]) -> io::Result<Self> {
         let unix = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
         fs::create_dir_all(dir)?;
         let path = dir.join(format!("{}.mcap", unix.as_millis()));
@@ -189,7 +189,7 @@ impl Recording {
         let mut new = Self {
             path,
             mcap: McapWriter::new(BufWriter::new(file))?,
-            epoch_us: (unix.as_micros() as u64).saturating_sub(now_us),
+            epoch_us: (unix.as_micros() as u64).saturating_sub(now_us.as_micros()),
             records: 0,
         };
         for item in first {
@@ -204,7 +204,7 @@ impl Recording {
             &item.topic(),
             &format!("{PACKAGE}.{}", item.schema.name),
             || item.schema.descriptor_set(PACKAGE),
-            (self.epoch_us + item.at_us) * 1000,
+            (self.epoch_us + item.at_us.as_micros()) * 1000,
             &item.payload,
         )
     }

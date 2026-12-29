@@ -11,7 +11,7 @@ use keel_ping_pong::ponger::{Ponger, PongerCmd, PongerEvent};
 #[test]
 fn pong_matches_the_proto3_wire_format() {
     let msg = PongMsg {
-        timestamp_us: 2_620_108_968_524,
+        timestamp_us: Micros(2_620_108_968_524),
         count: 43,
     };
     let bytes = msg.to_bytes();
@@ -33,7 +33,7 @@ impl Component for Probe {
     type Tlm = ();
 
     fn run(self, rx: Inbox<Self>, ctx: Context<Self>) {
-        let ping = PingMsg { timestamp_us: 1, count: self.count };
+        let ping = PingMsg { timestamp_us: Micros(1), count: self.count };
         assert!(ctx.bus.send(self.dst, &ping));
         for event in rx {
             if let PingerEvent::Msg(frame) = event {

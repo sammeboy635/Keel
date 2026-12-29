@@ -27,7 +27,7 @@ struct Open {
     /// Reads the port until it's dropped.
     _source: Source,
     /// When something last arrived, or when it began waiting for that.
-    heard_us: u64,
+    heard_us: Micros,
 }
 
 /// What a `SerialLink` is doing.
@@ -72,12 +72,12 @@ impl SerialLink {
         &mut self,
         path: &str,
         baud: u32,
-        now_us: u64,
+        now_us: Micros,
         start: impl FnOnce(File) -> Source,
     ) -> bool {
         let was_open = self.is_open();
         if let Some(open) = &self.open {
-            if Duration::from_micros(now_us.saturating_sub(open.heard_us)) >= SILENCE {
+            if now_us.since(open.heard_us) >= SILENCE {
                 self.status = Status::Silent;
             }
         } else if path.is_empty() {
@@ -101,7 +101,7 @@ impl SerialLink {
 
     /// Call this when something arrives. `false` if it's left over from a port that has been
     /// closed, and should be ignored.
-    pub fn received(&mut self, now_us: u64) -> bool {
+    pub fn received(&mut self, now_us: Micros) -> bool {
         let Some(open) = &mut self.open else { return false };
         open.heard_us = now_us;
         self.status = Status::Receiving;
@@ -109,7 +109,7 @@ impl SerialLink {
     }
 
     /// Changes the speed. If the port isn't open, the next `check` opens it with the new one.
-    pub fn set_baud(&mut self, baud: u32, now_us: u64) -> io::Result<()> {
+    pub fn set_baud(&mut self, baud: u32, now_us: Micros) -> io::Result<()> {
         if let Some(open) = &mut self.open {
             configure(&open.port, baud)?;
             open.heard_us = now_us;
@@ -187,14 +187,14 @@ mod tests {
     fn a_link_that_cannot_open_says_why_and_ignores_leftovers() {
         let mut link = SerialLink::new();
         let mut check = |path| {
-            link.check(path, 115_200, 0, |_| unreachable!("nothing to read"));
+            link.check(path, 115_200, Micros(0), |_| unreachable!("nothing to read"));
             link.status().to_string()
         };
         assert_eq!(check(""), "not connected");
         assert!(check("/dev/no-such-port").starts_with("can't open /dev/no-such-port: "));
-        assert!(!link.received(0));
+        assert!(!link.received(Micros(0)));
         assert!(link.write(b"x").is_err());
-        assert!(link.set_baud(9_600, 0).is_ok());
+        assert!(link.set_baud(9_600, Micros(0)).is_ok());
         link.close();
         assert!(matches!(link.status(), Status::NotConnected));
     }

@@ -69,6 +69,59 @@ fields! {
     Severity: FieldType::Enum(Severity::NAMES), |v| Wire::Varint(*v as u64), Wire::Varint(v) => Severity::from_number(v);
 }
 
+/// Wraps a field type in one of your own, to give it methods or keep units apart:
+///
+/// ```
+/// use keel_core::prelude::*;
+///
+/// field_type! {
+///     /// A length.
+///     #[derive(Copy, PartialOrd)]
+///     pub struct Meters(f64);
+/// }
+///
+/// impl Meters {
+///     pub fn as_feet(self) -> f64 {
+///         self.0 / 0.3048
+///     }
+/// }
+///
+/// messages! {
+///     1 Altitude { 1 height: Meters }
+/// }
+/// ```
+///
+/// It's sent and described exactly as the type inside, so switching a field to it or back
+/// changes nothing for receivers or recordings. Consoles and other tools that read any message
+/// show the plain value.
+///
+/// It gets `Debug`, `Clone`, `Default`, and `PartialEq`; derive others as above. Implement
+/// `Display` to use it in the log text of `tlm!`.
+#[macro_export]
+macro_rules! field_type {
+    ($( $(#[$meta:meta])* $vis:vis struct $name:ident($inner:ty); )*) => {
+        $(
+            $(#[$meta])*
+            #[derive(Debug, Clone, Default, PartialEq)]
+            $vis struct $name(#[allow(missing_docs)] pub $inner);
+
+            impl $crate::schema::Field for $name {
+                const TYPE: $crate::schema::FieldType = <$inner as $crate::schema::Field>::TYPE;
+
+                fn to_wire(&self) -> $crate::proto_wire::Wire<'_> {
+                    $crate::schema::Field::to_wire(&self.0)
+                }
+
+                fn from_wire(wire: $crate::proto_wire::Wire) -> Option<Self> {
+                    <$inner as $crate::schema::Field>::from_wire(wire).map(Self)
+                }
+            }
+        )*
+    };
+}
+
+pub use field_type;
+
 /// A field's value, whatever its type.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Value {

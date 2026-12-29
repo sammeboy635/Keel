@@ -58,7 +58,7 @@ mod tests {
     use super::*;
 
     fn item(to: To) -> Recorded {
-        Recorded { at_us: 0, source: "a", to, schema: LogPacket::SCHEMA, payload: Vec::new() }
+        Recorded { at_us: Micros(0), source: "a", to, schema: LogPacket::SCHEMA, payload: Vec::new() }
     }
 
     #[test]

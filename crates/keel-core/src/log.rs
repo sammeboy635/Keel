@@ -11,7 +11,7 @@ use std::thread::{self, JoinHandle};
 
 use super::bus::NodeId;
 use super::channel::Deliver;
-use super::clock::Clock;
+use super::clock::{Clock, Micros};
 use super::entry::{LogPacket, Severity};
 use super::messages::ProtoMessage;
 use super::schema::Schema;
@@ -33,7 +33,7 @@ pub enum To {
 #[derive(Debug, Clone)]
 pub struct Recorded {
     /// When it was sent, on the system's clock.
-    pub at_us: u64,
+    pub at_us: Micros,
     /// The instance that sent it.
     pub source: &'static str,
     /// Where it was going.
@@ -72,13 +72,13 @@ pub struct Emitter {
 }
 
 impl Emitter {
-    /// Microseconds on the system's clock.
-    pub fn now_us(&self) -> u64 {
-        (self.clock.now_us)()
+    /// The time on the system's clock.
+    pub fn now_us(&self) -> Micros {
+        Micros((self.clock.now_us)())
     }
 
     /// Every message goes through here.
-    pub fn send(&self, at_us: u64, to: To, schema: Schema, payload: Vec<u8>) {
+    pub fn send(&self, at_us: Micros, to: To, schema: Schema, payload: Vec<u8>) {
         let _ = self.tx.send(LogMsg::Record(Recorded {
             at_us,
             source: self.source,

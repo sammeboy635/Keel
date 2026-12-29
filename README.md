@@ -122,6 +122,7 @@ cargo run -p keel-demo    # then open http://127.0.0.1:8080
 | `commands!` | what an operator can tell it to do, with parsing and help |
 | `events!` | everything its loop reacts to |
 | `messages!` | what components send each other, as proto3 |
+| `field_type!` | your own type for a field, such as `Meters(f64)`, sent as the type inside |
 
 What a component lists in `events!` decides what it's sent:
 
@@ -191,7 +192,7 @@ The library is one crate, [`crates/keel-core`](crates/keel-core). In it:
 | `src/log.rs` | `ctx.log`, and the stream of everything sent (`Recorded`) |
 | `src/params.rs`, `tlm.rs`, `commands.rs`, `events.rs`, `messages.rs` | the tables |
 | `src/handle.rs` | `Handle`: reaches another instance |
-| `src/timer.rs`, `clock.rs` | timers, and where time comes from |
+| `src/timer.rs`, `clock.rs` | timers, where time comes from, and `Micros` |
 | `src/entry.rs` | `Severity`, `LogPacket` |
 | `src/schema.rs`, `proto_wire.rs` | field types, message descriptions, and the wire format |
 | `src/error.rs` | `Malformed` (bad bytes) and `Rejected` (a refused command or param) |

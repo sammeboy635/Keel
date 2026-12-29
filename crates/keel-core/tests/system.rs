@@ -56,7 +56,7 @@ impl Component for Listener {
 #[test]
 fn log_packet_proto3_roundtrip() {
     let pkt = LogPacket {
-        timestamp_us: 123_456,
+        timestamp_us: Micros(123_456),
         module: "pinger".into(),
         name: "ReceivedPong".into(),
         severity: Severity::HI,
@@ -113,7 +113,7 @@ fn duplicate_node_ids_are_rejected() {
 }
 
 /// Reports the time of each tick of a ten-second timer.
-struct Metronome(mpsc::Sender<u64>);
+struct Metronome(mpsc::Sender<Micros>);
 
 impl Component for Metronome {
     type Event = WorkerEvent;
@@ -153,14 +153,14 @@ fn custom_clock_drives_timers_and_timestamps() {
     system.spawn("metronome", 1, Metronome(tx));
 
     // Thirty seconds on this clock, about 30 ms of real time.
-    let times: Vec<u64> = (0..3)
+    let times: Vec<Micros> = (0..3)
         .map(|_| rx.recv_timeout(Duration::from_secs(5)).unwrap())
         .collect();
-    assert!(times[0] >= HOUR_US + 10_000_000, "{times:?}");
-    assert!(times[2] - times[0] >= 10_000_000, "{times:?}");
+    assert!(times[0] >= Micros(HOUR_US + 10_000_000), "{times:?}");
+    assert!(times[2].since(times[0]) >= Duration::from_secs(10), "{times:?}");
     system.shutdown();
     let tick = lines.iter().find(|line| line.message == "Tick").unwrap();
-    assert!(tick.timestamp_us >= HOUR_US, "{tick:?}");
+    assert!(tick.timestamp_us >= Micros(HOUR_US), "{tick:?}");
 }
 
 #[test]

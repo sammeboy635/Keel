@@ -2,6 +2,8 @@
 
 use std::fmt;
 
+use super::clock::Micros;
+
 /// Lowest to highest. `LO` and `HI` are normal activity.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Severity {
@@ -52,7 +54,7 @@ crate::messages! {
     ///
     /// Don't reuse field number 6: it was the event ID.
     0 LogPacket {
-        1 timestamp_us: u64,
+        1 timestamp_us: Micros,
         2 module: String,
         3 name: String,
         4 severity: Severity,

@@ -85,8 +85,8 @@ impl Component for Printer {
                 PrinterEvent::Cmd(PrinterCmd::Stop) => return,
                 PrinterEvent::Recorded(item) => {
                     if let (To::Log, Ok(line)) = (item.to, LogPacket::decode(&item.payload)) {
-                        let seconds = line.timestamp_us as f64 / 1e6;
-                        println!("{seconds:.3} {} {}: {}", line.severity, line.module, line.message);
+                        let (time, severity) = (line.timestamp_us, line.severity);
+                        println!("{time} {severity} {}: {}", line.module, line.message);
                     }
                 }
             }
