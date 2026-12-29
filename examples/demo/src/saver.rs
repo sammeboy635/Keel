@@ -24,7 +24,7 @@ events! {
         /// A component started: give it back its saved values.
         Instance(Handle),
         /// Someone's param was set.
-        Changed(ParamChange) from log,
+        Changed(ParamChange) from bus,
     }
 }
 

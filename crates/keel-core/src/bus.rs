@@ -5,6 +5,8 @@
 //! | 0    | reaches every node | hears every message      |
 //! | 1..  | reaches that node  | hears its own ID, plus 0 |
 //!
+//! It also tells every component that wants to know when a param is set, on any node.
+//!
 //! The pipe carries the same `Message` that the log records. `Frame` is how one would travel over a
 //! UDP or serial link.
 
@@ -17,12 +19,16 @@ use super::entry::Severity;
 use super::error::Malformed;
 use super::log::Emitter;
 use super::messages::{Message, ProtoMessage, To};
+use super::params::ParamChange;
 
 /// A node's address on the bus. Each instance has one, given to `System::spawn`.
 pub type NodeId = u32;
 
 /// Broadcast when sending; every message when listening.
 pub const ALL_NODES: NodeId = 0;
+
+/// Kinds from this one up are keel's own, and components can't send them.
+const KEEL_KINDS: u32 = ParamChange::KIND;
 
 crate::messages! {
     /// A bus message as bytes, for a link to another computer. A `dst` of `ALL_NODES` is every node.
@@ -69,12 +75,6 @@ impl<M: ProtoMessage> Received<M> {
     pub fn from_message(message: &Message) -> Option<Self> {
         Some(Self { src: message.node, source: message.source, message: message.decode()? })
     }
-
-    /// The same, but only compiles for messages that can be sent on the bus.
-    pub fn from_bus(message: &Message) -> Option<Self> {
-        const { assert!(M::KIND != 0, "messages of kind 0 aren't sent on the bus") };
-        Self::from_message(message)
-    }
 }
 
 impl<M> Deref for Received<M> {
@@ -88,10 +88,14 @@ impl<M> Deref for Received<M> {
 enum BusMsg {
     Attach(NodeId, Listener),
     Message(Message),
+    /// From now on, only pass on param changes.
+    Close,
+    Sync(Sender<()>),
     Quit,
 }
 
 /// One node's end of the pipe.
+#[derive(Clone)]
 pub struct Port {
     tx: Sender<BusMsg>,
     log: Emitter,
@@ -104,6 +108,7 @@ impl Port {
     /// no address to reply to, so they can't send.
     pub fn send<M: ProtoMessage>(&self, dst: NodeId, msg: &M) -> bool {
         const { assert!(M::KIND != 0, "messages of kind 0 aren't sent on the bus") };
+        const { assert!(M::KIND < KEEL_KINDS, "only keel sends messages of this kind") };
         if self.log.node() == ALL_NODES {
             return false;
         }
@@ -114,6 +119,15 @@ impl Port {
             self.log.record(message);
         }
         sent
+    }
+
+    /// Tells everyone that one of this instance's params was set. Unlike `send`, this works for
+    /// listeners on `ALL_NODES`, and until the last instance has stopped.
+    pub(super) fn announce(&self, change: &ParamChange) {
+        let now_us = self.log.now_us();
+        let message = self.log.message(now_us, To::Param, ParamChange::SCHEMA, change.to_bytes());
+        let _ = self.tx.send(BusMsg::Message(message.clone()));
+        self.log.record(message);
     }
 }
 
@@ -133,13 +147,26 @@ impl Bus {
 
     /// `log` is the sender's own, which says who it is and records everything it sends.
     pub fn port(&self, log: Emitter) -> Port {
-        let tx = self.tx.clone();
-        Port { tx, log }
+        Port { tx: self.tx.clone(), log }
     }
 
     /// Calls `deliver` with every message that node `id` should hear.
     pub fn attach(&self, id: NodeId, deliver: impl Fn(&Message) -> bool + Send + 'static) {
         let _ = self.tx.send(BusMsg::Attach(id, Box::new(deliver)));
+    }
+
+    /// Drops messages between nodes from now on, after routing those sent so far. Param changes
+    /// still get through.
+    pub fn close(&self) {
+        let _ = self.tx.send(BusMsg::Close);
+        self.sync();
+    }
+
+    /// Waits until everything sent so far has been routed.
+    pub fn sync(&self) {
+        let (reply, done) = mpsc::channel();
+        let _ = self.tx.send(BusMsg::Sync(reply));
+        let _ = done.recv();
     }
 
     /// Stops after routing everything sent so far.
@@ -151,13 +178,20 @@ impl Bus {
 
 fn run(rx: Receiver<BusMsg>, log: Emitter) {
     let mut nodes = Vec::new();
+    let mut open = true;
     for msg in rx {
         match msg {
             BusMsg::Attach(id, deliver) => nodes.push((id, deliver)),
+            // From an instance that is stopping, to one that may have stopped already.
+            BusMsg::Message(message) if !open && message.to != To::Param => {}
             BusMsg::Message(message) => {
                 if let Err(problem) = route(&message, &nodes) {
                     log.write(Severity::WARN, problem);
                 }
+            }
+            BusMsg::Close => open = false,
+            BusMsg::Sync(reply) => {
+                let _ = reply.send(());
             }
             BusMsg::Quit => break,
         }
@@ -167,7 +201,13 @@ fn run(rx: Receiver<BusMsg>, log: Emitter) {
 /// Delivers one message, or says why it couldn't.
 fn route(message: &Message, nodes: &[(NodeId, Listener)]) -> Result<(), String> {
     let (src, kind) = (message.node, message.schema.kind);
-    let To::Node(dst) = message.to else { return Ok(()) };
+    let To::Node(dst) = message.to else {
+        // A param change, for whoever listed it.
+        nodes.iter().for_each(|(_, deliver)| {
+            deliver(message);
+        });
+        return Ok(());
+    };
     let mut routed = dst == ALL_NODES;
     for (id, deliver) in nodes {
         let addressed = *id == dst || (dst == ALL_NODES && *id != src);

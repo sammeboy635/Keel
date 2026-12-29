@@ -123,8 +123,8 @@ What a component lists in `events!` decides what it's sent:
 | `Ping(PingMsg) from bus` | another node sends it that message (any name) |
 | `Msg(Message)` | another node sends it any message |
 | `PortChanged on MyParams.port` | that param was set (any name) |
-| `ParamChanged(&'static str)` | any of its params was set |
-| `Changed(ParamChange) from log` | any component sends that message, to anyone (any name) |
+| `Changed(ParamChange) from bus` | a param of any component is set (any name) |
+| `Line(LogPacket) from log` | any component sends that message, to anyone (any name) |
 | `Recorded(Message)` | any component sends anything |
 | `Instance(Handle)` | another instance exists, once for each |
 | `Tick every 1 s` | that much time has passed, again and again (any name) |
@@ -148,7 +148,7 @@ A feature is an ordinary component. What it lists in `events!` decides what it c
 | Event | Gives it | Example |
 |---|---|---|
 | `Recorded(Message)` | everything any component sends | [recorder](examples/demo/src/recorder.rs), [console](examples/demo/src/console.rs), [web](examples/demo/src/web.rs) |
-| `Changed(ParamChange) from log` | one type of message, whoever sends it | [saver](examples/demo/src/saver.rs) |
+| `Changed(ParamChange) from bus` | every param change, in any component | [saver](examples/demo/src/saver.rs) |
 | `Instance(Handle)` | a handle to every other instance | [health](examples/demo/src/health.rs), [saver](examples/demo/src/saver.rs), [console](examples/demo/src/console.rs), [web](examples/demo/src/web.rs) |
 
 `handle.call(|host| ...)` runs a function on that instance's own thread, between its events, where it can read and set params (`host.params`, `host.set_param`). It returns `false` if the instance has stopped. `handle.command(&["send", "5"])` sends it a command, as if typed; `handle.commands` lists them. Neither waits, so a hung component can't hang the feature too. The components being reached need no code for any of this.

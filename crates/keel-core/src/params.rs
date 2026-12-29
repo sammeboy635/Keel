@@ -12,8 +12,9 @@ use super::error::Rejected;
 use super::schema::Value;
 
 crate::messages! {
-    /// Sent by a component when one of its params is set.
-    0 ParamChange {
+    /// Sent on the bus by a component when one of its params is set, to every component that lists it
+    /// `from bus`.
+    0xFFFF_FF00 ParamChange {
         1 name: String,
         2 value: String,
     }
@@ -147,7 +148,7 @@ impl ParamTable for () {
 /// type's full range if omitted). Field names are part of the ground interface, as
 /// `<instance>.<field>`: keep them stable. A default outside its range is a compile error.
 ///
-/// Each name is also a constant, such as `PingerParams::interval_ms`, for `ParamChanged`.
+/// Each name is also a constant, such as `PingerParams::interval_ms`. `events!` uses them for `on`.
 ///
 /// Types can be `u32`, `bool`, `Severity`, or `String`, which holds one word and has no range.
 #[macro_export]
@@ -162,7 +163,7 @@ macro_rules! params {
             $( #[doc = $doc] pub $field: $ty, )*
         }
 
-        /// Each param's name, to compare with the one in `ParamChanged`.
+        /// Each param's name, for `on` in `events!`.
         #[allow(non_upper_case_globals, dead_code)]
         impl $name {
             $( pub const $field: &'static str = stringify!($field); )*

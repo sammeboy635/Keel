@@ -27,7 +27,7 @@ pub enum To {
     Log,
     /// Whoever wants the sender's latest telemetry.
     Tlm,
-    /// Whoever wants to know that one of the sender's params was set, as a `ParamChange`.
+    /// Every component that wants to know that a param was set, over the bus, as a `ParamChange`.
     Param,
 }
 
@@ -80,7 +80,7 @@ impl Message {
 /// ```
 ///
 /// The first number is the message's `KIND`; the others are proto3 field numbers. Both are
-/// part of the wire format: keep them stable. Fields can be any `schema::Field`, such as
+/// part of the wire format: keep them stable. Kinds from `0xFFFF_FF00` up are keel's own. Fields can be any `schema::Field`, such as
 /// `u32`, `u64`, `bool`, `f64`, or `String`, or your own made with `field_type!`.
 #[macro_export]
 macro_rules! messages {

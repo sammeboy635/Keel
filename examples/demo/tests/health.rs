@@ -100,7 +100,8 @@ impl Component for Tuner {
 
 events! {
     enum TunedEvent {
-        ParamChanged(&'static str),
+        IntervalChanged on PingerParams.interval_ms,
+        MaxPingsChanged on PingerParams.max_pings,
     }
 }
 
@@ -114,7 +115,10 @@ impl Component for Tuned {
 
     fn run(self, rx: Inbox<Self>, _ctx: Context<Self>) {
         for event in rx {
-            let TunedEvent::ParamChanged(name) = event;
+            let name = match event {
+                TunedEvent::IntervalChanged => "interval_ms",
+                TunedEvent::MaxPingsChanged => "max_pings",
+            };
             self.0.send(name).unwrap();
         }
     }

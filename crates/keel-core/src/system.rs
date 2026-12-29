@@ -116,11 +116,10 @@ pub struct Inbox<C: Component> {
     _once: Vec<Timer>,
     /// The events listed with `on`: the params each is for, and what makes it.
     on_params: Vec<(&'static [&'static str], fn() -> C::Event)>,
-    /// Makes a `ParamChanged`, if the component listed it.
-    param_changed: Option<fn(&'static str) -> C::Event>,
     /// Events for a param that was set, which go before what's in `rx`.
     next: VecDeque<C::Event>,
     log: Emitter,
+    bus: Port,
 }
 
 /// An event listed with `every`.
@@ -162,7 +161,6 @@ impl<C: Component> Iterator for Inbox<C> {
             if let Some(name) = self.changed.pop_front() {
                 let listed = self.on_params.iter().filter(|(names, _)| names.contains(&name));
                 self.next.extend(listed.map(|(_, event)| event()));
-                self.next.extend(self.param_changed.map(|event| event(name)));
                 continue;
             }
             match self.rx.recv().ok()? {
@@ -183,6 +181,7 @@ impl<C: Component> Iterator for Inbox<C> {
                     call(&mut Host {
                         params: &mut *self.params.borrow_mut(),
                         log: &self.log,
+                        bus: &self.bus,
                         changed: &mut self.changed,
                     });
                     self.update_repeating();
@@ -309,8 +308,8 @@ const RESERVED: [&str; 7] = ["param", "tlm", "help", "quit", "exit", "all", BUS]
 struct Instance {
     name: &'static str,
     id: NodeId,
-    /// Lists `Recorded` or something `from log` in its events.
-    records: bool,
+    /// Hears what the others log or that their params are set, so it stops after them.
+    outlasts: bool,
     handle: Box<dyn Fn() -> Handle>,
     quit: Box<dyn Fn()>,
     thread: JoinHandle<()>,
@@ -361,7 +360,7 @@ impl System {
         component: C,
     ) -> Address<C::Event> {
         self.check_wiring(name, id);
-        let Subscriptions { timed, from_bus, from_log, param_changed, instance } =
+        let Subscriptions { timed, from_bus, hears_params, from_log, instance } =
             Subscriptions::<C::Event>::new();
         let params = C::Params::default();
         for (when, _) in &timed {
@@ -375,8 +374,8 @@ impl System {
         let (tx, rx) = mpsc::channel();
         let address = Address { id, tx };
 
-        let records = !from_log.is_empty();
-        if records {
+        let outlasts = hears_params || !from_log.is_empty();
+        if !from_log.is_empty() {
             self.log.listen(address.listener(from_log));
         }
         self.reaching
@@ -411,9 +410,9 @@ impl System {
                 repeating: Vec::new(),
                 _once: Vec::new(),
                 on_params: Vec::new(),
-                param_changed,
                 next: VecDeque::new(),
                 log: log.clone(),
+                bus: bus.clone(),
             };
             let ctx = Context {
                 name,
@@ -450,7 +449,7 @@ impl System {
         self.instances.push(Instance {
             name,
             id,
-            records,
+            outlasts,
             handle: Box::new(move || own.handle(name)),
             quit: Box::new(move || {
                 let _ = to.tx.send(Mail::Quit);
@@ -486,18 +485,20 @@ impl System {
         let _ = self.quits.recv();
     }
 
-    /// Stops the bus, so that stopping instances don't look like missing nodes, then
-    /// every instance, then the log so that final lines are still recorded. Instances that
-    /// record the others stop after them, once they've been sent everything. The last one
+    /// Closes the bus, so that stopping instances don't look like missing nodes, then stops
+    /// every instance, then the log so that final lines are still recorded. Instances that hear
+    /// the others' log or param changes stop after them, once they've been sent everything. The last one
     /// spawned stops first, so the first one spawned hears the final lines of all of them.
     pub fn shutdown(self) {
-        self.bus.stop();
-        let (recorders, others) = self.instances.into_iter().partition(|i| i.records);
+        self.bus.close();
+        let (last, others) = self.instances.into_iter().partition(|i| i.outlasts);
         stop(others);
-        for recorder in recorders.into_iter().rev() {
+        for listener in last.into_iter().rev() {
+            self.bus.sync();
             self.log.sync();
-            stop(vec![recorder]);
+            stop(vec![listener]);
         }
+        self.bus.stop();
         self.log.stop();
     }
 }

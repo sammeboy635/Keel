@@ -2,7 +2,8 @@
 
 use super::commands::CommandTable;
 use super::handle::Handle;
-use super::messages::Message;
+use super::messages::{Message, ProtoMessage};
+use super::params::ParamChange;
 use super::when::When;
 
 /// How the framework delivers things to a component. Implemented by `events!`.
@@ -23,9 +24,10 @@ pub struct Subscriptions<E> {
     pub(crate) timed: Vec<(When, fn() -> E)>,
     /// Each makes an event from a message, or `None` if it's for another kind of message.
     pub(crate) from_bus: Vec<fn(&Message) -> Option<E>>,
-    /// The same, for everything that anyone sends.
+    /// Whether one of those is for param changes.
+    pub(crate) hears_params: bool,
+    /// The same as `from_bus`, for everything that anyone sends.
     pub(crate) from_log: Vec<fn(&Message) -> Option<E>>,
-    pub(crate) param_changed: Option<fn(&'static str) -> E>,
     pub(crate) instance: Option<fn(Handle) -> E>,
 }
 
@@ -35,8 +37,8 @@ impl<E: Events> Subscriptions<E> {
         let mut subscriptions = Self {
             timed: Vec::new(),
             from_bus: Vec::new(),
+            hears_params: false,
             from_log: Vec::new(),
-            param_changed: None,
             instance: None,
         };
         E::subscribe(&mut subscriptions);
@@ -48,19 +50,21 @@ impl<E: Events> Subscriptions<E> {
         self.timed.push((when, event));
     }
 
-    /// For `Msg`, and events listed with `from bus`.
-    pub fn from_bus(&mut self, event: fn(&Message) -> Option<E>) {
+    /// For `Msg`.
+    pub fn every_message(&mut self, event: fn(&Message) -> Option<E>) {
+        self.from_bus.push(event);
+    }
+
+    /// For an event listed with `from bus`, which holds an `M`.
+    pub fn from_bus<M: ProtoMessage>(&mut self, event: fn(&Message) -> Option<E>) {
+        const { assert!(M::KIND != 0, "messages of kind 0 aren't sent on the bus") };
+        self.hears_params |= M::KIND == ParamChange::KIND;
         self.from_bus.push(event);
     }
 
     /// For `Recorded`, and events listed with `from log`.
     pub fn from_log(&mut self, event: fn(&Message) -> Option<E>) {
         self.from_log.push(event);
-    }
-
-    /// For `ParamChanged`.
-    pub fn param_changed(&mut self, event: fn(&'static str) -> E) {
-        self.param_changed = Some(event);
     }
 
     /// For `Instance`.
@@ -72,9 +76,8 @@ impl<E: Events> Subscriptions<E> {
 /// Declare what a component reacts to. Listing one of these is what makes it arrive:
 ///
 /// - `Cmd(MyCmd)`: an operator command.
-/// - `Msg(Message)`: every message from the bus, whatever its kind. To get only some, use `from bus`.
-/// - `ParamChanged(&'static str)`: the name of a param that was just set. Compare it with
-///   the constant that `params!` makes, such as `MyParams::baud`.
+/// - `Msg(Message)`: every message that others send it over the bus, whatever its kind. To get only
+///   some, use `from bus`. Param changes aren't included.
 /// - `Recorded(Message)`: every bus message, log line, telemetry update, and param change,
 ///   for recorders and downlinks. Don't log or update telemetry for each one: that arrives
 ///   here too, so it would never end. To get only some, use `from log`.
@@ -99,10 +102,11 @@ impl<E: Events> Subscriptions<E> {
 ///
 /// With `from bus`, it arrives with each message of that type: `Ping(PingMsg) from bus`. It holds a
 /// [`Received`](crate::bus::Received), so `ping.count` is the message's field and `ping.src` is who
-/// sent it.
+/// sent it, whose name is `ping.source`. `Changed(ParamChange) from bus` arrives whenever a param of
+/// any component is set.
 ///
 /// With `from log`, it arrives with each message of that type that anyone sends, to anyone:
-/// `Changed(ParamChange) from log`. It holds the same, and `change.source` is the sender's name.
+/// `Line(LogPacket) from log`. It holds the same.
 ///
 /// For a timer that the component itself starts and stops, list just `Tick` and use
 /// `ctx.timer(|| MyEvent::Tick)`.
@@ -135,9 +139,10 @@ macro_rules! events {
         $vis enum $name { $( $done )* }
     };
     (@subscribe $to:ident [Msg $ty:ty]) => {
-        $to.from_bus(|message| Some(Self::Msg(message.clone())));
+        $to.every_message(|message| {
+            matches!(message.to, $crate::messages::To::Node(_)).then(|| Self::Msg(message.clone()))
+        });
     };
-    (@subscribe $to:ident [ParamChanged $ty:ty]) => { $to.param_changed(Self::ParamChanged); };
     (@subscribe $to:ident [Recorded $ty:ty]) => {
         $to.from_log(|message| Some(Self::Recorded(message.clone())));
     };
@@ -145,7 +150,9 @@ macro_rules! events {
     // `Cmd`, or the component's own.
     (@subscribe $to:ident [$variant:ident $( $ty:ty )?]) => {};
     (@subscribe $to:ident [$variant:ident $ty:ty] from bus) => {
-        $to.from_bus(|message| $crate::bus::Received::from_bus(message).map(Self::$variant));
+        $to.from_bus::<$ty>(|message| {
+            $crate::bus::Received::from_message(message).map(Self::$variant)
+        });
     };
     (@subscribe $to:ident [$variant:ident $ty:ty] from log) => {
         $to.from_log(|message| $crate::bus::Received::from_message(message).map(Self::$variant));

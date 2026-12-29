@@ -11,11 +11,12 @@ flowchart TD
         param[a param is set]
     end
 
-    send --> bus{{"<b>Bus thread</b><br>Is it addressed to this<br>component, and a type<br>it listed <i>from bus</i>?"}}
+    send --> bus{{"<b>Bus thread</b><br>Is it for this component,<br>and a type it listed<br><i>from bus</i>?"}}
     send -. a copy, to record it .-> log{{"<b>Log thread</b><br>Is it a type this<br>component listed<br><i>from log</i>?"}}
+    param --> bus
+    param -. a copy .-> log
     line --> log
     tlm --> log
-    param --> log
 
     bus -- yes --> inbox(["<b>The component's inbox</b>"])
     log -- yes --> inbox
@@ -25,10 +26,10 @@ flowchart TD
     inbox --> run["for event in rx"]
 ```
 
-If the answer is no, the component stays asleep. `Msg(Message)` says yes to every type on the bus, and `Recorded(Message)` to everything in the log.
+If the answer is no, the component stays asleep. `Msg(Message)` says yes to every message sent to it on the bus, and `Recorded(Message)` to everything in the log.
 
-- **`ctx.bus.send`** uses both: the bus delivers the message, and the log records a copy.
-- **Log lines, telemetry, and param changes** go only through the log.
+- **The bus is for telling components things.** It delivers what `ctx.bus.send` sends to a component, or to all of them. It tells every component that listed `ParamChange` when a param is set.
+- **The log is for recording.** It gets log lines, telemetry, and a copy of everything on the bus.
 - **What's meant for one component**, such as its timers and commands, goes straight to it.
 
 The two threads don't wait for each other. However much is being logged, messages between components aren't held up by it. It also means a recorder can hear about a message before or after the component it was sent to.
@@ -57,20 +58,22 @@ sequenceDiagram
 
 ## Example: a param change
 
-`imu` listed `BaudChanged on IimParams.baud`, and `saver` listed `Changed(ParamChange) from log`.
+`imu` listed `BaudChanged on IimParams.baud`, `saver` listed `Changed(ParamChange) from bus`, and `recorder` listed `Recorded(Message)`.
 
 ```mermaid
 sequenceDiagram
     actor you
     participant imu
-    participant log as Log thread
+    participant bus as Bus thread
     participant saver
+    participant log as Log thread
     participant recorder
 
     you->>imu: set imu.baud
     Note over imu: Changes it between two events,<br>on its own thread
-    imu->>log: ParamChange
+    imu->>bus: ParamChange, for the others
+    imu-->>log: a copy
     imu->>imu: BaudChanged, before its next event
-    log->>saver: Changed(change)
+    bus->>saver: Changed(change)
     log->>recorder: Recorded(message)
 ```

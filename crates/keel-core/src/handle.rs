@@ -2,12 +2,11 @@
 
 use std::collections::VecDeque;
 
-use super::bus::NodeId;
+use super::bus::{NodeId, Port};
 use super::channel::Deliver;
 use super::commands::{CommandMeta, CommandTable};
 use super::error::Rejected;
 use super::log::{log, Emitter};
-use super::messages::{ProtoMessage, To};
 use super::params::{unknown, ParamChange, ParamTable};
 use super::schema::Value;
 
@@ -90,6 +89,8 @@ pub struct Host<'a> {
     pub params: &'a mut dyn ParamTable,
     /// Its log.
     pub log: &'a Emitter,
+    /// For telling everyone about a param.
+    pub(super) bus: &'a Port,
     /// Params set so far, for telling the component.
     pub(super) changed: &'a mut VecDeque<&'static str>,
 }
@@ -102,13 +103,10 @@ impl Host<'_> {
         let param = self.params.list().into_iter().find(|p| p.name == name);
         let param = param.ok_or_else(|| unknown(name))?;
         log!(self, HI, "{name} = {}", param.value);
-        let change = ParamChange {
+        self.bus.announce(&ParamChange {
             name: name.to_string(),
             value: param.value.to_string(),
-        };
-        let now_us = self.log.now_us();
-        self.log
-            .send(now_us, To::Param, ParamChange::SCHEMA, change.to_bytes());
+        });
         self.changed.push_back(param.name);
         Ok(param.value)
     }
