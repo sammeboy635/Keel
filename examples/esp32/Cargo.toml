@@ -1,0 +1,13 @@
+[package]
+name = "keel-esp32"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+description = "Puts the programs in esp32 on an ESP32-S3, over USB or the network"
+license-file = "../../LICENSE"
+publish = false
+
+[dependencies]
+chacha20 = "0.10"
+hmac = "0.13"
+sha2 = "0.11"

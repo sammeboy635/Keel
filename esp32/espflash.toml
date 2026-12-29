@@ -1,0 +1,14 @@
+# How `cargo run` flashes the board.
+
+[idf]
+# The one built here, because espflash's own doesn't switch the flash to its faster mode, or go back
+# to the old program after a bad update. It's the same for `--release`, but only `cargo build` makes
+# it in this place.
+bootloader = "target/xtensa-esp32s3-espidf/debug/bootloader.bin"
+partition_table = "partitions.csv"
+
+[flash]
+# How the chip starts. With `qio` here, it can't start at all.
+mode = "dio"
+frequency = "80MHz"
+size = "16MB"

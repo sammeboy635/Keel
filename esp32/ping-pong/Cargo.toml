@@ -1,0 +1,25 @@
+[package]
+name = "ping-pong"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+description = "The ping-pong example on an ESP32-S3"
+license-file = "../../LICENSE"
+publish = false
+# What `cargo run` runs if it is not told which.
+default-run = "ping-pong"
+
+[[bin]]
+name = "ping-pong"
+# The chip has no test harness.
+harness = false
+
+[dependencies]
+esp-idf-svc.workspace = true
+keel-core.workspace = true
+keel-ping-pong.workspace = true
+libc.workspace = true
+network.workspace = true
+
+[build-dependencies]
+embuild.workspace = true

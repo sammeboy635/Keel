@@ -1,0 +1,4 @@
+/target/
+/.embuild/
+# The Wi-Fi password and the key for updates
+/secrets.txt

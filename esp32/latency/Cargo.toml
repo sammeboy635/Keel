@@ -1,0 +1,22 @@
+[package]
+name = "latency"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+description = "How long messages between components take on an ESP32-S3"
+license-file = "../../LICENSE"
+publish = false
+
+[[bin]]
+name = "latency"
+# The chip has no test harness.
+harness = false
+
+[dependencies]
+esp-idf-svc.workspace = true
+keel-core.workspace = true
+keel-ping-pong.workspace = true
+libc.workspace = true
+
+[build-dependencies]
+embuild.workspace = true

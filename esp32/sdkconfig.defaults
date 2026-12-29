@@ -1,0 +1,18 @@
+# Bytes of stack for `main`.
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
+# The same for each component, and for keel's bus, log, and timer threads.
+CONFIG_PTHREAD_TASK_STACK_SIZE_DEFAULT=8192
+# Ticks per second. A timer can be a tick late; the default is 100.
+CONFIG_FREERTOS_HZ=1000
+
+# Speed. Code runs straight from flash, so slow flash and a small cache make everything slow:
+# with the defaults, a ping and its pong take 7 ms instead of 0.6 (`cargo run --bin latency`).
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
+CONFIG_COMPILER_OPTIMIZATION_PERF=y
+CONFIG_ESP32S3_INSTRUCTION_CACHE_32KB=y
+CONFIG_ESPTOOLPY_FLASHFREQ_80M=y
+# The bootloader switches to this. `espflash.toml` must still say `dio`.
+CONFIG_ESPTOOLPY_FLASHMODE_QIO=y
+
+# After an update, go back to the old program unless the new one says that it works.
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
