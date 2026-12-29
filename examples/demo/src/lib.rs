@@ -1,8 +1,6 @@
 //! The demo's components, as a library so that `main.rs` and `tests/` can both use them.
 
-pub mod console;
 pub mod health;
-pub mod history;
 pub mod http;
 pub mod iim;
 pub mod mcap;

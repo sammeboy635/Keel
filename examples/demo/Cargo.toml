@@ -8,7 +8,9 @@ license-file = "../../LICENSE"
 publish = false
 
 [dependencies]
+keel-console = { path = "../../crates/components/console" }
 keel-core = { path = "../../crates/keel-core" }
+keel-support = { path = "../../crates/support" }
 # Only for src/septentrio.rs and src/iim.rs.
 invensense-iim4623x = { git = "https://github.com/sammeboy635/Sensors" }
 septentrio-sbf = { git = "https://github.com/sammeboy635/Sensors" }

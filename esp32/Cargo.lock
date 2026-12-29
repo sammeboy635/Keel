@@ -98,6 +98,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "board"
+version = "0.1.0"
+dependencies = [
+ "embuild",
+ "esp-idf-svc",
+ "keel-core",
+ "libc",
+]
+
+[[package]]
 name = "bstr"
 version = "1.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -940,6 +950,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "keel-console"
+version = "0.1.0"
+dependencies = [
+ "keel-core",
+ "keel-support",
+]
+
+[[package]]
 name = "keel-core"
 version = "0.1.0"
 
@@ -954,6 +972,13 @@ dependencies = [
 
 [[package]]
 name = "keel-ping-pong"
+version = "0.1.0"
+dependencies = [
+ "keel-core",
+]
+
+[[package]]
+name = "keel-support"
 version = "0.1.0"
 dependencies = [
  "keel-core",
@@ -1052,6 +1077,7 @@ version = "0.1.0"
 dependencies = [
  "embuild",
  "esp-idf-svc",
+ "keel-console",
  "keel-core",
  "keel-esp32",
  "libc",
@@ -1135,6 +1161,7 @@ checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 name = "ping-pong"
 version = "0.1.0"
 dependencies = [
+ "board",
  "embuild",
  "esp-idf-svc",
  "keel-core",

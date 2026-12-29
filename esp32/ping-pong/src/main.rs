@@ -3,6 +3,7 @@
 use std::thread;
 use std::time::Duration;
 
+use board::Board;
 use esp_idf_svc::hal::peripherals::Peripherals;
 use esp_idf_svc::sys;
 use keel_core::prelude::*;
@@ -39,6 +40,7 @@ const PRINTER: NodeId = 0;
 const PONGER: NodeId = 1;
 const NAV_PINGER: NodeId = 2;
 const AUX_PINGER: NodeId = 3;
+const BOARD: NodeId = 4;
 
 fn main() {
     // Must come first, or parts of ESP-IDF that Rust needs can be left out.
@@ -50,6 +52,7 @@ fn main() {
     // First, so it doesn't miss anything.
     system.spawn("printer", PRINTER, Printer);
     network::spawn(&mut system, peripherals.modem);
+    system.spawn("board", BOARD, Board);
     let ponger = system.spawn("ponger", PONGER, Ponger);
     // Two instances of one component. Each only gets the pongs to its own pings.
     let nav = system.spawn("nav_pinger", NAV_PINGER, Pinger { ponger: PONGER });

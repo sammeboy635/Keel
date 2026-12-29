@@ -1,7 +1,7 @@
 //! Shared by the tests: a console to type lines into.
 #![allow(dead_code)] // Not every test file uses everything.
 
-use keel_demo::console::{self, Console, ConsoleEvent};
+use keel_console::{Console, ConsoleEvent};
 use keel_core::prelude::*;
 
 pub struct Operator(Address<ConsoleEvent>);
@@ -9,7 +9,7 @@ pub struct Operator(Address<ConsoleEvent>);
 impl Operator {
     /// Spawns the console, on a node ID that no test uses. It doesn't read the terminal.
     pub fn spawn(system: &mut System) -> Self {
-        Self(system.spawn("console", 99, Console { prompt: None }))
+        Self(system.spawn("console", 99, Console { prompt: None, keep: 1000 }))
     }
 
     pub fn console(&self) -> Address<ConsoleEvent> {
@@ -18,12 +18,12 @@ impl Operator {
 
     /// Runs a line that should work, and returns its answer.
     pub fn run(&self, line: &str) -> String {
-        console::run(&self.0, line).unwrap_or_else(|e| panic!("{line}: {e}"))
+        keel_console::run(&self.0, line).unwrap_or_else(|e| panic!("{line}: {e}"))
     }
 
     /// Runs a line that should be refused, and returns why.
     pub fn refused(&self, line: &str) -> String {
-        console::run(&self.0, line).expect_err(line).to_string()
+        keel_console::run(&self.0, line).expect_err(line).to_string()
     }
 
     /// What the param is now.

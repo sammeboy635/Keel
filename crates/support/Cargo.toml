@@ -1,0 +1,12 @@
+[package]
+name = "keel-support"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+description = "What several of keel's components use"
+license-file = "../../LICENSE"
+publish = false
+
+# Only keel-core. A helper that needs another library gets a crate of its own.
+[dependencies]
+keel-core = { path = "../keel-core" }

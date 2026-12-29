@@ -1,8 +1,10 @@
-//! What uploads and the log have in common: proving that you have the key, and encryption.
+//! What uploads, the log and the console have in common: proving that you have the key, and
+//! encryption.
 
 use std::io::{self, Read, Write};
+use std::ops::RangeInclusive;
 
-use chacha20::cipher::KeyIvInit;
+use chacha20::cipher::{KeyIvInit, StreamCipher};
 use chacha20::ChaCha20;
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
@@ -22,6 +24,103 @@ pub(crate) fn cipher(key: &str, purpose: &str, chip: &Random, computer: &Random)
     // Never used twice, so the cipher's own nonce can stay zero.
     let key = derive(key, purpose, &[chip, computer]).finalize().into_bytes();
     ChaCha20::new(&key, &[0; 12].into())
+}
+
+/// A new connection, once the computer has proved that it has the key.
+pub(crate) struct Proved<'a> {
+    pub key: &'a str,
+    pub chip: Random,
+    pub computer: Random,
+}
+
+impl<'a> Proved<'a> {
+    /// The computer's side. Also returns what the chip said.
+    pub fn start(
+        stream: &mut (impl Read + Write),
+        hello: &[u8; 8],
+        purpose: &str,
+        key: &'a str,
+        computer: Random,
+    ) -> Result<(Self, String), String> {
+        let chip = read_hello(stream, hello)?;
+        let proof = derive(key, purpose, &[&chip, &computer]).finalize().into_bytes();
+        stream.write_all(&[&computer[..], &proof].concat()).map_err(lost)?;
+        let answer = read_reply(stream)?;
+        Ok((Self { key, chip, computer }, answer))
+    }
+
+    /// The chip's side. It says `answer` if the key is right.
+    pub fn accept(
+        stream: &mut (impl Read + Write),
+        hello: &[u8; 8],
+        purpose: &str,
+        key: &'a str,
+        chip: Random,
+        answer: &str,
+    ) -> Result<Self, String> {
+        stream.write_all(&[&hello[..], &chip].concat()).map_err(lost)?;
+        let computer: Random = read_array(stream).map_err(lost)?;
+        let proof: [u8; 32] = read_array(stream).map_err(lost)?;
+        if derive(key, purpose, &[&chip, &computer]).verify_slice(&proof).is_err() {
+            let error = "wrong UPDATE_KEY";
+            let _ = reply(stream, Err(error));
+            return Err(error.to_string());
+        }
+        reply(stream, Ok(answer)).map_err(lost)?;
+        Ok(Self { key, chip, computer })
+    }
+}
+
+/// One direction of a connection, as pieces of up to 64 KB. Each is encrypted, and has a tag that
+/// shows that it wasn't changed.
+pub(crate) struct Sealed {
+    key: String,
+    purpose: &'static str,
+    /// The random bytes of both.
+    both: [Random; 2],
+    cipher: ChaCha20,
+    /// Pieces so far, so that none can be left out or repeated on the way.
+    count: u32,
+}
+
+impl Sealed {
+    /// `encrypt` and `tag` are its purposes, which nothing else may have.
+    pub fn new(link: &Proved, encrypt: &str, tag: &'static str) -> Self {
+        let Proved { key, chip, computer } = *link;
+        let cipher = cipher(key, encrypt, &chip, &computer);
+        Self { key: key.to_string(), purpose: tag, both: [chip, computer], cipher, count: 0 }
+    }
+
+    fn tag(&mut self, sealed: &[u8]) -> Hmac<Sha256> {
+        self.count = self.count.wrapping_add(1);
+        let [chip, computer] = &self.both;
+        derive(&self.key, self.purpose, &[chip, computer, &self.count.to_le_bytes(), sealed])
+    }
+
+    pub fn send(&mut self, stream: &mut impl Write, mut bytes: Vec<u8>) -> io::Result<()> {
+        let length = u16::try_from(bytes.len()).map_err(|_| io::ErrorKind::InvalidInput)?;
+        self.cipher.apply_keystream(&mut bytes);
+        let tag = self.tag(&bytes).finalize().into_bytes();
+        stream.write_all(&[&length.to_le_bytes()[..], &bytes, &tag].concat())
+    }
+
+    /// Waits for the next piece. Anything of another length is refused before reading it.
+    pub fn receive(
+        &mut self,
+        stream: &mut impl Read,
+        lengths: RangeInclusive<usize>,
+    ) -> Result<Vec<u8>, String> {
+        let length = u16::from_le_bytes(read_array(stream).map_err(lost)?).into();
+        if !lengths.contains(&length) {
+            return Err("damaged on the way".to_string());
+        }
+        let mut bytes = vec![0; length];
+        stream.read_exact(&mut bytes).map_err(lost)?;
+        let tag: [u8; 32] = read_array(stream).map_err(lost)?;
+        self.tag(&bytes).verify_slice(&tag).map_err(|_| "damaged on the way")?;
+        self.cipher.apply_keystream(&mut bytes);
+        Ok(bytes)
+    }
 }
 
 pub(crate) fn read_array<const N: usize>(stream: &mut impl Read) -> io::Result<[u8; N]> {

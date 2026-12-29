@@ -1,0 +1,12 @@
+[package]
+name = "keel-console"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+description = "A console for programs built with keel, as a component"
+license-file = "../../../LICENSE"
+publish = false
+
+[dependencies]
+keel-core = { path = "../../keel-core" }
+keel-support = { path = "../../support" }

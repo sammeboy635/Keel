@@ -5,17 +5,19 @@ use std::sync::mpsc::{self, SyncSender};
 use std::thread;
 use std::time::Duration;
 
-use crate::console::{self, ConsoleEvent, BUILT_IN};
+use keel_console::{ConsoleEvent, BUILT_IN};
 use keel_core::commands::CommandMeta;
 use keel_core::params::ParamInfo;
 use keel_core::prelude::*;
-use crate::history::History;
+use keel_support::history::History;
 use crate::http::{content_type, listen, respond, stream_events, Request};
 
 /// How often to accept connections and send browsers what's new.
 const PERIOD: Duration = Duration::from_millis(50);
 /// Updates a browser can fall behind by before it's disconnected. It then reconnects.
 const BACKLOG: usize = 100;
+/// Log lines and bus messages kept for browsers that connect later.
+const KEEP: usize = 1000;
 
 telemetry! {
     pub struct WebTlm {
@@ -73,7 +75,7 @@ impl Component for Web {
         let address = format!("Web page at http://127.0.0.1:{port}");
         log!(ctx, HI, "{address}");
 
-        let mut feed = Feed::default();
+        let mut feed = Feed::new();
         feed.add_instance(ctx.handle(), &ctx);
         let mut viewers: Vec<SyncSender<String>> = Vec::new();
 
@@ -140,7 +142,7 @@ fn serve(
     }
     match (request.method.as_str(), request.path.as_str()) {
         ("POST", "/console") => {
-            match console::run(console, request.body.trim()) {
+            match keel_console::run(console, request.body.trim()) {
                 Ok(answer) => text("200 OK", &answer),
                 Err(error) => text("400 Bad Request", &error.to_string()),
             }
@@ -159,7 +161,6 @@ fn serve(
 }
 
 /// What the browsers show.
-#[derive(Default)]
 struct Feed {
     instances: Vec<Instance>,
     /// The last telemetry from each instance, and whether it's new.
@@ -178,6 +179,10 @@ struct Instance {
 }
 
 impl Feed {
+    fn new() -> Self {
+        Self { instances: Vec::new(), tlm: Vec::new(), log: History::new(KEEP), sent: 0 }
+    }
+
     fn add_instance(&mut self, handle: Handle, ctx: &Context<Web>) {
         ask_params(&handle, ctx);
         self.instances.push(Instance { handle, params: Vec::new(), new: true });
@@ -334,7 +339,7 @@ mod tests {
             schema: LogPacket::SCHEMA,
             payload: Vec::new(),
         };
-        let line = Feed::default().line_json(&item(To::Node(1))).unwrap();
+        let line = Feed::new().line_json(&item(To::Node(1))).unwrap();
         assert!(line.contains(r#""at_us":1500000,"#), "{line}");
         let tlm = tlm_json(&item(To::Tlm)).unwrap();
         assert!(tlm.contains(r#""at_us":1500000,"#), "{tlm}");

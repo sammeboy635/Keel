@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use keel_demo::console::Console;
+use keel_console::Console;
 use keel_core::prelude::*;
 use keel_demo::health::Health;
 use keel_demo::iim::Iim;
@@ -15,7 +15,7 @@ fn main() {
     // Each spawn names an instance, gives it a node ID, and registers everything it declares.
     let mut system = System::new(Clock::os());
     // These first, so they don't miss anything.
-    let console = system.spawn("console", 7, Console { prompt: Some("keel") });
+    let console = system.spawn("console", 7, Console { prompt: Some("keel"), keep: 1000 });
     system.spawn("web", 6, Web { port: 8080, pages: PAGES, console });
     // ID 0 can't send, and it only listens.
     system.spawn("recorder", 0, Recorder { dir: "recordings".into() });

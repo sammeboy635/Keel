@@ -15,6 +15,7 @@ name = "ping-pong"
 harness = false
 
 [dependencies]
+board.workspace = true
 esp-idf-svc.workspace = true
 keel-core.workspace = true
 keel-ping-pong.workspace = true

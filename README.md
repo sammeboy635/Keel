@@ -104,7 +104,7 @@ cargo run -p keel-follow
 
 ## The demo
 
-[`examples/demo`](examples/demo) is a whole app: a console, a live web page, MCAP recordings, saved params, health checks, a GNSS receiver, and an IMU. Each is an ordinary component that you can copy into your own project.
+[`examples/demo`](examples/demo) is a whole app: a [console](crates/components/console), a live web page, MCAP recordings, saved params, health checks, a GNSS receiver, and an IMU. Each is an ordinary component that you can use or copy in your own project.
 
 ```sh
 cargo run -p keel-demo    # then open http://127.0.0.1:8080
@@ -160,9 +160,9 @@ A feature is an ordinary component. What it lists in `events!` decides what it c
 
 | Event | Gives it | Example |
 |---|---|---|
-| `Recorded(Message)` | everything any component sends | [recorder](examples/demo/src/recorder.rs), [console](examples/demo/src/console.rs), [web](examples/demo/src/web.rs) |
+| `Recorded(Message)` | everything any component sends | [recorder](examples/demo/src/recorder.rs), [console](crates/components/console/src/console.rs), [web](examples/demo/src/web.rs) |
 | `Changed(ParamChange) from bus` | every param change, in any component | [saver](examples/demo/src/saver.rs) |
-| `Instance(Handle)` | a handle to every other instance | [health](examples/demo/src/health.rs), [saver](examples/demo/src/saver.rs), [console](examples/demo/src/console.rs), [web](examples/demo/src/web.rs) |
+| `Instance(Handle)` | a handle to every other instance | [health](examples/demo/src/health.rs), [saver](examples/demo/src/saver.rs), [console](crates/components/console/src/console.rs), [web](examples/demo/src/web.rs) |
 
 `handle.call(|host| ...)` runs a function on that instance's own thread, between its events, where it can read and set params (`host.params`, `host.set_param`). It returns `false` if the instance has stopped. `handle.command(&["send", "5"])` sends it a command, as if typed; `handle.commands` lists them. Neither waits, so a hung component can't hang the feature too. The components being reached need no code for any of this.
 
@@ -215,7 +215,13 @@ With your own `wait_tick`:
 
 ## Layout
 
-The library is one crate, [`crates/keel-core`](crates/keel-core). In it:
+| Folder | Contents |
+|---|---|
+| [`crates/keel-core`](crates/keel-core) | the library |
+| [`crates/components`](crates/components) | components ready to spawn, each a crate of its own, so that a program only builds what it uses: [`console`](crates/components/console) prints the log and runs typed lines |
+| [`crates/support`](crates/support) | what several components use: [`history`](crates/support/src/history.rs) keeps the latest lines and messages |
+
+In the library:
 
 | File | Contents |
 |---|---|

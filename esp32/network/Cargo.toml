@@ -3,12 +3,13 @@ name = "network"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.85"
-description = "Wi-Fi, and updating the program over it, as keel components"
+description = "Wi-Fi, and updates, the log and a console over it, as keel components"
 license-file = "../../LICENSE"
 publish = false
 
 [dependencies]
 esp-idf-svc.workspace = true
+keel-console.workspace = true
 keel-core.workspace = true
 keel-esp32.workspace = true
 libc.workspace = true

@@ -1,0 +1,16 @@
+[package]
+name = "board"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+description = "The chip's own memory and CPU use, as a keel component"
+license-file = "../../LICENSE"
+publish = false
+
+[dependencies]
+esp-idf-svc.workspace = true
+keel-core.workspace = true
+libc.workspace = true
+
+[build-dependencies]
+embuild.workspace = true

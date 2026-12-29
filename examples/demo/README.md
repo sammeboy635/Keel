@@ -23,7 +23,6 @@ Useful commands inside the console:
 ## Layout
 
 - `src/main.rs` — which components run, and how they're wired
-- `src/console.rs` — prints the log and runs typed lines, from the terminal or the web page
 - `src/web.rs` — shows and controls every component from a browser; its page is `web/index.html`
 - `src/recorder.rs` — records everything to MCAP files
 - `src/saver.rs` — keeps params across restarts
@@ -32,17 +31,18 @@ Useful commands inside the console:
 - `src/iim.rs` — publishes acceleration and rotation from an IIM-46234 or IIM-46230 IMU
 - `src/messages.rs` — what the components send each other
 - `src/serial.rs` — opens and reads serial ports; `SerialLink` keeps a component's port connected
-- `src/history.rs`, `src/http.rs`, `src/mcap.rs` — helpers for the console, the web page, and the recorder
+- `src/http.rs`, `src/mcap.rs` — helpers for the web page and the recorder
 - `tests/` — the components working together; `tests/perf.rs` measures timer lateness and message speed
 
 The two devices are decoded by crates from [Sensors](https://github.com/sammeboy635/Sensors). Everything else needs only keel.
 
 ## Console
 
-The console is an ordinary component, `src/console.rs`. It prints what the others send and runs typed lines. Without one, nothing is printed.
+The console is an ordinary component, in [`crates/components/console`](../../crates/components/console). It prints what the others send and runs typed lines. Without one, nothing is printed.
 
-- `Console { prompt: Some("keel") }` reads the terminal; the end of the input counts as `quit`. With `None`, it only prints.
-- Any thread can run a line with `console::run(&console, "recorder start")`, where `console` is the address that `spawn` returned. The web page and the tests do.
+- `Console { prompt: Some("keel"), keep: 1000 }` reads the terminal; the end of the input counts as `quit`. With `None`, it only prints.
+- `keep` is how many lines and messages `console show` can go back. It can be 0.
+- Any thread can run a line with `keel_console::run(&console, "recorder start")`, where `console` is the address that `spawn` returned. The web page and the tests do.
 - It never waits for an instance, so one that hangs can't hang it. Only the line that needs its answer waits, for up to 5 seconds.
 - Only whoever typed a line gets its answer. What was done is logged for everyone, wherever it was typed: `Ran recorder stop` for commands, and the new value for params.
 - `console.print` off hides the log but not answers, for a terminal with only what you type.

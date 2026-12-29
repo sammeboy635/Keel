@@ -232,6 +232,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "keel-console"
+version = "0.1.0"
+dependencies = [
+ "keel-core",
+ "keel-support",
+]
+
+[[package]]
 name = "keel-core"
 version = "0.1.0"
 
@@ -247,8 +255,10 @@ name = "keel-demo"
 version = "0.1.0"
 dependencies = [
  "invensense-iim4623x",
+ "keel-console",
  "keel-core",
  "keel-ping-pong",
+ "keel-support",
  "septentrio-sbf",
 ]
 
@@ -270,6 +280,13 @@ dependencies = [
 
 [[package]]
 name = "keel-ping-pong"
+version = "0.1.0"
+dependencies = [
+ "keel-core",
+]
+
+[[package]]
+name = "keel-support"
 version = "0.1.0"
 dependencies = [
  "keel-core",

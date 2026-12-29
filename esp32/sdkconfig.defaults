@@ -14,5 +14,31 @@ CONFIG_ESPTOOLPY_FLASHFREQ_80M=y
 # The bootloader switches to this. `espflash.toml` must still say `dio`.
 CONFIG_ESPTOOLPY_FLASHMODE_QIO=y
 
+# Memory. Wi-Fi is only for updates, the log and the console, so it can be slower. Its code runs from
+# flash instead of RAM, and without what isn't used: being a hotspot, and company logins.
+CONFIG_ESP_WIFI_IRAM_OPT=n
+CONFIG_ESP_WIFI_RX_IRAM_OPT=n
+CONFIG_ESP_PHY_IRAM_OPT=n
+CONFIG_ESP_WIFI_SOFTAP_SUPPORT=n
+CONFIG_ESP_WIFI_ENTERPRISE_SUPPORT=n
+# Buffers of 1.6 KB. The first are always there, the others only while there's a lot to receive or send.
+CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=6
+CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=12
+CONFIG_ESP_WIFI_DYNAMIC_TX_BUFFER_NUM=12
+
+# PSRAM: 2 MB more, but slower. Anything over 16 KB goes there, and Wi-Fi's buffers. Stacks stay in the
+# chip's own memory. A board with 8 MB of it (N16R8) needs `CONFIG_SPIRAM_MODE_OCT=y` instead of QUAD.
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_MODE_QUAD=y
+CONFIG_SPIRAM_SPEED_80M=y
+CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
+# Without it, still start.
+CONFIG_SPIRAM_IGNORE_NOTFOUND=y
+
 # After an update, go back to the old program unless the new one says that it works.
 CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
+
+# Counts how long each core is idle, for the `board` component. In 64 bits, because 32 run out after
+# 71 minutes.
+CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS=y
+CONFIG_FREERTOS_RUN_TIME_COUNTER_TYPE_U64=y

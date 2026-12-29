@@ -4,6 +4,8 @@
 //! - `cargo run -p keel-esp32 -- --bin ping-pong --to 192.168.1.50`: over the network, to a board
 //!   that already runs a program with an updater, and shows its log
 //! - `cargo run -p keel-esp32 -- --log 192.168.1.50`: only shows the log
+//! - `cargo run -p keel-esp32 -- --console 192.168.1.50`: runs what you type on the board, such as
+//!   `param list`, and shows its more important log lines
 //!
 //! This part runs on your computer. The programs for the chip are in `esp32`, a workspace of its
 //! own because it needs another compiler, so this runs `cargo` there and passes on its arguments.
@@ -14,9 +16,11 @@ use std::io::{self, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::Path;
 use std::process::{self, Command};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::Duration;
 
+use keel_esp32::remote::{self, Remote};
 use keel_esp32::secrets::Secrets;
 use keel_esp32::watch::{self, Watch};
 use keel_esp32::{upload, Random};
@@ -27,6 +31,9 @@ const DEFAULT_PROGRAM: &str = "ping-pong";
 const PATIENCE: Duration = Duration::from_secs(60);
 /// Between attempts to reach the log of a board that's restarting.
 const PAUSE: Duration = Duration::from_secs(1);
+/// Between empty lines that show the board's console that you're still there.
+const ALIVE: Duration = Duration::from_secs(5);
+const PROMPT: &str = "keel> ";
 
 fn main() {
     let mut args: Vec<String> = env::args().skip(1).collect();
@@ -40,13 +47,19 @@ fn start(args: &mut Vec<String>) -> Result<(), String> {
     if let Some(board) = take_option(args, "--log")? {
         return match args.first() {
             Some(other) => Err(format!("{other} doesn't work with --log")),
-            None => show_log(&board, &secrets()?.update_key),
+            None => show_log(&board, &secrets()?.update_key, Screen::Log),
+        };
+    }
+    if let Some(board) = take_option(args, "--console")? {
+        return match args.first() {
+            Some(other) => Err(format!("{other} doesn't work with --console")),
+            None => console(&board, secrets()?.update_key),
         };
     }
     if let Some(board) = take_option(args, "--to")? {
         let key = secrets()?.update_key;
         update(&board, args, &key)?;
-        return show_log(&board, &key);
+        return show_log(&board, &key, Screen::Log);
     }
     run(in_project("cargo").arg("run").args(args))
 }
@@ -104,8 +117,103 @@ fn update(board: &str, args: &mut Vec<String>, key: &str) -> Result<(), String> 
     Ok(())
 }
 
+/// Runs what's typed on the board, until `quit`.
+fn console(board: &str, key: String) -> Result<(), String> {
+    let mut session = Some(open_console(board, &key)?);
+    println!("Connected to {board}. 'help' lists what it knows. Only lines from HI up are shown.");
+    println!("'quit' leaves it running, and 'restart' restarts it.");
+    let typed = typed_lines();
+    let (log_of, log_key) = (board.to_string(), key.clone());
+    thread::spawn(move || show_log(&log_of, &log_key, Screen::Console));
+    Screen::Console.prompt();
+    loop {
+        let line = match typed.recv_timeout(ALIVE) {
+            Ok(line) => Some(line.trim().to_string()),
+            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Disconnected) => break,
+        };
+        let command = match line.as_deref() {
+            Some("quit" | "exit") => break,
+            // What stops a program on the board also restarts it.
+            Some("restart") => "quit",
+            Some(command) => command,
+            None => "",
+        };
+        let connected = session.take().map_or_else(|| open_console(board, &key), Ok);
+        let answer = connected.and_then(|(mut stream, mut remote)| {
+            let answer = remote.ask(&mut stream, command)?;
+            session = Some((stream, remote));
+            Ok(answer)
+        });
+        if line.is_none() {
+            continue;
+        }
+        match answer {
+            Ok(Ok(text)) if text.is_empty() => {}
+            Ok(Ok(text) | Err(text)) => println!("{text}"),
+            // It can be gone before it has answered.
+            Err(_) if command == "quit" => println!("Restarting"),
+            Err(error) => println!("{error}. If it was connected, that may have run anyway"),
+        }
+        Screen::Console.prompt();
+    }
+    println!();
+    Ok(())
+}
+
+fn open_console(board: &str, key: &str) -> Result<(TcpStream, Remote), String> {
+    let random = random()?;
+    let mut stream = connect(board, remote::PORT, remote::SILENCE)?;
+    let remote = Remote::start(&mut stream, key, random)?;
+    Ok((stream, remote))
+}
+
+/// Reads the terminal on a thread of its own, until it ends.
+fn typed_lines() -> Receiver<String> {
+    let (typed, lines) = mpsc::channel();
+    thread::spawn(move || {
+        for line in io::stdin().lines().map_while(Result::ok) {
+            if typed.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    lines
+}
+
+/// What the terminal is used for.
+#[derive(Clone, Copy, PartialEq)]
+enum Screen {
+    Log,
+    /// Someone is typing, so only the more important lines are shown.
+    Console,
+}
+
+impl Screen {
+    fn show(self, text: &str) {
+        match self {
+            Screen::Log => println!("{text}"),
+            Screen::Console => {
+                // Replaces the prompt, and puts it below.
+                println!("\r\x1b[K{text}");
+                self.prompt();
+            }
+        }
+    }
+
+    fn prompt(self) {
+        print!("{PROMPT}");
+        let _ = io::stdout().flush();
+    }
+
+    /// Whether to show a line of the log, `TIME SEVERITY MODULE: MESSAGE`.
+    fn wants(self, line: &str) -> bool {
+        self == Screen::Log || !matches!(line.split(' ').nth(1), Some("DIAG" | "LO"))
+    }
+}
+
 /// Shows the log until Ctrl+C, also after the board restarts.
-fn show_log(board: &str, key: &str) -> Result<(), String> {
+fn show_log(board: &str, key: &str, screen: Screen) -> Result<(), String> {
     // Which start of the board the last line was from, and its number.
     let mut last = None;
     let mut problem = String::new();
@@ -117,21 +225,23 @@ fn show_log(board: &str, key: &str) -> Result<(), String> {
         });
         match started {
             Ok((mut stream, mut watch)) => {
-                println!("--- log of {board}, Ctrl+C to stop ---");
+                screen.show(&format!("--- log of {board} ---"));
                 problem.clear();
                 while let Ok(line) = watch.next_line(&mut stream) {
                     let Some((number, text)) = line else { continue };
                     let seen = matches!(&last, Some((boot, n)) if *boot == watch.boot && *n >= number);
                     if !seen {
-                        println!("{text}");
+                        if screen.wants(&text) {
+                            screen.show(&text);
+                        }
                         last = Some((watch.boot.clone(), number));
                     }
                 }
-                println!("--- connection lost, trying again ---");
+                screen.show("--- connection lost, trying again ---");
             }
             // Once, not each time.
             Err(error) if error != problem => {
-                println!("--- {error}, trying again ---");
+                screen.show(&format!("--- {error}, trying again ---"));
                 problem = error;
             }
             Err(_) => {}

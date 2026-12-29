@@ -1,4 +1,5 @@
-//! Joins a Wi-Fi network, and lets the program be replaced and its log be read over it.
+//! Joins a Wi-Fi network, and lets the program be replaced, its log be read and its console be used
+//! over it.
 //!
 //! ```ignore
 //! let peripherals = Peripherals::take().unwrap();
@@ -11,6 +12,7 @@
 //! back on the network, or the chip returns to the old one. That also happens at the next restart
 //! if the new one has no updater.
 
+mod console_server;
 mod log_sender;
 mod updater;
 mod wifi;
@@ -18,9 +20,11 @@ mod wifi;
 use esp_idf_svc::hal::modem::Modem;
 use esp_idf_svc::hal::reset;
 use esp_idf_svc::sys;
+use keel_console::Console;
 use keel_core::prelude::*;
 use keel_esp32::Random;
 
+pub use console_server::ConsoleServer;
 pub use log_sender::LogSender;
 pub use updater::Updater;
 pub use wifi::{Wifi, WifiUp};
@@ -29,17 +33,25 @@ pub use wifi::{Wifi, WifiUp};
 const UPDATER: NodeId = 100;
 const WIFI: NodeId = 101;
 const LOG_SENDER: NodeId = 102;
+const CONSOLE: NodeId = 103;
+const CONSOLE_SERVER: NodeId = 104;
 
-/// Starts `log_sender`, `updater` and `wifi`, or none of them if the program was built without `esp32/secrets.txt`.
+/// Starts `console`, `console_server`, `log_sender`, `updater` and `wifi`, or none of them if the
+/// program was built without `esp32/secrets.txt`.
 pub fn spawn(system: &mut System, modem: Modem<'static>) {
     let secrets = (option_env!("WIFI_NAME"), option_env!("WIFI_PASSWORD"), option_env!("UPDATE_KEY"));
     let (Some(name), Some(password), Some(key)) = secrets else {
         println!("Built without secrets.txt, so it can only be updated over USB");
         return;
     };
+    // It keeps no old lines, to save memory. The log itself is sent as it happens.
+    let console = system.spawn("console", CONSOLE, Console { prompt: None, keep: 0 });
+    // The program prints its own log.
+    let _ = keel_console::run(&console, "param set console.print off");
     // `wifi` is last, so that the others hear when it's up.
     system.spawn("log_sender", LOG_SENDER, LogSender { key });
     system.spawn("updater", UPDATER, Updater { key });
+    system.spawn("console_server", CONSOLE_SERVER, ConsoleServer { key, console });
     system.spawn("wifi", WIFI, Wifi { modem, name, password });
 }
 

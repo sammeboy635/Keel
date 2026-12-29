@@ -9,7 +9,7 @@ use keel_core::params::{unknown, ParamInfo};
 use keel_core::prelude::*;
 use keel_core::schema::hex;
 use keel_core::system::BUS;
-use crate::history::History;
+use keel_support::history::History;
 
 /// How long to wait for an instance to set or read a param.
 const TIMEOUT: Duration = Duration::from_secs(5);
@@ -68,6 +68,8 @@ pub type Answer = Result<String, Rejected>;
 pub struct Console {
     /// Goes before each line typed in the terminal. With `None`, it doesn't read the terminal.
     pub prompt: Option<&'static str>,
+    /// How many lines and messages to keep for `console show`. It can be 0.
+    pub keep: usize,
 }
 
 impl Component for Console {
@@ -81,7 +83,7 @@ impl Component for Console {
             let console = ctx.address();
             thread::spawn(move || terminal(prompt, &console));
         }
-        let mut state = State::default();
+        let mut state = State::new(self.keep);
         state.add(ctx.handle(), &ctx);
 
         for event in rx {
@@ -172,7 +174,6 @@ struct Instance {
     params: Vec<ParamInfo>,
 }
 
-#[derive(Default)]
 struct State {
     /// Including the console itself.
     instances: Vec<Instance>,
@@ -181,6 +182,12 @@ struct State {
     /// The last telemetry from each instance.
     tlm: Vec<Message>,
     muted: Vec<String>,
+}
+
+impl State {
+    fn new(keep: usize) -> Self {
+        Self { instances: Vec::new(), history: History::new(keep), tlm: Vec::new(), muted: Vec::new() }
+    }
 }
 
 /// Running lines.
@@ -206,6 +213,9 @@ impl State {
             ["param", "set", path, value] => return self.set(path, Some(value), reply),
             ["param", "reset", path] => return self.set(path, None, reply),
             ["tlm", "list"] => Ok(self.list_tlm()),
+            ["console", "show", ..] if self.history.limit() == 0 => {
+                Err(Rejected("This console doesn't keep old lines".to_string()))
+            }
             ["console", "show", rest @ ..] => {
                 let count = rest.iter().find_map(|w| w.parse().ok()).unwrap_or(20);
                 let instance = rest.iter().copied().find(|w| w.parse::<usize>().is_err());
@@ -413,7 +423,8 @@ mod tests {
     use keel_core::log::{Emitter, Log};
     use keel_core::schema::Value;
     use keel_core::tlm::Tlm;
-    use crate::history::LIMIT;
+
+    const KEEP: usize = 100;
 
     telemetry! {
         struct TestTlm {
@@ -434,7 +445,7 @@ mod tests {
         log.listen(move |item| tx.send(item.clone()).is_ok());
         send(&|name| log.emitter(name, 1));
         log.stop();
-        let mut state = State::default();
+        let mut state = State::new(KEEP);
         for (name, id) in [("a", 1), ("b", 2)] {
             let handle = Handle::new(name, id, |_| false);
             state.instances.push(Instance { handle, params: Vec::new() });
@@ -498,12 +509,12 @@ mod tests {
     #[test]
     fn history_is_bounded() {
         let state = after(|log| {
-            for n in 0..LIMIT + 5 {
+            for n in 0..KEEP + 5 {
                 log("a").write(Severity::DIAG, format!("Step {n}"));
             }
         });
         let lines = state.show(None, usize::MAX);
-        assert_eq!(lines.len(), LIMIT);
+        assert_eq!(lines.len(), KEEP);
         assert!(lines[0].ends_with("Step 5"));
     }
 

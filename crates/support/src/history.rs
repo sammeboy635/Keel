@@ -4,15 +4,12 @@ use std::collections::VecDeque;
 
 use keel_core::prelude::*;
 
-/// How many lines and messages are kept.
-pub const LIMIT: usize = 1000;
-
-/// Keeps the latest `LIMIT` lines and messages, in the order they arrived.
+/// Keeps the latest lines and messages, in the order they arrived.
 ///
 /// Each kind has half of that to itself, so a component that sends hundreds of messages a second
 /// doesn't push out the log lines.
-#[derive(Default)]
 pub struct History {
+    limit: usize,
     /// Each with its number, counting from 0.
     items: VecDeque<(u64, Message)>,
     messages: usize,
@@ -20,13 +17,22 @@ pub struct History {
 }
 
 impl History {
+    /// Keeps `limit` of them. With 0, it only counts them.
+    pub fn new(limit: usize) -> Self {
+        Self { limit, items: VecDeque::new(), messages: 0, added: 0 }
+    }
+
     pub fn add(&mut self, item: Message) {
-        if self.items.len() == LIMIT {
+        if self.limit == 0 {
+            self.added += 1;
+            return;
+        }
+        if self.items.len() == self.limit {
             // Makes room by dropping its own kind, unless the other has more than its half.
             let drop_message = if is_message(&item) {
-                self.messages >= LIMIT / 2
+                self.messages >= self.limit / 2
             } else {
-                self.messages > LIMIT / 2
+                self.messages > self.limit / 2
             };
             let oldest = self.items.iter().position(|(_, i)| is_message(i) == drop_message);
             self.items.remove(oldest.unwrap_or(0));
@@ -35,6 +41,11 @@ impl History {
         self.messages += usize::from(is_message(&item));
         self.items.push_back((self.added, item));
         self.added += 1;
+    }
+
+    /// How many it can keep.
+    pub fn limit(&self) -> usize {
+        self.limit
     }
 
     /// How many were ever added.
@@ -57,13 +68,15 @@ fn is_message(item: &Message) -> bool {
 mod tests {
     use super::*;
 
+    const LIMIT: usize = 100;
+
     fn item(to: To) -> Message {
         Message { at_us: Micros(0), source: "a", node: 1, to, schema: LogPacket::SCHEMA, payload: Vec::new() }
     }
 
     #[test]
     fn many_messages_do_not_push_out_lines() {
-        let mut history = History::default();
+        let mut history = History::new(LIMIT);
         (0..LIMIT / 2).for_each(|_| history.add(item(To::Log)));
         (0..LIMIT * 3).for_each(|_| history.add(item(To::Node(1))));
         assert_eq!(history.since(0).count(), LIMIT);
