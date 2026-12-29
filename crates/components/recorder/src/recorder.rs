@@ -4,14 +4,14 @@ use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use keel_core::prelude::*;
-use crate::mcap::McapWriter;
+use keel_support::mcap::McapWriter;
 
 /// How long to hold messages before deciding whether to record, because the saver sets
 /// `enabled` to its saved value just after startup.
 const BEGIN_AFTER: Duration = Duration::from_millis(250);
 
 /// The protobuf package that recorded messages are filed under.
-const PACKAGE: &str = "keel_demo";
+const PACKAGE: &str = "keel";
 
 params! {
     pub struct RecorderParams {

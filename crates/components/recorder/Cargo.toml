@@ -1,0 +1,17 @@
+[package]
+name = "keel-recorder"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+description = "Records everything that keel's components send to MCAP files, as a component"
+license-file = "../../../LICENSE"
+publish = false
+
+[dependencies]
+keel-core = { path = "../../keel-core" }
+keel-support = { path = "../../support" }
+
+[dev-dependencies]
+keel-ping-pong = { path = "../../../examples/ping-pong" }
+keel-saver = { path = "../saver" }
+keel-testing = { path = "../../testing" }

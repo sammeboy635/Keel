@@ -160,9 +160,9 @@ A feature is an ordinary component. What it lists in `events!` decides what it c
 
 | Event | Gives it | Example |
 |---|---|---|
-| `Recorded(Message)` | everything any component sends | [recorder](examples/demo/src/recorder.rs), [console](crates/components/console/src/console.rs), [web](examples/demo/src/web.rs) |
-| `Changed(ParamChange) from bus` | every param change, in any component | [saver](examples/demo/src/saver.rs) |
-| `Instance(Handle)` | a handle to every other instance | [health](examples/demo/src/health.rs), [saver](examples/demo/src/saver.rs), [console](crates/components/console/src/console.rs), [web](examples/demo/src/web.rs) |
+| `Recorded(Message)` | everything any component sends | [recorder](crates/components/recorder/src/recorder.rs), [console](crates/components/console/src/console.rs), [web](examples/demo/src/web.rs) |
+| `Changed(ParamChange) from bus` | every param change, in any component | [saver](crates/components/saver/src/saver.rs) |
+| `Instance(Handle)` | a handle to every other instance | [health](examples/demo/src/health.rs), [saver](crates/components/saver/src/saver.rs), [console](crates/components/console/src/console.rs), [web](examples/demo/src/web.rs) |
 
 `handle.call(|host| ...)` runs a function on that instance's own thread, between its events, where it can read and set params (`host.params`, `host.set_param`). It returns `false` if the instance has stopped. `handle.command(&["send", "5"])` sends it a command, as if typed; `handle.commands` lists them. Neither waits, so a hung component can't hang the feature too. The components being reached need no code for any of this.
 
@@ -218,8 +218,9 @@ With your own `wait_tick`:
 | Folder | Contents |
 |---|---|
 | [`crates/keel-core`](crates/keel-core) | the library |
-| [`crates/components`](crates/components) | components ready to spawn, each a crate of its own, so that a program only builds what it uses: [`console`](crates/components/console) prints the log and runs typed lines |
-| [`crates/support`](crates/support) | what several components use: [`history`](crates/support/src/history.rs) keeps the latest lines and messages |
+| [`crates/components`](crates/components) | components ready to spawn, each a crate of its own, so that a program only builds what it uses: [`console`](crates/components/console) prints the log and runs typed lines, [`recorder`](crates/components/recorder) records everything to files, [`saver`](crates/components/saver) keeps params across restarts |
+| [`crates/support`](crates/support) | what several components use: [`history`](crates/support/src/history.rs) keeps the latest lines and messages, [`mcap`](crates/support/src/mcap.rs) writes recordings |
+| [`crates/testing`](crates/testing) | what the tests of several crates use |
 
 In the library:
 

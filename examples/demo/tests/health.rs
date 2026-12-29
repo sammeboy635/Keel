@@ -1,16 +1,14 @@
 //! Features that reach other instances through `Instance(Handle)`.
 
-mod common;
-
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use common::Operator;
 use keel_core::prelude::*;
 use keel_demo::health::Health;
 use keel_ping_pong::pinger::{Pinger, PingerCmd, PingerEvent, PingerParams};
 use keel_ping_pong::ponger::Ponger;
+use keel_testing::Operator;
 
 const PERIOD: Duration = Duration::from_millis(50);
 

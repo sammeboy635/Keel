@@ -1,17 +1,15 @@
 //! Params that survive a restart.
 
-mod common;
-
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use common::Operator;
 use keel_core::prelude::*;
 use keel_ping_pong::pinger::Pinger;
 use keel_ping_pong::ponger::Ponger;
-use keel_demo::saver::Saver;
+use keel_saver::Saver;
+use keel_testing::Operator;
 
 fn temp_file(name: &str) -> PathBuf {
     std::env::temp_dir().join(format!("keel-{name}-{}.txt", std::process::id()))

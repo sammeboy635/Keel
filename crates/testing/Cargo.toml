@@ -1,0 +1,12 @@
+[package]
+name = "keel-testing"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+description = "What the tests of keel's components use"
+license-file = "../../LICENSE"
+publish = false
+
+[dependencies]
+keel-console = { path = "../components/console" }
+keel-core = { path = "../keel-core" }

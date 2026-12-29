@@ -1,0 +1,15 @@
+[package]
+name = "keel-saver"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+description = "Keeps the params of keel's components across restarts, as a component"
+license-file = "../../../LICENSE"
+publish = false
+
+[dependencies]
+keel-core = { path = "../../keel-core" }
+
+[dev-dependencies]
+keel-ping-pong = { path = "../../../examples/ping-pong" }
+keel-testing = { path = "../../testing" }

@@ -10,11 +10,14 @@ publish = false
 [dependencies]
 keel-console = { path = "../../crates/components/console" }
 keel-core = { path = "../../crates/keel-core" }
+keel-recorder = { path = "../../crates/components/recorder" }
+keel-saver = { path = "../../crates/components/saver" }
 keel-support = { path = "../../crates/support" }
 # Only for src/septentrio.rs and src/iim.rs.
 invensense-iim4623x = { git = "https://github.com/sammeboy635/Sensors" }
 septentrio-sbf = { git = "https://github.com/sammeboy635/Sensors" }
 
 [dev-dependencies]
-# Simple components for the tests to record, save, and watch.
+# Simple components for the tests to watch.
 keel-ping-pong = { path = "../ping-pong" }
+keel-testing = { path = "../../crates/testing" }

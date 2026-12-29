@@ -1,11 +1,9 @@
 //! Tests of the components working together. Unit tests of private code live next to it.
 
-mod common;
-
-use common::Operator;
 use keel_core::prelude::*;
 use keel_ping_pong::pinger::Pinger;
 use keel_ping_pong::ponger::Ponger;
+use keel_testing::Operator;
 
 #[test]
 fn instances_of_one_component_have_separate_params() {

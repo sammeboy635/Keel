@@ -1,5 +1,4 @@
-//! Shared by the tests: a console to type lines into.
-#![allow(dead_code)] // Not every test file uses everything.
+//! Shared by the tests of several crates: a console to type lines into.
 
 use keel_console::{Console, ConsoleEvent};
 use keel_core::prelude::*;

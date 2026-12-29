@@ -43,7 +43,7 @@ impl<W: Write> McapWriter<W> {
         Ok(mcap)
     }
 
-    /// Writes one protobuf message. `schema` is its full name, such as `keel_demo.ImuSample`,
+    /// Writes one protobuf message. `schema` is its full name, such as `keel.ImuSample`,
     /// and `descriptor_set` describes it; that is only called for a topic's first message.
     pub fn write(
         &mut self,

@@ -258,7 +258,10 @@ dependencies = [
  "keel-console",
  "keel-core",
  "keel-ping-pong",
+ "keel-recorder",
+ "keel-saver",
  "keel-support",
+ "keel-testing",
  "septentrio-sbf",
 ]
 
@@ -286,9 +289,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "keel-recorder"
+version = "0.1.0"
+dependencies = [
+ "keel-core",
+ "keel-ping-pong",
+ "keel-saver",
+ "keel-support",
+ "keel-testing",
+]
+
+[[package]]
+name = "keel-saver"
+version = "0.1.0"
+dependencies = [
+ "keel-core",
+ "keel-ping-pong",
+ "keel-testing",
+]
+
+[[package]]
 name = "keel-support"
 version = "0.1.0"
 dependencies = [
+ "keel-core",
+]
+
+[[package]]
+name = "keel-testing"
+version = "0.1.0"
+dependencies = [
+ "keel-console",
  "keel-core",
 ]
 

@@ -24,17 +24,17 @@ Useful commands inside the console:
 
 - `src/main.rs` — which components run, and how they're wired
 - `src/web.rs` — shows and controls every component from a browser; its page is `web/index.html`
-- `src/recorder.rs` — records everything to MCAP files
-- `src/saver.rs` — keeps params across restarts
 - `src/health.rs` — warns when another component hangs or stops
 - `src/septentrio.rs` — publishes position and attitude from a Septentrio GNSS receiver
 - `src/iim.rs` — publishes acceleration and rotation from an IIM-46234 or IIM-46230 IMU
 - `src/messages.rs` — what the components send each other
 - `src/serial.rs` — opens and reads serial ports; `SerialLink` keeps a component's port connected
-- `src/http.rs`, `src/mcap.rs` — helpers for the web page and the recorder
+- `src/http.rs` — helper for the web page
 - `tests/` — the components working together; `tests/perf.rs` measures timer lateness and message speed
 
 The two devices are decoded by crates from [Sensors](https://github.com/sammeboy635/Sensors). Everything else needs only keel.
+
+The console, the recorder, and the saver are in [`crates/components`](../../crates/components), for any program to use.
 
 ## Console
 

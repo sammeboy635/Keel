@@ -4,10 +4,10 @@ use keel_console::Console;
 use keel_core::prelude::*;
 use keel_demo::health::Health;
 use keel_demo::iim::Iim;
-use keel_demo::recorder::Recorder;
-use keel_demo::saver::Saver;
 use keel_demo::septentrio::Septentrio;
 use keel_demo::web::Web;
+use keel_recorder::Recorder;
+use keel_saver::Saver;
 
 const PAGES: &[(&str, &str)] = &[("/", include_str!("../web/index.html"))];
 
