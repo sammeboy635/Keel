@@ -52,7 +52,7 @@ impl Component for Health {
 
     fn run(self, rx: Inbox<Self>, mut ctx: Context<Self>) {
         let timer = ctx.timer(|| HealthEvent::Tick);
-        timer.every(self.period);
+        timer.start(self.period);
         let (answer, answers) = mpsc::channel();
         let mut watched: Vec<Watched> = Vec::new();
 

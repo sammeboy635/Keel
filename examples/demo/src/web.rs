@@ -75,7 +75,7 @@ impl Component for Web {
         ctx.log.write(Severity::HI, address.as_str());
 
         let tick = ctx.timer(|| WebEvent::Tick);
-        tick.every(PERIOD);
+        tick.start(PERIOD);
         let mut feed = Feed::default();
         feed.add_instance(ctx.handle(), &ctx);
         let mut viewers: Vec<SyncSender<String>> = Vec::new();

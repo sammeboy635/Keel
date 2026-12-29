@@ -118,7 +118,7 @@ impl Component for Console {
                 }
                 ConsoleEvent::ParamChanged(name) => {
                     if name == ConsoleParams::tlm_ms {
-                        tlm_timer.every(Duration::from_millis(ctx.params().tlm_ms.into()));
+                        tlm_timer.start(Duration::from_millis(ctx.params().tlm_ms.into()));
                     }
                 }
                 ConsoleEvent::PrintTlm => state.print_tlm(ctx.now_us(), &ctx.params()),

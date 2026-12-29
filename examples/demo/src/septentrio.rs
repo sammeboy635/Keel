@@ -64,7 +64,7 @@ impl Component for Septentrio {
 
     fn run(self, rx: Inbox<Self>, mut ctx: Context<Self>) {
         let check = ctx.timer(|| SeptentrioEvent::Check);
-        check.every(serial::CHECK_EVERY);
+        check.start(serial::CHECK_EVERY);
         let mut link = SerialLink::new();
 
         for event in rx {

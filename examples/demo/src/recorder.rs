@@ -64,12 +64,12 @@ impl Component for Recorder {
 
     fn run(self, rx: Inbox<Self>, mut ctx: Context<Self>) {
         let flush = ctx.timer(|| RecorderEvent::Flush);
-        flush.every(Duration::from_secs(1));
+        flush.start(Duration::from_secs(1));
         // The last telemetry from each instance, so that a new file starts complete.
         let mut latest: Vec<Recorded> = Vec::new();
         let mut recording = None;
         let begin = ctx.timer(|| RecorderEvent::Begin);
-        begin.after(BEGIN_AFTER);
+        begin.start_once(BEGIN_AFTER);
         // Everything so far, until it's decided whether to record it.
         let mut held = Some(Vec::new());
 

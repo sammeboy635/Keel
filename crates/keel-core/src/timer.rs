@@ -4,6 +4,9 @@
 //! its own ticks, checks them on each tick. Then a timer can fire up to one tick late, and
 //! at most once per tick.
 
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::Duration;
@@ -13,55 +16,80 @@ use super::clock::Clock;
 /// Owning instance, then a number unique within it.
 type TimerId = (&'static str, u32);
 
-/// Sends the timer's event; `false` if the component has stopped.
-type Fire = Box<dyn Fn() -> bool + Send>;
+/// The running timers of one instance, by number, and which start each is on. An event from any
+/// other start is out of date. Shared by the timers and the inbox, which stay on one thread.
+pub(super) type Running = Rc<RefCell<HashMap<u32, u32>>>;
+
+/// Sends the timer's event, given which start it's from; `false` if the component has stopped.
+type Fire = Box<dyn Fn(u32) -> bool + Send>;
 
 /// When a timer fires next, and its period if it repeats.
 type Schedule = Option<(Duration, Option<Duration>)>;
 
 enum TimerMsg {
     Create(TimerId, Fire),
-    Set(TimerId, Schedule),
+    /// The schedule, and which start it is from.
+    Set(TimerId, u32, Schedule),
     Remove(TimerId),
 }
 
 /// One timer, created with `Context::timer`. Starts idle and is removed when dropped.
 ///
-/// `every` and `after` replace whatever was set before. An event sent just before `stop`
-/// can still be in the inbox, so check your own state when handling it.
+/// Starting it replaces whatever was set before. Once it's stopped, started again, reset, or
+/// dropped, events from before that no longer arrive, even if they were already in the inbox.
+#[must_use = "dropping a timer cancels it"]
 pub struct Timer {
     id: TimerId,
     service: TimerService,
+    running: Running,
+    /// How many times it has been started.
+    starts: Cell<u32>,
+    /// The latest time it was started with, and whether it repeats.
+    latest: Cell<Option<(Duration, bool)>>,
 }
 
 impl Timer {
     /// Fires repeatedly, first after one `period`. A zero period stops the timer.
-    pub fn every(&self, period: Duration) {
-        if period.is_zero() {
+    pub fn start(&self, period: Duration) {
+        self.set(period, true);
+    }
+
+    /// Fires once, after `delay`. Zero fires right away.
+    pub fn start_once(&self, delay: Duration) {
+        self.set(delay, false);
+    }
+
+    /// Makes it idle. It can be started again later.
+    pub fn stop(&self) {
+        self.running.borrow_mut().remove(&self.id.1);
+        self.service.send(TimerMsg::Set(self.id, self.starts.get(), None));
+    }
+
+    /// Starts counting again from zero, with the time it was last started with. Also restarts
+    /// a timer that was stopped or has fired; does nothing if it was never started.
+    pub fn reset(&self) {
+        if let Some((time, repeats)) = self.latest.get() {
+            self.set(time, repeats);
+        }
+    }
+
+    fn set(&self, time: Duration, repeats: bool) {
+        self.latest.set(Some((time, repeats)));
+        if repeats && time.is_zero() {
             return self.stop();
         }
-        self.start(period, Some(period));
-    }
-
-    /// Fires once.
-    pub fn after(&self, delay: Duration) {
-        self.start(delay, None);
-    }
-
-    /// Makes it idle again. It can be started again later.
-    pub fn stop(&self) {
-        self.service.send(TimerMsg::Set(self.id, None));
-    }
-
-    fn start(&self, delay: Duration, period: Option<Duration>) {
-        let due = self.service.clock.now().checked_add(delay);
-        let schedule = due.map(|due| (due, period));
-        self.service.send(TimerMsg::Set(self.id, schedule));
+        let start = self.starts.get().wrapping_add(1);
+        self.starts.set(start);
+        self.running.borrow_mut().insert(self.id.1, start);
+        let due = self.service.clock.now().checked_add(time);
+        let schedule = due.map(|due| (due, repeats.then_some(time)));
+        self.service.send(TimerMsg::Set(self.id, start, schedule));
     }
 }
 
 impl Drop for Timer {
     fn drop(&mut self) {
+        self.running.borrow_mut().remove(&self.id.1);
         self.service.send(TimerMsg::Remove(self.id));
     }
 }
@@ -81,12 +109,17 @@ impl TimerService {
         Self { clock, tx }
     }
 
-    /// Makes an idle timer that calls `fire` on the timer thread. `fire` returns `false` if
-    /// nobody listens any more, which removes the timer.
-    pub fn create(&self, id: TimerId, fire: impl Fn() -> bool + Send + 'static) -> Timer {
+    /// Makes an idle timer that calls `fire` on the timer thread, with the number of the start
+    /// it's from. `fire` returns `false` if nobody listens any more, which removes the timer.
+    pub(super) fn create(
+        &self,
+        id: TimerId,
+        running: Running,
+        fire: impl Fn(u32) -> bool + Send + 'static,
+    ) -> Timer {
         self.send(TimerMsg::Create(id, Box::new(fire)));
         let service = self.clone();
-        Timer { id, service }
+        Timer { id, service, running, starts: Cell::new(0), latest: Cell::new(None) }
     }
 
     fn send(&self, msg: TimerMsg) {
@@ -97,6 +130,8 @@ impl TimerService {
 struct Entry {
     id: TimerId,
     fire: Fire,
+    /// Which start `schedule` is from.
+    start: u32,
     schedule: Schedule,
 }
 
@@ -107,7 +142,7 @@ impl Entry {
             return true;
         };
         self.schedule = period.and_then(|p| Some((next_due(due, p, now)?, period)));
-        (self.fire)()
+        (self.fire)(self.start)
     }
 }
 
@@ -134,10 +169,12 @@ fn run(clock: Clock, rx: Receiver<TimerMsg>) {
                 Ok(TimerMsg::Create(id, fire)) => timers.push(Entry {
                     id,
                     fire,
+                    start: 0,
                     schedule: None,
                 }),
-                Ok(TimerMsg::Set(id, schedule)) => {
+                Ok(TimerMsg::Set(id, start, schedule)) => {
                     if let Some(timer) = timers.iter_mut().find(|t| t.id == id) {
+                        timer.start = start;
                         timer.schedule = schedule;
                     }
                 }
@@ -172,19 +209,20 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         let timer = |n, name: &'static str| {
             let tx = tx.clone();
-            service.create(("test", n), move || tx.send(name).is_ok())
+            service.create(("test", n), Running::default(), move |_| tx.send(name).is_ok())
         };
         let (fast, slow, once) = (timer(0, "fast"), timer(1, "slow"), timer(2, "once"));
         let (idle, stopped, dropped) = (timer(3, "idle"), timer(4, "stopped"), timer(5, "dropped"));
 
-        fast.every(20 * MS);
-        slow.every(90 * MS);
-        once.after(30 * MS);
-        idle.every(Duration::ZERO);
-        idle.after(Duration::MAX);
-        stopped.every(20 * MS);
+        fast.start(20 * MS);
+        slow.start(90 * MS);
+        once.start_once(30 * MS);
+        idle.start(Duration::ZERO);
+        idle.reset();
+        idle.start_once(Duration::MAX);
+        stopped.start(20 * MS);
         stopped.stop();
-        dropped.every(20 * MS);
+        dropped.start(20 * MS);
         drop(dropped);
         thread::sleep(200 * MS);
 

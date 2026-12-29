@@ -91,7 +91,7 @@ impl Component for Ticker {
             .map(|n| {
                 let timer = ctx.timer(move || BenchEvent::Tick(n));
                 let due = ctx.now_us() + self.period;
-                timer.every(self.period);
+                timer.start(self.period);
                 (timer, due)
             })
             .collect();

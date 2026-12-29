@@ -19,7 +19,7 @@ use super::events::Events;
 use super::handle::{Call, Handle, Host};
 use super::log::{Emitter, Log};
 use super::params::ParamTable;
-use super::timer::{Timer, TimerService};
+use super::timer::{Running, Timer, TimerService};
 use super::tlm::{Tlm, TlmTable};
 
 /// One kind of component. Implement it, then start any number of instances with `System::spawn`.
@@ -38,6 +38,8 @@ pub trait Component: Sized + Send + 'static {
 /// What actually travels on an instance's channel.
 enum Mail<E> {
     Event(E),
+    /// From the timer with this number, and which of its starts.
+    Timer(u32, u32, E),
     Call(Call),
     Quit,
 }
@@ -82,6 +84,8 @@ pub struct Inbox<C: Component> {
     params: Rc<RefCell<C::Params>>,
     /// Params that were set but the component hasn't been told about yet.
     changed: VecDeque<&'static str>,
+    /// For leaving out events of timers that have since been stopped or started again.
+    running: Running,
     log: Emitter,
 }
 
@@ -98,6 +102,11 @@ impl<C: Component> Iterator for Inbox<C> {
             }
             match self.rx.recv().ok()? {
                 Mail::Event(event) => return Some(event),
+                Mail::Timer(timer, start, event) => {
+                    if self.running.borrow().get(&timer) == Some(&start) {
+                        return Some(event);
+                    }
+                }
                 Mail::Call(call) => {
                     call(&mut Host {
                         params: &mut *self.params.borrow_mut(),
@@ -126,6 +135,7 @@ pub struct Context<C: Component> {
     own: Address<C::Event>,
     timers: TimerService,
     timer_count: Cell<u32>,
+    running: Running,
     quit: Sender<()>,
 }
 
@@ -160,8 +170,10 @@ impl<C: Component> Context<C> {
     pub fn timer(&self, event: impl Fn() -> C::Event + Send + 'static) -> Timer {
         let id = (self.name, self.timer_count.get());
         self.timer_count.set(id.1 + 1);
-        let own = self.own.clone();
-        self.timers.create(id, move || own.send(event()))
+        let tx = self.own.tx.clone();
+        self.timers.create(id, self.running.clone(), move |start| {
+            tx.send(Mail::Timer(id.1, start, event())).is_ok()
+        })
     }
 
     /// For devices that send when they want: calls `read` over and over on a thread of its
@@ -298,10 +310,12 @@ impl System {
         let run = move || {
             // Shared by the inbox and the context, which both stay on this thread.
             let params = Rc::new(RefCell::new(C::Params::default()));
+            let running = Running::default();
             let inbox = Inbox {
                 rx,
                 params: params.clone(),
                 changed: VecDeque::new(),
+                running: running.clone(),
                 log: log.clone(),
             };
             let ctx = Context {
@@ -313,6 +327,7 @@ impl System {
                 own,
                 timers,
                 timer_count: Cell::new(0),
+                running,
                 quit,
             };
             component.run(inbox, ctx);

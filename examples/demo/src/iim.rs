@@ -84,7 +84,7 @@ impl Component for Iim {
 
     fn run(self, rx: Inbox<Self>, mut ctx: Context<Self>) {
         let check = ctx.timer(|| IimEvent::Check);
-        check.every(serial::CHECK_EVERY);
+        check.start(serial::CHECK_EVERY);
         let mut link = SerialLink::new();
         let mut setup = Setup::new(ctx.timer(|| IimEvent::Setup));
         let mut samples = Samples::default();
@@ -181,10 +181,11 @@ impl Setup {
     /// Starts over from the first command.
     fn start(&mut self, params: &IimParams) {
         self.steps = setup_steps(params).into_iter();
-        self.timer.after(Duration::ZERO);
+        self.timer.start_once(Duration::ZERO);
     }
 
     fn cancel(&mut self) {
+        self.timer.stop();
         self.steps = Vec::new().into_iter();
     }
 
@@ -200,7 +201,7 @@ impl Setup {
             self.cancel();
             return Err(error);
         }
-        self.timer.after(pause);
+        self.timer.start_once(pause);
         Ok(())
     }
 }

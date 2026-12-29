@@ -38,15 +38,12 @@ impl Component for Counter {
     type Tlm = CounterTlm;
 
     fn run(self, rx: Inbox<Self>, mut ctx: Context<Self>) {
-        let timer = ctx.timer(|| CounterEvent::Tick);
-        let start = |ctx: &Context<Self>| {
-            timer.every(Duration::from_millis(ctx.params().period_ms.into()));
-        };
-        start(&ctx);
+        let tick = ctx.timer(|| CounterEvent::Tick);
+        tick.start(Duration::from_millis(ctx.params().period_ms.into()));
         for event in rx {
             match event {
                 CounterEvent::Cmd(CounterCmd::Reset) => ctx.tlm.update(|t| t.count = 0),
-                CounterEvent::ParamChanged(_) => start(&ctx),
+                CounterEvent::ParamChanged(_) => tick.start(Duration::from_millis(ctx.params().period_ms.into())),
                 CounterEvent::Tick => {
                     ctx.tlm.update(|t| t.count += 1);
                     if ctx.tlm.count == 5 {

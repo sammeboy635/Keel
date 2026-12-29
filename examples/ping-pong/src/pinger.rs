@@ -68,7 +68,7 @@ impl Component for Pinger {
         for event in rx {
             match event {
                 PingerEvent::Cmd(PingerCmd::Start) => {
-                    timer.every(Duration::from_millis(ctx.params().interval_ms.into()));
+                    timer.start(Duration::from_millis(ctx.params().interval_ms.into()));
                     ctx.tlm.update(|t| {
                         t.sent_this_run = 0;
                         t.running = true;
@@ -83,7 +83,7 @@ impl Component for Pinger {
                 }
                 PingerEvent::ParamChanged(name) => {
                     if ctx.tlm.running && name == PingerParams::interval_ms {
-                        timer.every(Duration::from_millis(ctx.params().interval_ms.into()));
+                        timer.start(Duration::from_millis(ctx.params().interval_ms.into()));
                     }
                 }
                 PingerEvent::Msg(frame) => {
@@ -97,10 +97,6 @@ impl Component for Pinger {
                     });
                 }
                 PingerEvent::Tick => {
-                    // A tick can already be in the inbox when the timer is stopped.
-                    if !ctx.tlm.running {
-                        continue;
-                    }
                     self.send_ping(&mut ctx, next_count);
                     ctx.tlm.update(|t| t.sent_this_run += 1);
                     if ctx.params().max_pings > 0 && ctx.tlm.sent_this_run >= ctx.params().max_pings {

@@ -122,7 +122,7 @@ impl Component for Metronome {
 
     fn run(self, rx: Inbox<Self>, ctx: Context<Self>) {
         let timer = ctx.timer(|| WorkerEvent::Tick);
-        timer.every(Duration::from_secs(10));
+        timer.start(Duration::from_secs(10));
         for event in rx {
             if let WorkerEvent::Tick = event {
                 ctx.log.write(Severity::DIAG, "Tick");
@@ -175,5 +175,98 @@ fn stopped_custom_clock_fires_nothing_and_does_not_block_shutdown() {
     let (tx, rx) = mpsc::channel();
     system.spawn("metronome", 1, Metronome(tx));
     assert!(rx.recv_timeout(Duration::from_millis(50)).is_err());
+    system.shutdown();
+}
+
+events! {
+    enum TimerEvent {
+        Cmd(WorkerCmd),
+        Fired(&'static str),
+        /// Everything sent before this has been handled.
+        End,
+    }
+}
+
+/// Lets each of its timers fire into the inbox, then changes them before handling anything.
+struct Changer(mpsc::Sender<&'static str>);
+
+impl Component for Changer {
+    type Event = TimerEvent;
+    type Params = ();
+    type Tlm = ();
+
+    fn run(self, rx: Inbox<Self>, ctx: Context<Self>) {
+        let timer = |name| {
+            let timer = ctx.timer(move || TimerEvent::Fired(name));
+            timer.start_once(Duration::from_millis(1));
+            timer
+        };
+        let _kept = timer("kept");
+        let (stopped, dropped) = (timer("stopped"), timer("dropped"));
+        let (reset, restarted) = (timer("reset"), timer("restarted"));
+        let revived = timer("revived");
+        ctx.timer(|| TimerEvent::Fired("never started")).reset();
+        thread::sleep(Duration::from_millis(100));
+
+        stopped.stop();
+        drop(dropped);
+        reset.reset();
+        restarted.start_once(Duration::from_secs(60));
+        revived.stop();
+        revived.reset();
+        let end = ctx.timer(|| TimerEvent::End);
+        end.start_once(Duration::from_millis(100));
+        for event in rx {
+            match event {
+                TimerEvent::Fired(name) => drop(self.0.send(name)),
+                TimerEvent::End => return,
+                TimerEvent::Cmd(_) => {}
+            }
+        }
+    }
+}
+
+#[test]
+fn changing_a_timer_discards_its_events_that_were_already_waiting() {
+    let mut system = System::new(Clock::os());
+    let (tx, rx) = mpsc::channel();
+    system.spawn("changer", 1, Changer(tx));
+    let mut fired: Vec<_> = rx.iter().collect();
+    system.shutdown();
+    fired.sort();
+    assert_eq!(fired, ["kept", "reset", "revived"]);
+}
+
+/// Resets its timer several times, each before it's due, then reports how long it took to fire.
+struct Watchdog(mpsc::Sender<Duration>);
+
+impl Component for Watchdog {
+    type Event = WorkerEvent;
+    type Params = ();
+    type Tlm = ();
+
+    fn run(self, rx: Inbox<Self>, ctx: Context<Self>) {
+        let start_us = ctx.now_us();
+        let silence = ctx.timer(|| WorkerEvent::Tick);
+        silence.start_once(Duration::from_millis(200));
+        for _ in 0..4 {
+            thread::sleep(Duration::from_millis(100));
+            silence.reset();
+        }
+        for event in rx {
+            if let WorkerEvent::Tick = event {
+                let _ = self.0.send(ctx.now_us().since(start_us));
+            }
+        }
+    }
+}
+
+#[test]
+fn reset_counts_again_from_zero() {
+    let mut system = System::new(Clock::os());
+    let (tx, rx) = mpsc::channel();
+    system.spawn("watchdog", 1, Watchdog(tx));
+    let took = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(took >= Duration::from_millis(600), "{took:?}");
     system.shutdown();
 }
