@@ -270,3 +270,56 @@ fn reset_counts_again_from_zero() {
     assert!(took >= Duration::from_millis(600), "{took:?}");
     system.shutdown();
 }
+
+/// Plays a timetable, and replaces it with another partway through.
+struct Player(mpsc::Sender<(&'static str, Micros)>);
+
+impl Component for Player {
+    type Event = TimerEvent;
+    type Params = ();
+    type Tlm = ();
+
+    fn run(self, rx: Inbox<Self>, ctx: Context<Self>) {
+        let sequence = ctx.sequence();
+        sequence.start(timetable! {
+            60 ms => TimerEvent::Fired("replace"),
+            0 ms => TimerEvent::Fired("first"),
+            60 ms => TimerEvent::Fired("never"),
+        });
+        for event in rx {
+            match event {
+                TimerEvent::Fired(name) => {
+                    let _ = self.0.send((name, ctx.now_us()));
+                    if name == "replace" {
+                        // Long enough for the next one to be due, and waiting in the inbox.
+                        thread::sleep(Duration::from_millis(50));
+                        sequence.start(timetable! {
+                            0 ms => TimerEvent::Fired("second"),
+                            10 ms => TimerEvent::End,
+                        });
+                    }
+                }
+                TimerEvent::End => {
+                    // Sent, because a failed assertion on this thread wouldn't fail the test.
+                    if sequence.is_running() {
+                        let _ = self.0.send(("still running", ctx.now_us()));
+                    }
+                    return;
+                }
+                TimerEvent::Cmd(_) => {}
+            }
+        }
+    }
+}
+
+#[test]
+fn a_sequence_plays_in_order_of_time_until_it_is_replaced() {
+    let mut system = System::new(Clock::os());
+    let (tx, rx) = mpsc::channel();
+    system.spawn("player", 1, Player(tx));
+    let played: Vec<_> = rx.iter().collect();
+    system.shutdown();
+    let names: Vec<_> = played.iter().map(|(name, _)| *name).collect();
+    assert_eq!(names, ["first", "replace", "second"]);
+    assert!(played[1].1.since(played[0].1) >= Duration::from_millis(60), "{played:?}");
+}

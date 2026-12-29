@@ -7,6 +7,7 @@ pub use super::clock::{Clock, Micros};
 pub use super::entry::{LogPacket, Severity};
 pub use super::handle::Handle;
 pub use super::log::{Recorded, To};
+pub use super::sequence::{Sequence, Timetable};
 pub use super::system::{Address, Component, Context, Inbox, Source, System};
 pub use super::timer::Timer;
 
@@ -17,4 +18,5 @@ pub use super::log::log;
 pub use super::messages::{messages, ProtoMessage};
 pub use super::params::params;
 pub use super::schema::field_type;
+pub use super::sequence::timetable;
 pub use super::tlm::tlm;

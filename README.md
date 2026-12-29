@@ -149,6 +149,23 @@ A feature is an ordinary component. What it lists in `events!` decides what it c
 
 `handle.call(|host| ...)` runs a function on that instance's own thread, between its events, where it can read and set params (`host.params`, `host.set_param`). It returns `false` if the instance has stopped. `handle.command(&["send", "5"])` sends it a command, as if typed; `handle.commands` lists them. Neither waits, so a hung component can't hang the feature too. The components being reached need no code for any of this.
 
+## Timers and sequences
+
+`ctx.timer(|| MyEvent::Tick)` makes a timer that sends the component one of its own events: `start` repeats, `start_once` doesn't, and `reset` counts again from zero.
+
+For several events in a row, play a `timetable!` with `ctx.sequence()`:
+
+```rust
+let demo = ctx.sequence();
+demo.start(timetable! {
+    0 ms => MyEvent::Open,
+    500 ms => MyEvent::Measure,
+    2 s => MyEvent::Close,
+});
+```
+
+Each arrives at its time, and the component handles other events in between. After `stop`, or `start` with another timetable, nothing more arrives from before. The [IMU](examples/demo/src/iim.rs) sets itself up this way.
+
 ## Devices
 
 A device is an ordinary component that owns the port and turns its data into messages. How it reads depends on the device:
@@ -190,6 +207,7 @@ The library is one crate, [`crates/keel-core`](crates/keel-core). In it:
 | `src/params.rs`, `tlm.rs`, `commands.rs`, `events.rs`, `messages.rs` | the tables |
 | `src/handle.rs` | `Handle`: reaches another instance |
 | `src/timer.rs`, `clock.rs` | timers, where time comes from, and `Micros` |
+| `src/sequence.rs` | `Sequence` and `timetable!`: events at set times |
 | `src/entry.rs` | `Severity`, `LogPacket` |
 | `src/schema.rs`, `proto_wire.rs` | field types, message descriptions, and the wire format |
 | `src/error.rs` | `Malformed` (bad bytes) and `Rejected` (a refused command or param) |

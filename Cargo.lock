@@ -110,7 +110,7 @@ dependencies = [
 [[package]]
 name = "invensense-iim4623x"
 version = "0.1.0"
-source = "git+https://github.com/sammeboy635/Sensors#1077d5d5f35597887f9966617baef856503093ab"
+source = "git+https://github.com/sammeboy635/Sensors#3bd889ca285fb41fbb730b92a24d47eb83eb8fb5"
 dependencies = [
  "deku",
  "stream-framer",
@@ -201,7 +201,7 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 [[package]]
 name = "septentrio-sbf"
 version = "0.1.0"
-source = "git+https://github.com/sammeboy635/Sensors#1077d5d5f35597887f9966617baef856503093ab"
+source = "git+https://github.com/sammeboy635/Sensors#3bd889ca285fb41fbb730b92a24d47eb83eb8fb5"
 dependencies = [
  "deku",
  "stream-framer",
@@ -230,7 +230,7 @@ dependencies = [
 [[package]]
 name = "stream-framer"
 version = "0.1.0"
-source = "git+https://github.com/sammeboy635/Sensors#1077d5d5f35597887f9966617baef856503093ab"
+source = "git+https://github.com/sammeboy635/Sensors#3bd889ca285fb41fbb730b92a24d47eb83eb8fb5"
 
 [[package]]
 name = "strsim"

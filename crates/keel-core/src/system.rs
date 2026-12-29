@@ -19,6 +19,7 @@ use super::events::Events;
 use super::handle::{Call, Handle, Host};
 use super::log::{Emitter, Log};
 use super::params::ParamTable;
+use super::sequence::{Sequence, Sequences};
 use super::timer::{Running, Timer, TimerService};
 use super::tlm::{Tlm, TlmTable};
 
@@ -40,6 +41,8 @@ enum Mail<E> {
     Event(E),
     /// From the timer with this number, and which of its starts.
     Timer(u32, u32, E),
+    /// The same, from the timer of a `Sequence`, which holds the event itself.
+    Sequence(u32, u32),
     Call(Call),
     Quit,
 }
@@ -86,7 +89,15 @@ pub struct Inbox<C: Component> {
     changed: VecDeque<&'static str>,
     /// For leaving out events of timers that have since been stopped or started again.
     running: Running,
+    sequences: Rc<Sequences<C::Event>>,
     log: Emitter,
+}
+
+impl<C: Component> Inbox<C> {
+    /// Whether `start` is still the timer's latest.
+    fn is_current(&self, timer: u32, start: u32) -> bool {
+        self.running.borrow().get(&timer) == Some(&start)
+    }
 }
 
 impl<C: Component> Iterator for Inbox<C> {
@@ -103,8 +114,15 @@ impl<C: Component> Iterator for Inbox<C> {
             match self.rx.recv().ok()? {
                 Mail::Event(event) => return Some(event),
                 Mail::Timer(timer, start, event) => {
-                    if self.running.borrow().get(&timer) == Some(&start) {
+                    if self.is_current(timer, start) {
                         return Some(event);
+                    }
+                }
+                Mail::Sequence(timer, start) => {
+                    if self.is_current(timer, start) {
+                        if let Some(event) = self.sequences.next(timer) {
+                            return Some(event);
+                        }
                     }
                 }
                 Mail::Call(call) => {
@@ -136,6 +154,7 @@ pub struct Context<C: Component> {
     timers: TimerService,
     timer_count: Cell<u32>,
     running: Running,
+    sequences: Rc<Sequences<C::Event>>,
     quit: Sender<()>,
 }
 
@@ -168,12 +187,22 @@ impl<C: Component> Context<C> {
     /// Creates an idle timer that puts `event()` in this component's inbox when it fires.
     /// Keep the returned `Timer`: dropping it cancels it.
     pub fn timer(&self, event: impl Fn() -> C::Event + Send + 'static) -> Timer {
+        self.new_timer(move |timer, start| Mail::Timer(timer, start, event()))
+    }
+
+    /// Creates an idle `Sequence`, which puts the events of a `timetable!` in this component's
+    /// inbox, each at its time. Keep the returned `Sequence`: dropping it cancels it.
+    pub fn sequence(&self) -> Sequence<C::Event> {
+        self.sequences.add(self.new_timer(Mail::Sequence))
+    }
+
+    /// `mail` is given the timer's number and which of its starts this is.
+    fn new_timer(&self, mail: impl Fn(u32, u32) -> Mail<C::Event> + Send + 'static) -> Timer {
         let id = (self.name, self.timer_count.get());
         self.timer_count.set(id.1 + 1);
         let tx = self.own.tx.clone();
-        self.timers.create(id, self.running.clone(), move |start| {
-            tx.send(Mail::Timer(id.1, start, event())).is_ok()
-        })
+        let fire = move |start| tx.send(mail(id.1, start)).is_ok();
+        self.timers.create(id, self.running.clone(), fire)
     }
 
     /// For devices that send when they want: calls `read` over and over on a thread of its
@@ -311,11 +340,13 @@ impl System {
             // Shared by the inbox and the context, which both stay on this thread.
             let params = Rc::new(RefCell::new(C::Params::default()));
             let running = Running::default();
+            let sequences = Rc::new(Sequences::new());
             let inbox = Inbox {
                 rx,
                 params: params.clone(),
                 changed: VecDeque::new(),
                 running: running.clone(),
+                sequences: sequences.clone(),
                 log: log.clone(),
             };
             let ctx = Context {
@@ -328,6 +359,7 @@ impl System {
                 timers,
                 timer_count: Cell::new(0),
                 running,
+                sequences,
                 quit,
             };
             component.run(inbox, ctx);

@@ -73,6 +73,11 @@ impl Timer {
         }
     }
 
+    /// Its number within the instance.
+    pub(super) fn number(&self) -> u32 {
+        self.id.1
+    }
+
     fn set(&self, time: Duration, repeats: bool) {
         self.latest.set(Some((time, repeats)));
         if repeats && time.is_zero() {

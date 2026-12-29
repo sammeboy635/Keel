@@ -135,6 +135,7 @@ pub mod params;
 pub mod prelude;
 pub mod proto_wire;
 pub mod schema;
+pub mod sequence;
 pub mod system;
 pub mod timer;
 pub mod tlm;

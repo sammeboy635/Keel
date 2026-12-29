@@ -3,7 +3,6 @@
 use std::fs::File;
 use std::io;
 use std::time::Duration;
-use std::vec::IntoIter;
 
 use invensense_iim4623x::{
     AccelStatus, GyroStatus, IimAckError, IimCmdType, IimDataStream, IimFrame, IimFrameReader,
@@ -66,9 +65,16 @@ events! {
         Stopped,
         /// Time to open the port, or to check that packets are arriving.
         Check,
-        /// Time to send the next setup command.
-        Setup,
+        /// Time to send the IMU a command.
+        Send(Command),
     }
+}
+
+/// Something to send the IMU.
+pub struct Command {
+    /// What it does, for when it's refused.
+    name: &'static str,
+    bytes: Vec<u8>,
 }
 
 /// Sets the IMU up and broadcasts each sample as an `ImuSample`.
@@ -86,14 +92,16 @@ impl Component for Iim {
         let check = ctx.timer(|| IimEvent::Check);
         check.start(serial::CHECK_EVERY);
         let mut link = SerialLink::new();
-        let mut setup = Setup::new(ctx.timer(|| IimEvent::Setup));
+        let setup = ctx.sequence();
+        // The latest command, for when it's refused.
+        let mut last_sent = "";
         let mut samples = Samples::default();
 
         for event in rx {
             match event {
                 IimEvent::Packet(packet) => {
                     if link.received(ctx.now_us()) {
-                        handle_packet(packet, setup.last, &mut samples, &mut ctx);
+                        handle_packet(packet, last_sent, &mut samples, &mut ctx);
                     }
                 }
                 IimEvent::Check => {
@@ -102,21 +110,23 @@ impl Component for Iim {
                         ctx.source(read_packets(input), IimEvent::Stopped)
                     });
                     let silent = matches!(link.status(), Status::Silent);
-                    if opened || (silent && setup.is_done()) {
-                        setup.start(&ctx.params());
+                    if opened || (silent && !setup.is_running()) {
+                        setup.start(set_up(&ctx.params()));
                     }
                     samples.show(&mut ctx);
                 }
-                IimEvent::Setup => {
+                IimEvent::Send(Command { name, bytes }) => {
                     // Stopping and starting isn't the same as missing samples.
                     samples.last_counter = None;
-                    if let Err(error) = setup.next(&mut link) {
-                        log!(ctx, WARN, "Can't set up the IMU: {error}");
+                    last_sent = name;
+                    if let Err(error) = link.write(&bytes) {
+                        setup.stop();
+                        log!(ctx, WARN, "Can't send {name}: {error}");
                     }
                 }
                 IimEvent::ParamChanged(IimParams::port) | IimEvent::Stopped => {
                     link.close();
-                    setup.cancel();
+                    setup.stop();
                 }
                 IimEvent::ParamChanged(name) => {
                     if name == IimParams::baud {
@@ -125,12 +135,12 @@ impl Component for Iim {
                         }
                     }
                     if link.is_open() {
-                        setup.start(&ctx.params());
+                        setup.start(set_up(&ctx.params()));
                     }
                 }
                 IimEvent::Cmd(IimCmd::Restart) => {
                     if link.is_open() {
-                        setup.start(&ctx.params());
+                        setup.start(set_up(&ctx.params()));
                     } else {
                         log!(ctx, WARN, "Can't restart: not connected");
                     }
@@ -157,79 +167,28 @@ fn read_packets(mut port: File) -> impl FnMut() -> io::Result<IimEvent> {
     }
 }
 
-/// Sends the setup commands one at a time, because the IMU needs a pause after each.
-struct Setup {
-    /// Fires when the next command is due.
-    timer: Timer,
-    steps: IntoIter<Step>,
-    /// What the latest command does, for when it's refused.
-    last: &'static str,
-}
-
-struct Step {
-    name: &'static str,
-    command: Vec<u8>,
-    /// How long to wait before the next one.
-    pause: Duration,
-}
-
-impl Setup {
-    fn new(timer: Timer) -> Self {
-        Self { timer, steps: Vec::new().into_iter(), last: "" }
-    }
-
-    /// Starts over from the first command.
-    fn start(&mut self, params: &IimParams) {
-        self.steps = setup_steps(params).into_iter();
-        self.timer.start_once(Duration::ZERO);
-    }
-
-    fn cancel(&mut self) {
-        self.timer.stop();
-        self.steps = Vec::new().into_iter();
-    }
-
-    fn is_done(&self) -> bool {
-        self.steps.len() == 0
-    }
-
-    /// Sends the next command, if there is one.
-    fn next(&mut self, link: &mut SerialLink) -> io::Result<()> {
-        let Some(Step { name, command, pause }) = self.steps.next() else { return Ok(()) };
-        self.last = name;
-        if let Err(error) = link.write(&command) {
-            self.cancel();
-            return Err(error);
-        }
-        self.timer.start_once(pause);
-        Ok(())
-    }
-}
-
-/// The commands that set the IMU up, in order.
-fn setup_steps(params: &IimParams) -> Vec<Step> {
-    let step = |name, command, ms| Step { name, command, pause: Duration::from_millis(ms) };
+/// Sets the IMU up, from the beginning. It needs a pause after each command.
+fn set_up(params: &IimParams) -> Timetable<IimEvent> {
+    let send = |name, bytes| IimEvent::Send(Command { name, bytes });
     let divisor = (params.rate_div as u16).to_be_bytes();
-    vec![
+    timetable! {
         // While it's streaming, it ignores the others.
-        step("stop", simple(IimCmdType::StopStreaming), 100),
-        step("get version", simple(IimCmdType::GetVersion), 50),
-        step("rate_div", register(IimReg0::SampleRateDiv, &divisor), 50),
-        step("fields", register(IimReg0::SelectOutData, &[FIELDS]), 50),
-        step("pps_sync", register(IimReg0::SyncConfig, &[params.pps_sync.into()]), 50),
-        step("start", simple(IimCmdType::StartStreaming), 0),
-    ]
+        0 ms => send("stop", simple(IimCmdType::StopStreaming)),
+        100 ms => send("get version", simple(IimCmdType::GetVersion)),
+        150 ms => send("rate_div", register(IimReg0::SampleRateDiv, &divisor)),
+        200 ms => send("fields", register(IimReg0::SelectOutData, &[FIELDS])),
+        250 ms => send("pps_sync", register(IimReg0::SyncConfig, &[params.pps_sync.into()])),
+        300 ms => send("start", simple(IimCmdType::StartStreaming)),
+    }
 }
-
-const ENCODES: &str = "a command of fixed size always encodes";
 
 fn simple(command: IimCmdType) -> Vec<u8> {
-    padded(IimSimpleCmd::new(command).encode().expect(ENCODES))
+    padded(IimSimpleCmd::new(command).encode())
 }
 
 fn register(register: IimReg0, value: &[u8]) -> Vec<u8> {
     let command = IimWriteUserRegisterCmd::new(register.address(), IimPage::Config as u8, value);
-    padded(command.encode().expect(ENCODES))
+    padded(command.encode())
 }
 
 fn padded(mut command: Vec<u8>) -> Vec<u8> {
@@ -237,10 +196,10 @@ fn padded(mut command: Vec<u8>) -> Vec<u8> {
     command
 }
 
-/// `last_step` is the setup command that an answer is for.
+/// `last_sent` is the command that an answer is for.
 fn handle_packet(
     packet: IimFrame,
-    last_step: &str,
+    last_sent: &str,
     samples: &mut Samples,
     ctx: &mut Context<Iim>,
 ) {
@@ -259,7 +218,7 @@ fn handle_packet(
             ctx.tlm.update(|t| t.firmware = firmware);
         }
         IimFrame::Ack(ack) if ack.error_code != IimAckError::Success => {
-            log!(ctx, WARN, "The IMU refused {last_step} ({:?}): {:?}", ack.cmd_type, ack.error_code);
+            log!(ctx, WARN, "The IMU refused {last_sent} ({:?}): {:?}", ack.cmd_type, ack.error_code);
         }
         _ => {}
     }
@@ -389,11 +348,17 @@ mod tests {
 
     #[test]
     fn setup_stops_first_and_starts_last() {
-        let steps = setup_steps(&IimParams::default());
-        let kinds: Vec<u8> = steps.iter().map(|step| step.command[3]).collect();
+        let commands: Vec<Vec<u8>> = set_up(&IimParams::default())
+            .into_iter()
+            .map(|(_, event)| match event {
+                IimEvent::Send(command) => command.bytes,
+                _ => unreachable!("only commands"),
+            })
+            .collect();
+        let kinds: Vec<u8> = commands.iter().map(|bytes| bytes[3]).collect();
         assert_eq!(kinds, [0x28, 0x20, 0x12, 0x12, 0x12, 0x27]);
         // Rate divisor 5, big-endian, to register 0x1A on page 0.
-        assert_eq!(steps[2].command[5..10], [2, 0x1A, 0, 0, 5]);
-        assert!(steps.iter().all(|step| step.command.len() == COMMAND_SIZE));
+        assert_eq!(commands[2][5..10], [2, 0x1A, 0, 0, 5]);
+        assert!(commands.iter().all(|bytes| bytes.len() == COMMAND_SIZE));
     }
 }
