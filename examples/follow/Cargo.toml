@@ -1,0 +1,11 @@
+[package]
+name = "keel-follow"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+description = "A keel component that listens to one node, chosen by a param"
+license-file = "../../LICENSE"
+publish = false
+
+[dependencies]
+keel-core = { path = "../../crates/keel-core" }

@@ -1,5 +1,5 @@
 [workspace]
 members = ["crates/*", "examples/*"]
 # What plain `cargo test` and `cargo doc` cover. The demo needs `-p keel-demo` or `--workspace`.
-default-members = ["crates/keel-core", "examples/counter", "examples/ping-pong"]
+default-members = ["crates/keel-core", "examples/counter", "examples/ping-pong", "examples/follow"]
 resolver = "3"

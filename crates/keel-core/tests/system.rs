@@ -4,6 +4,8 @@ use std::sync::{mpsc, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use keel_core::bus::Port;
+use keel_core::log::Emitter;
 use keel_core::prelude::*;
 
 commands! {
@@ -322,4 +324,200 @@ fn a_sequence_plays_in_order_of_time_until_it_is_replaced() {
     let names: Vec<_> = played.iter().map(|(name, _)| *name).collect();
     assert_eq!(names, ["first", "replace", "second"]);
     assert!(played[1].1.since(played[0].1) >= Duration::from_millis(60), "{played:?}");
+}
+
+messages! {
+    1 Note { 1 n: u32 }
+}
+
+/// Hands out what it can do, so that a test can do it instead.
+struct Puppet(mpsc::Sender<(Port, Emitter)>);
+
+impl Component for Puppet {
+    type Event = WorkerEvent;
+    type Params = ();
+    type Tlm = ();
+
+    fn run(self, rx: Inbox<Self>, ctx: Context<Self>) {
+        let _ = self.0.send((ctx.bus.clone(), ctx.log.clone()));
+        for _ in rx {}
+    }
+}
+
+fn spawn_puppet(system: &mut System, name: &'static str, id: NodeId) -> (Port, Emitter) {
+    let (tx, rx) = mpsc::channel();
+    system.spawn(name, id, Puppet(tx));
+    rx.recv_timeout(Duration::from_secs(5)).unwrap()
+}
+
+fn set_param(handle: &Handle, name: &'static str, value: &'static str) {
+    assert!(handle.call(move |host| drop(host.set_param(name, Some(value)).unwrap())));
+}
+
+params! {
+    struct FollowerParams {
+        node: u32 = 1 => "Who to listen to",
+    }
+}
+
+events! {
+    enum FollowerEvent {
+        Chosen(Note) from FollowerParams.node,
+        Fixed(Note) from Follower.fixed,
+        Switched on FollowerParams.node,
+    }
+}
+
+/// Reports which event each note arrived as, who sent it, and its number.
+struct Follower {
+    fixed: NodeId,
+    handle: mpsc::Sender<Handle>,
+    heard: mpsc::Sender<(&'static str, NodeId, u32)>,
+}
+
+impl Component for Follower {
+    type Event = FollowerEvent;
+    type Params = FollowerParams;
+    type Tlm = ();
+
+    fn run(self, rx: Inbox<Self>, ctx: Context<Self>) {
+        let _ = self.handle.send(ctx.handle());
+        for event in rx {
+            let _ = self.heard.send(match event {
+                FollowerEvent::Chosen(note) => ("chosen", note.src, note.n),
+                FollowerEvent::Fixed(note) => ("fixed", note.src, note.n),
+                FollowerEvent::Switched => ("switched", ctx.params().node, 0),
+            });
+        }
+    }
+}
+
+#[test]
+fn from_a_param_or_field_hears_only_that_node() {
+    let mut system = System::new(Clock::os());
+    let (one, _) = spawn_puppet(&mut system, "one", 1);
+    let (two, _) = spawn_puppet(&mut system, "two", 2);
+    let (handle, handles) = mpsc::channel();
+    let (heard, rx) = mpsc::channel();
+    system.spawn("follower", 3, Follower { fixed: 2, handle, heard });
+    let wait = Duration::from_secs(5);
+    let follower = handles.recv_timeout(wait).unwrap();
+    let hear = |count| (0..count).map(|_| rx.recv_timeout(wait).unwrap()).collect::<Vec<_>>();
+    let send_both = |n| {
+        assert!(one.send(ALL_NODES, &Note { n }));
+        assert!(two.send(ALL_NODES, &Note { n }));
+    };
+
+    send_both(10);
+    assert_eq!(hear(2), [("chosen", 1, 10), ("fixed", 2, 10)]);
+
+    set_param(&follower, "node", "2");
+    assert_eq!(hear(1), [("switched", 2, 0)]);
+    send_both(20);
+    assert_eq!(hear(2), [("chosen", 2, 20), ("fixed", 2, 20)]);
+
+    set_param(&follower, "node", "0");
+    assert_eq!(hear(1), [("switched", 0, 0)]);
+    send_both(30);
+    assert_eq!(hear(3), [("chosen", 1, 30), ("chosen", 2, 30), ("fixed", 2, 30)]);
+
+    system.shutdown();
+    assert_eq!(rx.iter().next(), None);
+}
+
+params! {
+    struct PacerParams {
+        period_ms: u32 = 60_000 => "Time between ticks (0 = never)",
+    }
+}
+
+events! {
+    enum PacerEvent {
+        Tick every PacerParams.period_ms ms,
+        Changed on PacerParams.period_ms,
+    }
+}
+
+/// Reports what arrives.
+struct Pacer {
+    handle: mpsc::Sender<Handle>,
+    heard: mpsc::Sender<&'static str>,
+}
+
+impl Component for Pacer {
+    type Event = PacerEvent;
+    type Params = PacerParams;
+    type Tlm = ();
+
+    fn run(self, rx: Inbox<Self>, ctx: Context<Self>) {
+        let _ = self.handle.send(ctx.handle());
+        for event in rx {
+            let _ = self.heard.send(match event {
+                PacerEvent::Tick => "tick",
+                PacerEvent::Changed => "changed",
+            });
+        }
+    }
+}
+
+#[test]
+fn every_follows_its_param() {
+    let mut system = System::new(Clock::os());
+    let (handle, handles) = mpsc::channel();
+    let (heard, rx) = mpsc::channel();
+    system.spawn("pacer", 1, Pacer { handle, heard });
+    let wait = Duration::from_secs(5);
+    let pacer = handles.recv_timeout(wait).unwrap();
+
+    // Without a restart, the first tick would take a minute.
+    set_param(&pacer, "period_ms", "5");
+    let heard: Vec<_> = (0..3).map(|_| rx.recv_timeout(wait).unwrap()).collect();
+    assert_eq!(heard, ["changed", "tick", "tick"]);
+
+    set_param(&pacer, "period_ms", "0");
+    while rx.recv_timeout(wait).unwrap() != "changed" {}
+    assert!(rx.recv_timeout(Duration::from_millis(100)).is_err(), "zero stops it");
+    system.shutdown();
+}
+
+events! {
+    enum AuditorEvent {
+        Line(LogPacket) from log,
+        Sent(Note) from log,
+    }
+}
+
+/// Reports every log line and every note, whoever they're for.
+struct Auditor(mpsc::Sender<String>);
+
+impl Component for Auditor {
+    type Event = AuditorEvent;
+    type Params = ();
+    type Tlm = ();
+
+    fn run(self, rx: Inbox<Self>, _ctx: Context<Self>) {
+        for event in rx {
+            let _ = self.0.send(match event {
+                AuditorEvent::Line(line) => format!("{} logged {}", line.source, line.message.message),
+                AuditorEvent::Sent(note) => format!("{} sent {}", note.source, note.n),
+            });
+        }
+    }
+}
+
+#[test]
+fn from_log_hears_one_type_from_anyone_to_anyone() {
+    let mut system = System::new(Clock::os());
+    let (tx, rx) = mpsc::channel();
+    system.spawn("auditor", 3, Auditor(tx));
+    let (one, one_log) = spawn_puppet(&mut system, "one", 1);
+    let (_, two_log) = spawn_puppet(&mut system, "two", 2);
+
+    one_log.write(Severity::LO, "hello");
+    // Not addressed to the auditor.
+    assert!(one.send(2, &Note { n: 7 }));
+    two_log.write(Severity::LO, "bye");
+    system.shutdown();
+    let heard: Vec<_> = rx.iter().collect();
+    assert_eq!(heard, ["one logged hello", "one sent 7", "two logged bye"]);
 }

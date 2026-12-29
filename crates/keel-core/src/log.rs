@@ -38,6 +38,11 @@ impl Emitter {
         Micros((self.clock.now_us)())
     }
 
+    /// The instance's name.
+    pub(super) fn source(&self) -> &'static str {
+        self.source
+    }
+
     /// The instance's node ID.
     pub(super) fn node(&self) -> NodeId {
         self.node

@@ -1,5 +1,8 @@
 //! What a component reacts to: the items of its `for event in rx` loop.
 
+use std::any::Any;
+
+use super::bus::NodeId;
 use super::commands::CommandTable;
 use super::handle::Handle;
 use super::messages::{Message, ProtoMessage};
@@ -24,11 +27,20 @@ pub struct Subscriptions<E> {
     pub(crate) timed: Vec<(When, fn() -> E)>,
     /// Each makes an event from a message, or `None` if it's for another kind of message.
     pub(crate) from_bus: Vec<fn(&Message) -> Option<E>>,
-    /// Whether one of those is for param changes.
+    /// The same, for those that only want to hear from one node.
+    pub(crate) from_node: Vec<FromNode<E>>,
+    /// Whether any of those is for param changes.
     pub(crate) hears_params: bool,
     /// The same as `from_bus`, for everything that anyone sends.
     pub(crate) from_log: Vec<fn(&Message) -> Option<E>>,
     pub(crate) instance: Option<fn(Handle) -> E>,
+}
+
+/// An event listed with `from` and one of the component's params or fields.
+pub(crate) struct FromNode<E> {
+    /// The node, given the params or the component; `None` for whichever it isn't in.
+    pub node: Box<dyn Fn(&dyn Any) -> Option<NodeId> + Send>,
+    pub event: fn(&Message) -> Option<E>,
 }
 
 impl<E: Events> Subscriptions<E> {
@@ -37,6 +49,7 @@ impl<E: Events> Subscriptions<E> {
         let mut subscriptions = Self {
             timed: Vec::new(),
             from_bus: Vec::new(),
+            from_node: Vec::new(),
             hears_params: false,
             from_log: Vec::new(),
             instance: None,
@@ -57,9 +70,24 @@ impl<E: Events> Subscriptions<E> {
 
     /// For an event listed with `from bus`, which holds an `M`.
     pub fn from_bus<M: ProtoMessage>(&mut self, event: fn(&Message) -> Option<E>) {
+        self.hears::<M>();
+        self.from_bus.push(event);
+    }
+
+    /// For an event that holds an `M`, listed with `from` and a param or field of `P`.
+    pub fn from_node<M: ProtoMessage, P: 'static>(
+        &mut self,
+        node: fn(&P) -> NodeId,
+        event: fn(&Message) -> Option<E>,
+    ) {
+        self.hears::<M>();
+        let node = Box::new(move |holder: &dyn Any| holder.downcast_ref().map(node));
+        self.from_node.push(FromNode { node, event });
+    }
+
+    fn hears<M: ProtoMessage>(&mut self) {
         const { assert!(M::KIND != 0, "messages of kind 0 aren't sent on the bus") };
         self.hears_params |= M::KIND == ParamChange::KIND;
-        self.from_bus.push(event);
     }
 
     /// For `Recorded`, and events listed with `from log`.
@@ -105,6 +133,13 @@ impl<E: Events> Subscriptions<E> {
 /// sent it, whose name is `ping.source`. `Changed(ParamChange) from bus` arrives whenever a param of
 /// any component is set.
 ///
+/// With `from` and one of the component's `u32` params, only messages from the node with that ID
+/// arrive: `Position(GnssPosition) from MyParams.gnss`. Setting the param to something else switches
+/// to that node, and 0 hears all of them. The others don't wake the component.
+///
+/// If the node never changes, it can be a field of the component instead, set where it's spawned:
+/// `Position(GnssPosition) from Navigator.gnss`.
+///
 /// With `from log`, it arrives with each message of that type that anyone sends, to anyone:
 /// `Line(LogPacket) from log`. It holds the same.
 ///
@@ -124,7 +159,7 @@ macro_rules! events {
     };
     // The enum, one variant at a time, because `from` changes what the variant holds.
     (@enum $head:tt [$( $done:tt )*]
-        { [$( $meta:tt )*] $variant:ident [$ty:ty] [from $pipe:ident] } $( $rest:tt )*
+        { [$( $meta:tt )*] $variant:ident [$ty:ty] [from $( $whom:tt )+] } $( $rest:tt )*
     ) => {
         $crate::events!(@enum $head
             [$( $done )* $( $meta )* $variant($crate::bus::Received<$ty>),] $( $rest )*);
@@ -157,8 +192,14 @@ macro_rules! events {
     (@subscribe $to:ident [$variant:ident $ty:ty] from log) => {
         $to.from_log(|message| $crate::bus::Received::from_message(message).map(Self::$variant));
     };
+    (@subscribe $to:ident [$variant:ident $ty:ty] from $holder:ident . $node:ident) => {
+        $to.from_node::<$ty, $holder>(
+            |holder| holder.$node,
+            |message| $crate::bus::Received::from_message(message).map(Self::$variant),
+        );
+    };
     (@subscribe $to:ident $variant:tt from $( $rest:tt )*) => {
-        ::std::compile_error!("write it as `Ping(PingMsg) from bus` or `Ping(PingMsg) from log`");
+        ::std::compile_error!("write it as `Ping(PingMsg) from bus`, `from log`, or `from MyParams.node`");
     };
     (@subscribe $to:ident [$variant:ident $( $ty:ty )?] $( $when:tt )+) => {
         $to.timed($crate::when!($( $when )+), || Self::$variant);

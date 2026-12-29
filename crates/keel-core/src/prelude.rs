@@ -6,8 +6,9 @@ pub use super::bus::{NodeId, ALL_NODES};
 pub use super::clock::{Clock, Micros};
 pub use super::entry::{LogPacket, Severity};
 pub use super::handle::Handle;
+pub use super::inbox::{Address, Inbox};
 pub use super::sequence::{Sequence, Timetable};
-pub use super::system::{Address, Component, Context, Inbox, Source, System};
+pub use super::system::{Component, Context, Source, System};
 pub use super::timer::Timer;
 
 // The tables, and the trait that gives messages `encode` and `decode`.

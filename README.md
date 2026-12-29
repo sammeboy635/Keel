@@ -96,6 +96,12 @@ cargo run -p keel-counter
 cargo run -p keel-ping-pong
 ```
 
+[`examples/follow`](examples/follow) has two GNSS receivers and a navigator that listens to only one of them. Which one is a param, so it can switch while running. Two monitors each listen to the one they were given in `main.rs`:
+
+```sh
+cargo run -p keel-follow
+```
+
 ## The demo
 
 [`examples/demo`](examples/demo) is a whole app: a console, a live web page, MCAP recordings, saved params, health checks, a GNSS receiver, and an IMU. Each is an ordinary component that you can copy into your own project.
@@ -121,6 +127,7 @@ What a component lists in `events!` decides what it's sent:
 |---|---|
 | `Cmd(MyCmd)` | an operator sends a command |
 | `Ping(PingMsg) from bus` | another node sends it that message (any name) |
+| `Position(GnssPosition) from MyParams.gnss` | the node with the ID in that param, or field of the component, sends that message (any name) |
 | `Msg(Message)` | another node sends it any message |
 | `PortChanged on MyParams.port` | that param was set (any name) |
 | `Changed(ParamChange) from bus` | a param of any component is set (any name) |
@@ -207,6 +214,7 @@ The library is one crate, [`crates/keel-core`](crates/keel-core). In it:
 | File | Contents |
 |---|---|
 | `src/prelude.rs` | what a component normally needs |
+| `src/inbox.rs` | `Inbox`, `Address`: how things reach a component |
 | `src/system.rs` | `Component`, `Context`, `System`: instances, wiring, and shutdown |
 | `src/bus.rs` | `Port`, the thread that routes messages, and `Frame` for links |
 | `src/log.rs` | `ctx.log`, `log!`, and the stream of everything sent |

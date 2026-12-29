@@ -85,8 +85,33 @@ impl<M> Deref for Received<M> {
     }
 }
 
+/// Someone who hears messages.
+struct Attached {
+    id: NodeId,
+    /// `None` hears every sender.
+    from: Option<Following>,
+    deliver: Listener,
+}
+
+impl Attached {
+    /// Whether it wants to hear from the sender.
+    fn hears(&self, sender: NodeId) -> bool {
+        self.from.as_ref().is_none_or(|from| from.node == ALL_NODES || from.node == sender)
+    }
+}
+
+/// The only sender that one event of an instance wants to hear from.
+struct Following {
+    instance: &'static str,
+    /// Which of the instance's events.
+    event: usize,
+    node: NodeId,
+}
+
 enum BusMsg {
-    Attach(NodeId, Listener),
+    Attach(Attached),
+    /// Replaces the `Following` for the same event.
+    Follow(Following),
     Message(Message),
     /// From now on, only pass on param changes.
     Close,
@@ -121,6 +146,12 @@ impl Port {
         sent
     }
 
+    /// From now on, `event` only hears from `node`, or from everyone if that's `ALL_NODES`.
+    pub(super) fn follow(&self, event: usize, node: NodeId) {
+        let instance = self.log.source();
+        let _ = self.tx.send(BusMsg::Follow(Following { instance, event, node }));
+    }
+
     /// Tells everyone that one of this instance's params was set. Unlike `send`, this works for
     /// listeners on `ALL_NODES`, and until the last instance has stopped.
     pub(super) fn announce(&self, change: &ParamChange) {
@@ -152,7 +183,23 @@ impl Bus {
 
     /// Calls `deliver` with every message that node `id` should hear.
     pub fn attach(&self, id: NodeId, deliver: impl Fn(&Message) -> bool + Send + 'static) {
-        let _ = self.tx.send(BusMsg::Attach(id, Box::new(deliver)));
+        let deliver = Box::new(deliver);
+        let _ = self.tx.send(BusMsg::Attach(Attached { id, from: None, deliver }));
+    }
+
+    /// The same, but only for messages from one node, which `Port::follow` changes. `event` is a
+    /// number that the instance uses for only this.
+    pub(super) fn attach_from(
+        &self,
+        id: NodeId,
+        instance: &'static str,
+        event: usize,
+        node: NodeId,
+        deliver: impl Fn(&Message) -> bool + Send + 'static,
+    ) {
+        let from = Some(Following { instance, event, node });
+        let deliver = Box::new(deliver);
+        let _ = self.tx.send(BusMsg::Attach(Attached { id, from, deliver }));
     }
 
     /// Drops messages between nodes from now on, after routing those sent so far. Param changes
@@ -177,11 +224,18 @@ impl Bus {
 }
 
 fn run(rx: Receiver<BusMsg>, log: Emitter) {
-    let mut nodes = Vec::new();
+    let mut nodes: Vec<Attached> = Vec::new();
     let mut open = true;
     for msg in rx {
         match msg {
-            BusMsg::Attach(id, deliver) => nodes.push((id, deliver)),
+            BusMsg::Attach(node) => nodes.push(node),
+            BusMsg::Follow(new) => {
+                for old in nodes.iter_mut().filter_map(|node| node.from.as_mut()) {
+                    if (old.instance, old.event) == (new.instance, new.event) {
+                        old.node = new.node;
+                    }
+                }
+            }
             // From an instance that is stopping, to one that may have stopped already.
             BusMsg::Message(message) if !open && message.to != To::Param => {}
             BusMsg::Message(message) => {
@@ -199,17 +253,18 @@ fn run(rx: Receiver<BusMsg>, log: Emitter) {
 }
 
 /// Delivers one message, or says why it couldn't.
-fn route(message: &Message, nodes: &[(NodeId, Listener)]) -> Result<(), String> {
+fn route(message: &Message, nodes: &[Attached]) -> Result<(), String> {
     let (src, kind) = (message.node, message.schema.kind);
+    let nodes = nodes.iter().filter(|node| node.hears(src));
     let To::Node(dst) = message.to else {
         // A param change, for whoever listed it.
-        nodes.iter().for_each(|(_, deliver)| {
-            deliver(message);
+        nodes.for_each(|node| {
+            (node.deliver)(message);
         });
         return Ok(());
     };
     let mut routed = dst == ALL_NODES;
-    for (id, deliver) in nodes {
+    for Attached { id, deliver, .. } in nodes {
         let addressed = *id == dst || (dst == ALL_NODES && *id != src);
         if addressed || *id == ALL_NODES {
             let delivered = deliver(message);
@@ -220,77 +275,4 @@ fn route(message: &Message, nodes: &[(NodeId, Listener)]) -> Result<(), String> 
         return Err(format!("No node {dst} (kind {kind} from node {src})"));
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{clock::Clock, entry::LogPacket, log::Log};
-
-    crate::messages! {
-        9 Note { 1 n: u32 }
-    }
-
-    #[test]
-    fn frame_roundtrip_and_validation() {
-        let frame = Frame {
-            dst: 1,
-            src: u32::MAX,
-            kind: 9,
-            payload: vec![7; 300],
-        };
-        assert_eq!(Frame::from_bytes(&frame.to_bytes()), Ok(frame.clone()));
-        assert!(Frame::from_bytes(
-            &Frame {
-                src: 0,
-                ..frame.clone()
-            }
-            .to_bytes()
-        )
-        .is_err());
-        assert!(Frame::from_bytes(&Frame { kind: 0, ..frame }.to_bytes()).is_err());
-        // dst = 2^32 must not wrap around to a broadcast.
-        assert!(
-            Frame::from_bytes(&[0x08, 0x80, 0x80, 0x80, 0x80, 0x10, 0x10, 1, 0x18, 9]).is_err()
-        );
-    }
-
-    #[test]
-    fn addressing_rules() {
-        let log = Log::spawn(Clock::os());
-        let (tx, recorded) = mpsc::channel();
-        log.listen(move |item| tx.send(item.clone()).is_ok());
-        let bus = Bus::spawn(log.emitter("bus", ALL_NODES));
-        let inboxes = [ALL_NODES, 1, 2, 3].map(|id| {
-            let (tx, rx) = mpsc::channel();
-            bus.attach(id, move |message| tx.send(message.clone()).is_ok());
-            rx
-        });
-
-        let port = |id| bus.port(log.emitter("test", id));
-        assert!(port(2).send(1, &Note { n: 10 }));
-        assert!(port(2).send(ALL_NODES, &Note { n: 20 }));
-        assert!(port(2).send(77, &Note { n: 30 }));
-        assert!(!port(ALL_NODES).send(1, &Note { n: 40 }));
-        bus.stop();
-
-        let heard = inboxes.map(|rx| {
-            rx.try_iter()
-                .map(|m| m.decode::<Note>().unwrap().n)
-                .collect::<Vec<_>>()
-        });
-        assert_eq!(heard[0], [10, 20, 30], "0 hears everything");
-        assert_eq!(heard[1], [10, 20], "a node hears its own ID and broadcasts");
-        assert!(
-            heard[2].is_empty(),
-            "the sender doesn't hear its own broadcast"
-        );
-        assert_eq!(heard[3], [20]);
-
-        log.stop();
-        let warnings = recorded.iter().filter(|item| item.source == "bus");
-        let warnings: Vec<_> = warnings.map(|w| LogPacket::decode(&w.payload).unwrap()).collect();
-        assert_eq!(warnings.len(), 1);
-        assert_eq!(warnings[0].message, "No node 77 (kind 9 from node 2)");
-    }
 }

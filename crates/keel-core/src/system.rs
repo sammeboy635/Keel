@@ -17,15 +17,15 @@ use super::bus::{Bus, NodeId, Port, ALL_NODES};
 use super::channel::Deliver;
 use super::clock::{Clock, Micros};
 use super::entry::Severity;
-use super::events::{Events, Subscriptions};
-use super::handle::{Call, Handle, Host};
+use super::events::{Events, FromNode, Subscriptions};
+use super::handle::Handle;
+use super::inbox::{Address, Inbox, Mail};
 use super::log::{Emitter, Log};
-use super::messages::Message;
 use super::params::ParamTable;
 use super::sequence::{Sequence, Sequences};
 use super::timer::{Running, Timer, TimerService};
 use super::tlm::{Tlm, TlmTable};
-use super::when::{Period, When};
+use super::when::When;
 
 /// One kind of component. Implement it, then start any number of instances with `System::spawn`.
 pub trait Component: Sized + Send + 'static {
@@ -38,158 +38,6 @@ pub trait Component: Sized + Send + 'static {
 
     /// Runs on its own thread. Return when `rx` ends; anything after the loop is cleanup.
     fn run(self, rx: Inbox<Self>, ctx: Context<Self>);
-}
-
-/// What actually travels on an instance's channel.
-enum Mail<E> {
-    Event(E),
-    /// From the timer with this number, and which of its starts.
-    Timer(u32, u32, E),
-    /// The same, from the timer of a `Sequence`, which holds the event itself.
-    Sequence(u32, u32),
-    Call(Call),
-    Quit,
-}
-
-/// Where to reach an instance.
-pub struct Address<E> {
-    /// For sending it messages with `ctx.bus`.
-    pub id: NodeId,
-    tx: Sender<Mail<E>>,
-}
-
-impl<E> Address<E> {
-    /// `false` if the instance has stopped.
-    pub fn send(&self, event: E) -> bool {
-        self.tx.send(Mail::Event(event)).is_ok()
-    }
-
-    /// Passes on what `events` makes of each message. It runs on the pipe's thread, so the component
-    /// only wakes for messages it wants.
-    fn listener(
-        &self,
-        events: Vec<fn(&Message) -> Option<E>>,
-    ) -> impl Fn(&Message) -> bool + Send + 'static
-    where
-        E: Send + 'static,
-    {
-        let to = self.clone();
-        move |message| {
-            let wanted = events.iter().filter_map(|event| event(message));
-            wanted.fold(true, |sent, event| to.send(event) && sent)
-        }
-    }
-
-    fn handle(&self, name: &'static str) -> Handle
-    where
-        E: Events,
-    {
-        let (tx, to) = (self.tx.clone(), self.clone());
-        Handle::new(name, self.id, move |call| tx.send(Mail::Call(call)).is_ok())
-            .with_commands(move |cmd| to.send(E::command(cmd)))
-    }
-}
-
-// Not derived, because that would need `E: Clone`.
-impl<E> Clone for Address<E> {
-    fn clone(&self) -> Self {
-        let tx = self.tx.clone();
-        Self { id: self.id, tx }
-    }
-}
-
-/// An instance's events: `for event in rx`. The loop ends when the system shuts down.
-///
-/// Calls from `Handle`s run on the way, on the component's own thread, so params never
-/// change in the middle of handling an event.
-pub struct Inbox<C: Component> {
-    rx: Receiver<Mail<C::Event>>,
-    params: Rc<RefCell<C::Params>>,
-    /// Params that were set but the component hasn't been told about yet.
-    changed: VecDeque<&'static str>,
-    /// For leaving out events of timers that have since been stopped or started again.
-    running: Running,
-    sequences: Rc<Sequences<C::Event>>,
-    /// The events listed with `every`.
-    repeating: Vec<Repeating>,
-    /// For the events listed with `after`. Kept because dropping a timer cancels it.
-    _once: Vec<Timer>,
-    /// The events listed with `on`: the params each is for, and what makes it.
-    on_params: Vec<(&'static [&'static str], fn() -> C::Event)>,
-    /// Events for a param that was set, which go before what's in `rx`.
-    next: VecDeque<C::Event>,
-    log: Emitter,
-    bus: Port,
-}
-
-/// An event listed with `every`.
-struct Repeating {
-    period: Period,
-    timer: Timer,
-    /// What `period` was when the timer was last started.
-    now: Duration,
-}
-
-impl<C: Component> Inbox<C> {
-    /// Starts the timers whose period isn't what it was, and leaves the others alone.
-    fn update_repeating(&mut self) {
-        let params = self.params.borrow();
-        for repeating in &mut self.repeating {
-            // Always known: `System::spawn` checked.
-            let period = repeating.period.get(&*params).unwrap_or_default();
-            if period != repeating.now {
-                repeating.now = period;
-                repeating.timer.start(period);
-            }
-        }
-    }
-
-    /// Whether `start` is still the timer's latest.
-    fn is_current(&self, timer: u32, start: u32) -> bool {
-        self.running.borrow().get(&timer) == Some(&start)
-    }
-}
-
-impl<C: Component> Iterator for Inbox<C> {
-    type Item = C::Event;
-
-    fn next(&mut self) -> Option<C::Event> {
-        loop {
-            if let Some(event) = self.next.pop_front() {
-                return Some(event);
-            }
-            if let Some(name) = self.changed.pop_front() {
-                let listed = self.on_params.iter().filter(|(names, _)| names.contains(&name));
-                self.next.extend(listed.map(|(_, event)| event()));
-                continue;
-            }
-            match self.rx.recv().ok()? {
-                Mail::Event(event) => return Some(event),
-                Mail::Timer(timer, start, event) => {
-                    if self.is_current(timer, start) {
-                        return Some(event);
-                    }
-                }
-                Mail::Sequence(timer, start) => {
-                    if self.is_current(timer, start) {
-                        if let Some(event) = self.sequences.next(timer) {
-                            return Some(event);
-                        }
-                    }
-                }
-                Mail::Call(call) => {
-                    call(&mut Host {
-                        params: &mut *self.params.borrow_mut(),
-                        log: &self.log,
-                        bus: &self.bus,
-                        changed: &mut self.changed,
-                    });
-                    self.update_repeating();
-                }
-                Mail::Quit => return None,
-            }
-        }
-    }
 }
 
 /// What a running instance gets from the system.
@@ -350,7 +198,7 @@ impl System {
     /// ID 0 makes it a receive-only listener that hears every message.
     ///
     /// Panics if the name or nonzero ID is taken, the name is reserved or isn't `[a-z0-9_]+`,
-    /// or an event arrives according to another component's params: these are wiring mistakes, so
+    /// or an event arrives according to another component's params or fields: these are wiring mistakes, so
     /// they fail at startup.
     #[track_caller]
     pub fn spawn<C: Component>(
@@ -360,7 +208,7 @@ impl System {
         component: C,
     ) -> Address<C::Event> {
         self.check_wiring(name, id);
-        let Subscriptions { timed, from_bus, hears_params, from_log, instance } =
+        let Subscriptions { timed, from_bus, from_node, hears_params, from_log, instance } =
             Subscriptions::<C::Event>::new();
         let params = C::Params::default();
         for (when, _) in &timed {
@@ -389,6 +237,17 @@ impl System {
             self.reaching.push(deliver);
         }
         self.bus.attach(id, address.listener(from_bus));
+        let mut following = Vec::new();
+        for (event, FromNode { node, event: make }) in from_node.into_iter().enumerate() {
+            let in_params = node(&params);
+            let Some(now) = in_params.or_else(|| node(&component)) else {
+                panic!("an event of {name} depends on another component's params or fields");
+            };
+            self.bus.attach_from(id, name, event, now, address.listener(vec![make]));
+            if in_params.is_some() {
+                following.push((event, node, now));
+            }
+        }
 
         let log = self.log.emitter(name, id);
         let tlm = Tlm::new(log.clone());
@@ -407,7 +266,7 @@ impl System {
                 changed: VecDeque::new(),
                 running: running.clone(),
                 sequences: sequences.clone(),
-                repeating: Vec::new(),
+                watching: Vec::new(),
                 _once: Vec::new(),
                 on_params: Vec::new(),
                 next: VecDeque::new(),
@@ -431,7 +290,14 @@ impl System {
                 match when {
                     When::Every(period) => {
                         let timer = ctx.timer(event);
-                        inbox.repeating.push(Repeating { period, timer, now: Duration::ZERO });
+                        let mut now = Duration::ZERO;
+                        inbox.watching.push(Box::new(move |params: &C::Params| {
+                            let Some(new) = period.get(params) else { return };
+                            if new != now {
+                                now = new;
+                                timer.start(new);
+                            }
+                        }));
                     }
                     When::After(delay) => {
                         let timer = ctx.timer(event);
@@ -441,7 +307,17 @@ impl System {
                     When::On(_, names) => inbox.on_params.push((names, event)),
                 }
             }
-            inbox.update_repeating();
+            for (event, node, mut now) in following {
+                let bus = ctx.bus.clone();
+                inbox.watching.push(Box::new(move |params: &C::Params| {
+                    let Some(new) = node(params) else { return };
+                    if new != now {
+                        now = new;
+                        bus.follow(event, new);
+                    }
+                }));
+            }
+            inbox.update_watching();
             component.run(inbox, ctx);
         };
         let thread = thread::Builder::new().name(name.to_string()).spawn(run);

@@ -115,6 +115,7 @@ pub mod entry;
 pub mod error;
 pub mod events;
 pub mod handle;
+pub mod inbox;
 pub mod log;
 pub mod messages;
 pub mod params;

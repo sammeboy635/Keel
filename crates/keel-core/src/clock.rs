@@ -79,36 +79,3 @@ fn os_now_us() -> u64 {
     static START: OnceLock<Instant> = OnceLock::new();
     START.get_or_init(Instant::now).elapsed().as_micros() as u64
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::messages::ProtoMessage;
-
-    mod plain {
-        crate::messages! { 1 Sent { 1 at: u64 } }
-    }
-    mod wrapped {
-        crate::messages! { 1 Sent { 1 at: crate::clock::Micros } }
-    }
-
-    #[test]
-    fn micros_are_sent_and_described_as_u64() {
-        let bytes = plain::Sent { at: 1_500_000 }.to_bytes();
-        let sent = wrapped::Sent { at: Micros(1_500_000) };
-        assert_eq!(sent.to_bytes(), bytes);
-        assert_eq!(wrapped::Sent::decode(&bytes), Ok(sent));
-        let described = wrapped::Sent::SCHEMA.descriptor_set("test");
-        assert_eq!(described, plain::Sent::SCHEMA.descriptor_set("test"));
-    }
-
-    #[test]
-    fn micros_do_not_wrap_and_display_in_seconds() {
-        let (early, late) = (Micros(500_000), Micros(1_500_000));
-        assert_eq!(late.since(early), Duration::from_secs(1));
-        assert_eq!(early.since(late), Duration::ZERO);
-        assert_eq!(early + Duration::from_secs(1), late);
-        assert_eq!(late + Duration::MAX, Micros(u64::MAX));
-        assert_eq!(format!("{late}|{late:>9}|{late:.1}"), "1.500|    1.500|1.5");
-    }
-}

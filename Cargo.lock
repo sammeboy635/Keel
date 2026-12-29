@@ -138,6 +138,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "keel-follow"
+version = "0.1.0"
+dependencies = [
+ "keel-core",
+]
+
+[[package]]
 name = "keel-ping-pong"
 version = "0.1.0"
 dependencies = [
