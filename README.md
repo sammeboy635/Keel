@@ -186,7 +186,7 @@ The library is one crate, [`crates/keel-core`](crates/keel-core). In it:
 | `src/prelude.rs` | what a component normally needs |
 | `src/system.rs` | `Component`, `Context`, `System`: instances, wiring, and shutdown |
 | `src/bus.rs` | `Frame`, `Port`, and the thread that routes frames |
-| `src/log.rs` | `ctx.log`, and the stream of everything sent (`Recorded`) |
+| `src/log.rs` | `ctx.log`, `log!`, and the stream of everything sent (`Recorded`) |
 | `src/params.rs`, `tlm.rs`, `commands.rs`, `events.rs`, `messages.rs` | the tables |
 | `src/handle.rs` | `Handle`: reaches another instance |
 | `src/timer.rs`, `clock.rs` | timers, where time comes from, and `Micros` |

@@ -67,12 +67,11 @@ impl Component for Web {
         let (listener, port) = match listen(self.port) {
             Ok(listening) => listening,
             Err(error) => {
-                let text = format!("No web page: can't use port {}: {error}", self.port);
-                return ctx.log.write(Severity::WARN, text);
+                return log!(ctx, WARN, "No web page: can't use port {}: {error}", self.port);
             }
         };
         let address = format!("Web page at http://127.0.0.1:{port}");
-        ctx.log.write(Severity::HI, address.as_str());
+        log!(ctx, HI, "{address}");
 
         let tick = ctx.timer(|| WebEvent::Tick);
         tick.start(PERIOD);
@@ -82,7 +81,7 @@ impl Component for Web {
 
         for event in rx {
             match event {
-                WebEvent::Cmd(WebCmd::Address) => ctx.log.write(Severity::HI, address.as_str()),
+                WebEvent::Cmd(WebCmd::Address) => log!(ctx, HI, "{address}"),
                 WebEvent::Instance(handle) => feed.add_instance(handle, &ctx),
                 WebEvent::Params((name, params)) => {
                     if let Some(instance) = feed.find(name) {

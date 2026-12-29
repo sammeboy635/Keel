@@ -108,6 +108,20 @@ impl Emitter {
     }
 }
 
+/// Logs one line, with the severity's name and text as for `format!`:
+/// `log!(ctx, WARN, "Can't send: {error}")`.
+///
+/// `ctx` is anything with a `log` field that's an `Emitter`, such as a `Context` or a `Host`. If
+/// the severity is only known at run time, use `ctx.log.write`.
+#[macro_export]
+macro_rules! log {
+    ($ctx:expr, $severity:ident, $($text:tt)+) => {
+        $ctx.log.write($crate::entry::Severity::$severity, ::std::format!($($text)+))
+    };
+}
+
+pub use log;
+
 /// Owns the log's thread.
 pub struct Log {
     clock: Clock,

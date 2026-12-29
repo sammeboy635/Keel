@@ -47,7 +47,7 @@ impl Component for Ponger {
                 }
                 PongerEvent::Msg(frame) => {
                     if !ctx.tlm.active {
-                        ctx.log.write(Severity::LO, format!("Stopped: ignored node {}", frame.src));
+                        log!(ctx, LO, "Stopped: ignored node {}", frame.src);
                         continue;
                     }
                     let Some(ping) = frame.decode::<PingMsg>() else {

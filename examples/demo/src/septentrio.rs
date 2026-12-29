@@ -82,7 +82,7 @@ impl Component for Septentrio {
                 }
                 SeptentrioEvent::ParamChanged(SeptentrioParams::baud) => {
                     if let Err(error) = link.set_baud(ctx.params().baud, ctx.now_us()) {
-                        ctx.log.write(Severity::WARN, format!("Can't change the baud rate: {error}"));
+                        log!(ctx, WARN, "Can't change the baud rate: {error}");
                     }
                 }
                 SeptentrioEvent::ParamChanged(SeptentrioParams::port) | SeptentrioEvent::Stopped => {
@@ -92,7 +92,7 @@ impl Component for Septentrio {
                 SeptentrioEvent::Cmd(SeptentrioCmd::Send { command }) => {
                     // The receiver runs a command when it gets a carriage return.
                     if let Err(error) = link.write(format!("{command}\r").as_bytes()) {
-                        ctx.log.write(Severity::WARN, format!("Can't send: {error}"));
+                        log!(ctx, WARN, "Can't send: {error}");
                     }
                 }
             }

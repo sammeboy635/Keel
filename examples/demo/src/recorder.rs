@@ -98,7 +98,7 @@ impl Component for Recorder {
                         close(&ctx, recording.take());
                         recording = self.open(&ctx, &sent_now(&ctx, &latest));
                     } else {
-                        ctx.log.write(Severity::WARN, "No new file: not recording");
+                        log!(ctx, WARN, "No new file: not recording");
                     }
                     Ok(())
                 }
@@ -143,7 +143,7 @@ impl Recorder {
     fn open(&self, ctx: &Context<Self>, first: &[Recorded]) -> Option<Recording> {
         match Recording::start(&self.dir, ctx.now_us(), first) {
             Ok(new) => {
-                ctx.log.write(Severity::HI, format!("Recording to {}", new.path.display()));
+                log!(ctx, HI, "Recording to {}", new.path.display());
                 Some(new)
             }
             Err(error) => {
@@ -168,7 +168,7 @@ fn close(ctx: &Context<Recorder>, recording: Option<Recording>) {
 }
 
 fn failed(ctx: &Context<Recorder>, error: io::Error) {
-    ctx.log.write(Severity::WARN, format!("Recording failed: {error}"));
+    log!(ctx, WARN, "Recording failed: {error}");
 }
 
 /// One open file.
@@ -211,8 +211,7 @@ impl Recording {
 
     fn finish(self, ctx: &Context<Recorder>) -> io::Result<()> {
         self.mcap.finish()?;
-        let text = format!("Saved {} ({} records)", self.path.display(), self.records);
-        ctx.log.write(Severity::HI, text);
+        log!(ctx, HI, "Saved {} ({} records)", self.path.display(), self.records);
         Ok(())
     }
 }

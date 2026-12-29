@@ -125,7 +125,7 @@ impl Component for Metronome {
         timer.start(Duration::from_secs(10));
         for event in rx {
             if let WorkerEvent::Tick = event {
-                ctx.log.write(Severity::DIAG, "Tick");
+                log!(ctx, DIAG, "Tick");
                 let _ = self.0.send(ctx.now_us());
             }
         }

@@ -110,7 +110,7 @@ impl Component for Console {
                     if instance == BUS || state.find(&instance).is_some() {
                         state.muted.push(instance);
                     } else {
-                        ctx.log.write(Severity::WARN, format!("No instance to mute: {instance}"));
+                        log!(ctx, WARN, "No instance to mute: {instance}");
                     }
                 }
                 ConsoleEvent::Cmd(ConsoleCmd::Unmute { instance }) => {
@@ -223,7 +223,7 @@ impl State {
             }
             [name, command @ ..] => match self.find(name) {
                 Some(instance) => instance.handle.command(command).map(|()| {
-                    ctx.log.write(Severity::HI, format!("Ran {}", words.join(" ")));
+                    log!(ctx, HI, "Ran {}", words.join(" "));
                     String::new()
                 }),
                 None => Err(Rejected(format!("Unknown command: {name} (try 'help')"))),

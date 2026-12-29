@@ -111,7 +111,7 @@ impl Component for Iim {
                     // Stopping and starting isn't the same as missing samples.
                     samples.last_counter = None;
                     if let Err(error) = setup.next(&mut link) {
-                        ctx.log.write(Severity::WARN, format!("Can't set up the IMU: {error}"));
+                        log!(ctx, WARN, "Can't set up the IMU: {error}");
                     }
                 }
                 IimEvent::ParamChanged(IimParams::port) | IimEvent::Stopped => {
@@ -121,7 +121,7 @@ impl Component for Iim {
                 IimEvent::ParamChanged(name) => {
                     if name == IimParams::baud {
                         if let Err(error) = link.set_baud(ctx.params().baud, ctx.now_us()) {
-                            ctx.log.write(Severity::WARN, format!("Can't change the baud rate: {error}"));
+                            log!(ctx, WARN, "Can't change the baud rate: {error}");
                         }
                     }
                     if link.is_open() {
@@ -132,7 +132,7 @@ impl Component for Iim {
                     if link.is_open() {
                         setup.start(&ctx.params());
                     } else {
-                        ctx.log.write(Severity::WARN, "Can't restart: not connected");
+                        log!(ctx, WARN, "Can't restart: not connected");
                     }
                 }
             }
@@ -259,8 +259,7 @@ fn handle_packet(
             ctx.tlm.update(|t| t.firmware = firmware);
         }
         IimFrame::Ack(ack) if ack.error_code != IimAckError::Success => {
-            let text = format!("The IMU refused {last_step} ({:?}): {:?}", ack.cmd_type, ack.error_code);
-            ctx.log.write(Severity::WARN, text);
+            log!(ctx, WARN, "The IMU refused {last_step} ({:?}): {:?}", ack.cmd_type, ack.error_code);
         }
         _ => {}
     }

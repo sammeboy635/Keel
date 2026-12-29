@@ -23,7 +23,7 @@ impl Component for LastWords {
 
     fn run(self, rx: Inbox<Self>, ctx: Context<Self>) {
         for _ in rx {}
-        ctx.log.write(Severity::HI, "Goodbye");
+        log!(ctx, HI, "Goodbye");
     }
 }
 

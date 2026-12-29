@@ -49,8 +49,7 @@ impl Component for Saver {
             Ok(values) => values,
             Err(error) => {
                 // Stops here, because saving would replace a file that may still be good.
-                let text = format!("Can't read {}, so not saving: {error}", self.path.display());
-                return ctx.log.write(Severity::WARN, text);
+                return log!(ctx, WARN, "Can't read {}, so not saving: {error}", self.path.display());
             }
         };
         ctx.tlm.update(|t| t.saved = values.len() as u32);
@@ -82,8 +81,7 @@ impl Component for Saver {
             match save(&self.path, &values) {
                 Ok(()) => ctx.tlm.update(|t| t.saved = values.len() as u32),
                 Err(error) => {
-                    let text = format!("Can't save to {}: {error}", self.path.display());
-                    ctx.log.write(Severity::WARN, text);
+                    log!(ctx, WARN, "Can't save to {}: {error}", self.path.display());
                 }
             }
         }
@@ -102,8 +100,7 @@ fn restore(handle: &Handle, values: &Values) {
         let (name, value) = (name.to_string(), value.clone());
         handle.call(move |host| {
             if let Err(error) = host.set_param(&name, Some(&value)) {
-                let text = format!("Saved {name} = {value} not used: {error}");
-                host.log.write(Severity::WARN, text);
+                log!(host, WARN, "Saved {name} = {value} not used: {error}");
             }
         });
     }

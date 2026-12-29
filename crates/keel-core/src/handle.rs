@@ -5,9 +5,8 @@ use std::collections::VecDeque;
 use super::bus::NodeId;
 use super::channel::Deliver;
 use super::commands::{CommandMeta, CommandTable};
-use super::entry::Severity;
 use super::error::Rejected;
-use super::log::{Emitter, To};
+use super::log::{log, Emitter, To};
 use super::messages::ProtoMessage;
 use super::params::{unknown, ParamChange, ParamTable};
 use super::schema::Value;
@@ -102,8 +101,7 @@ impl Host<'_> {
         self.params.set(name, raw)?;
         let param = self.params.list().into_iter().find(|p| p.name == name);
         let param = param.ok_or_else(|| unknown(name))?;
-        let text = format!("{name} = {}", param.value);
-        self.log.write(Severity::HI, text);
+        log!(self, HI, "{name} = {}", param.value);
         let change = ParamChange {
             name: name.to_string(),
             value: param.value.to_string(),

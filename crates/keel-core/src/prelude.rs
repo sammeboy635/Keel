@@ -13,6 +13,7 @@ pub use super::timer::Timer;
 // The tables, and the trait that gives messages `encode` and `decode`.
 pub use super::commands::commands;
 pub use super::events::events;
+pub use super::log::log;
 pub use super::messages::{messages, ProtoMessage};
 pub use super::params::params;
 pub use super::schema::field_type;
