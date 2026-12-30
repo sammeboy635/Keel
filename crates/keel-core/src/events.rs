@@ -2,12 +2,18 @@
 
 use std::any::Any;
 
-use super::bus::NodeId;
+use super::bus::{NodeId, ALL_NODES, KEEL_KINDS};
 use super::commands::CommandTable;
 use super::handle::Handle;
-use super::messages::{Message, ProtoMessage};
+use super::messages::{Message, ProtoMessage, To};
 use super::params::ParamChange;
 use super::when::When;
+
+/// Whether a message was sent to one node instead of to all of them. A component only gets its own and
+/// those for everyone, so then it was sent to this component.
+pub fn is_to_one(message: &Message) -> bool {
+    matches!(message.to, To::Node(id) if id != ALL_NODES)
+}
 
 /// How the framework delivers things to a component. Implemented by `events!`.
 pub trait Events: Sized + Send + 'static {
@@ -31,6 +37,8 @@ pub struct Subscriptions<E> {
     pub(crate) from_node: Vec<FromNode<E>>,
     /// Whether any of those is for param changes.
     pub(crate) hears_params: bool,
+    /// Whether any of `from_bus` is listed with `to self`.
+    pub(crate) to_self: bool,
     /// The same as `from_bus`, for everything that anyone sends.
     pub(crate) from_log: Vec<fn(&Message) -> Option<E>>,
     pub(crate) instance: Option<fn(Handle) -> E>,
@@ -53,6 +61,7 @@ impl<E: Events> Subscriptions<E> {
             from_bus: Vec::new(),
             from_node: Vec::new(),
             hears_params: false,
+            to_self: false,
             from_log: Vec::new(),
             instance: None,
         };
@@ -74,6 +83,14 @@ impl<E: Events> Subscriptions<E> {
     pub fn from_bus<M: ProtoMessage>(&mut self, event: fn(&Message) -> Option<E>) {
         self.hears::<M>();
         self.from_bus.push(event);
+    }
+
+    /// For an event listed with `to self`, which holds an `M`. `event` also has to check
+    /// `is_to_one`.
+    pub fn to_self<M: ProtoMessage>(&mut self, event: fn(&Message) -> Option<E>) {
+        const { assert!(M::KIND < KEEL_KINDS, "keel sends these to everyone: use `from bus`") };
+        self.from_bus::<M>(event);
+        self.to_self = true;
     }
 
     /// For an event that holds an `M`, listed with `from` and a param or field of `P`.
@@ -137,6 +154,9 @@ impl<E: Events> Subscriptions<E> {
 /// sent it, whose name is `ping.source`. `Changed(ParamChange) from bus` arrives whenever a param of
 /// any component is set.
 ///
+/// That includes messages sent to everyone. With `to self`, only those sent to this component's own ID
+/// arrive: `Received(StreamBytes) to self`. A component that lists this can't be on node 0.
+///
 /// With `from` and one of the component's `u32` params, only messages from the node with that ID
 /// arrive: `Position(GnssPosition) from MyParams.gnss`. Setting the param to something else switches
 /// to that node, and 0 hears all of them. The others don't wake the component.
@@ -161,9 +181,15 @@ macro_rules! events {
         type Command = ::std::convert::Infallible;
         fn command(cmd: ::std::convert::Infallible) -> Self { match cmd {} }
     };
-    // The enum, one variant at a time, because `from` changes what the variant holds.
+    // The enum, one variant at a time, because `from` and `to self` change what the variant holds.
     (@enum $head:tt [$( $done:tt )*]
         { [$( $meta:tt )*] $variant:ident [$ty:ty] [from $( $whom:tt )+] } $( $rest:tt )*
+    ) => {
+        $crate::events!(@enum $head
+            [$( $done )* $( $meta )* $variant($crate::bus::Received<$ty>),] $( $rest )*);
+    };
+    (@enum $head:tt [$( $done:tt )*]
+        { [$( $meta:tt )*] $variant:ident [$ty:ty] [to self] } $( $rest:tt )*
     ) => {
         $crate::events!(@enum $head
             [$( $done )* $( $meta )* $variant($crate::bus::Received<$ty>),] $( $rest )*);
@@ -192,6 +218,17 @@ macro_rules! events {
         $to.from_bus::<$ty>(|message| {
             $crate::bus::Received::from_message(message).map(Self::$variant)
         });
+    };
+    (@subscribe $to:ident [$variant:ident $ty:ty] to self) => {
+        $to.to_self::<$ty>(|message| {
+            if !$crate::events::is_to_one(message) {
+                return None;
+            }
+            $crate::bus::Received::from_message(message).map(Self::$variant)
+        });
+    };
+    (@subscribe $to:ident $variant:tt to $( $rest:tt )*) => {
+        ::std::compile_error!("write it as `Ping(PingMsg) to self`");
     };
     (@subscribe $to:ident [$variant:ident $ty:ty] from log) => {
         $to.from_log(|message| $crate::bus::Received::from_message(message).map(Self::$variant));

@@ -27,13 +27,12 @@ Useful commands inside the console:
 - `src/septentrio.rs` — publishes position and attitude from a Septentrio GNSS receiver
 - `src/iim.rs` — publishes acceleration and rotation from an IIM-46234 or IIM-46230 IMU
 - `src/messages.rs` — what the components send each other
-- `src/serial.rs` — opens and reads serial ports; `SerialLink` keeps a component's port connected
 - `src/http.rs` — helper for the web page
 - `tests/` — the components working together; `tests/perf.rs` measures timer lateness and message speed
 
 The two devices are decoded by crates from [Sensors](https://github.com/sammeboy635/Sensors). Everything else needs only keel.
 
-The console, the recorder, the saver, and the health checks are in [`crates/components`](../../crates/components), for any program to use.
+The console, the recorder, the saver, the health checks, and the serial ports are in [`crates/components`](../../crates/components), for any program to use.
 
 ## Console
 
@@ -93,23 +92,22 @@ Every `param set` is saved to `params.txt`, relative to where you start the prog
 
 ## Devices
 
-A component with a serial device keeps a `SerialLink` (`src/serial.rs`), which opens the port, opens it again after unplugging, notices silence, and has a status to show. The component gives it a function that turns the port's bytes into events.
+Each device's port is a component of its own, `gnss_port` and `imu_port`: a [`Serial`](../../crates/components/stream/src/serial.rs). It opens the port, opens it again after unplugging, and trades bytes with the device's component as `StreamBytes`. It also says when it opens or closes, as `StreamStatus`.
 
 Serial ports are set up with the `stty` program, so the target needs that.
 
 ### Septentrio
 
-Tell the `gnss` component where the receiver is. Both are params, so they can change at any time, and they're saved:
+Tell the `gnss_port` component where the receiver is. It's a param, so it can change at any time, and it's saved:
 
 ```
-param set gnss.port /dev/cu.usbmodem1
-param set gnss.baud 115200
+param set gnss_port.path /dev/cu.usbmodem1
 ```
 
 - On macOS use the `/dev/cu.*` name. Opening `/dev/tty.*` can wait forever, and hangs the component.
-- `param reset gnss.port` disconnects.
+- `param reset gnss_port.path` disconnects, and `gnss_port reopen` connects again.
 - If the port isn't there, or is unplugged, it's tried again every second.
-- `gnss.baud` only changes this side, not the receiver.
+- `gnss_port.baud` is 115200 unless you change it. That only changes this side, not the receiver.
 
 The `gnss` component decodes the receiver's SBF blocks and broadcasts `GnssPosition` and `GnssAttitude`, in degrees and meters. Each is only sent while the receiver has it; other missing values are NaN. Roll needs three antennas, so it's NaN with two. `GnssAttitude.quality` says whether the heading is fixed (2) or the less accurate float (1). The component's telemetry shows the kind of position fix.
 
@@ -119,20 +117,23 @@ If the receiver isn't set up yet, tell it what to send, with the receiver's own 
 gnss send setSBFOutput,Stream1,USB1,PVTGeodetic+AttEuler,msec100
 ```
 
-Its reply isn't shown. `gnss.receiver` says what the connection is doing: `not connected`, `can't open ...`, `waiting for data`, `receiving`, or, after 5 seconds without a block, `silent`. Each change is logged.
+To see its reply, turn on `param set gnss_port.print on`, which logs everything that arrives, in hex if it isn't text.
+
+`gnss_port.status` says whether the port is open, or why not. `gnss.receiving` says whether blocks are arriving, and turns off after 5 to 10 seconds without one. If the port is open but nothing is received, check the baud rate and what the receiver is set to send. Each change is logged. Sending a command while the port isn't open only gives a warning.
 
 ### IMU
 
-The `imu` component runs an IIM-46234 or IIM-46230:
+The `imu` component runs an IIM-46234 or IIM-46230. Tell its port where it is:
 
 ```
-param set imu.port /dev/cu.usbserial-10
+param set imu_port.path /dev/cu.usbserial-10
 ```
 
-- It sets the IMU up by itself, and again if the samples stop, for example after a power cut. `imu restart` does it by hand.
+- It sets the IMU up by itself when the port opens, and again every second while no samples arrive, for example after a power cut. `imu restart` does it by hand. `imu.streaming` says whether they do.
+- The IMU keeps sending samples after the program quits. The next start sets it up again.
 - Each sample is broadcast as an `ImuSample`, in m/s² and rad/s, in the IMU's own axes. `reliable` is off when the IMU says not to trust it.
+- `imu_port.baud` is 921600, for an IMU that wasn't set to something else.
 - `imu.rate_div` sets the rate: 1000 divided by it, so 5 is 200 samples a second. The datasheet recommends 1, 2, 4, 5, 8, 10, 20, 40, 50, or 100.
-- `imu.baud` is 921600 unless the IMU was set to something else.
 - Telemetry shows the latest values once a second. `imu.rate_hz` is the measured rate, and `imu.missed` counts samples that didn't arrive.
 
 ## Build and test

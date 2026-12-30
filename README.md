@@ -128,12 +128,15 @@ cargo run -p keel-demo    # then open http://127.0.0.1:8080
 | `tlm!(ctx, sent += 1, last_ping = count)` | change telemetry; for more than `=` or `+=`, there's `ctx.tlm.update` |
 | `send!(ctx, id, message)` | send a message to a node, or to all of them with `ALL_NODES` |
 
+To start one instance with other params than the defaults, say so where it's spawned: `Serial { to: IMU }.with(|params| params.baud = 921_600)`. `param reset` goes back to that.
+
 What a component lists in `events!` decides what it's sent:
 
 | Event | Arrives when |
 |---|---|
 | `Cmd(MyCmd)` | an operator sends a command |
-| `Ping(PingMsg) from bus` | another node sends it that message (any name) |
+| `Ping(PingMsg) from bus` | another node sends that message to it, or to everyone (any name) |
+| `Received(StreamBytes) to self` | another node sends that message to it, not to everyone (any name) |
 | `Position(GnssPosition) from MyParams.gnss` | the node with the ID in that param, or field of the component, sends that message (any name) |
 | `Msg(Message)` | another node sends it any message |
 | `PortChanged on MyParams.port` | that param was set (any name) |
@@ -171,7 +174,9 @@ A feature is an ordinary component. What it lists in `events!` decides what it c
 
 For something that happens as long as the component runs, list it in `events!` with how often: `Tick every 1 s`. The time can also be a `Duration`, a field of the component (`Tick every Health.period`), or a param, as in the counter above. Then it changes when the param does. For something that happens once, shortly after it starts: `Begin after 250 ms`.
 
-To start and stop it yourself, `let timer = ctx.timer(|| MyEvent::Tick)` makes a timer that gives the component one of its own events. `ctx.start(&timer, period)` repeats, `ctx.start_once(&timer, delay)` doesn't, `ctx.reset(&timer)` counts again from zero, and `ctx.stop(&timer)` stops it.
+**Prefer this style.** Then `events!` shows everything that wakes the component, and no branch can forget to start a timer. Often a timer that seems to need different waits doesn't: [`Serial`](crates/components/stream/src/serial.rs) lists `Check every 1 s`, and each time looks whether there's something to do. If you think a component can't be written this way, bring it up and say why before using `ctx.timer`.
+
+One reason is a timer that starts on a command or an answer, or whose wait the code works out each time. To start and stop it yourself, `let timer = ctx.timer(|| MyEvent::Tick)` makes a timer that gives the component one of its own events. `ctx.start(&timer, period)` repeats, `ctx.start_once(&timer, delay)` doesn't, `ctx.reset(&timer)` counts again from zero, and `ctx.stop(&timer)` stops it.
 
 For several events in a row, play a `timetable!` with `ctx.sequence()`:
 
@@ -188,12 +193,12 @@ Each arrives at its time, and the component handles other events in between. Aft
 
 ## Devices
 
-A device is an ordinary component that owns the port and turns its data into messages. How it reads depends on the device:
+For a device on a serial port, spawn a [`Serial`](crates/components/stream/src/serial.rs) for it, or a [`Udp`](crates/components/stream/src/udp.rs) if it's on the network: that opens the port, and trades bytes with your component as `StreamBytes`. For anything else, the component owns the device and turns its data into messages. How it reads depends on the device:
 
 - **It answers when asked** (most I2C and SPI sensors): read it on a `ctx.timer` event.
 - **It sends when it wants** (serial, UDP): `ctx.source(move || read(&mut port).map(MyEvent::Received), MyEvent::Stopped)`. The closure can wait, because it runs on its own thread. An error is logged, ends it, and sends `Stopped`. Dropping the `Source` it returns ends it too.
 
-The demo's [GNSS receiver](examples/demo/src/septentrio.rs) and [IMU](examples/demo/src/iim.rs) are examples of the second kind.
+The demo's [GNSS receiver](examples/demo/src/septentrio.rs) and [IMU](examples/demo/src/iim.rs) each use a `Serial`, which is itself an example of the second kind.
 
 ## Threads
 
@@ -240,7 +245,7 @@ Both work without a simulation too, but then nothing says when the command is do
 | Folder | Contents |
 |---|---|
 | [`crates/keel-core`](crates/keel-core) | the library |
-| [`crates/components`](crates/components) | components ready to spawn, each a crate of its own, so that a program only builds what it uses: [`console`](crates/components/console) prints the log and runs typed lines, [`health`](crates/components/health) warns when a component hangs or stops, [`recorder`](crates/components/recorder) records everything to files, [`saver`](crates/components/saver) keeps params across restarts |
+| [`crates/components`](crates/components) | components ready to spawn, each a crate of its own, so that a program only builds what it uses: [`console`](crates/components/console) prints the log and runs typed lines, [`health`](crates/components/health) warns when a component hangs or stops, [`recorder`](crates/components/recorder) records everything to files, [`saver`](crates/components/saver) keeps params across restarts, [`stream`](crates/components/stream) connects devices on serial ports and UDP |
 | [`crates/support`](crates/support) | what several components use: [`history`](crates/support/src/history.rs) keeps the latest lines and messages, [`mcap`](crates/support/src/mcap.rs) writes recordings |
 | [`crates/testing`](crates/testing) | what the tests of several crates use |
 

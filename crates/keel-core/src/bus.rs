@@ -26,7 +26,7 @@ pub type NodeId = u32;
 pub const ALL_NODES: NodeId = 0;
 
 /// Kinds from this one up are keel's own, and components can't send them.
-const KEEL_KINDS: u32 = ParamChange::KIND;
+pub(super) const KEEL_KINDS: u32 = ParamChange::KIND;
 
 crate::messages! {
     /// A bus message as bytes, for a link to another computer. A `dst` of `ALL_NODES` is every node.
@@ -56,8 +56,8 @@ impl Frame {
     }
 }
 
-/// A message that an event listed with `from bus` or `from log` holds, and who sent it. Read the message's fields
-/// directly: `ping.count`.
+/// A message that an event listed with `from` or `to self` holds, and who sent it. Read the message's
+/// fields directly: `ping.count`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Received<M> {
     /// The node that sent it, for replying.

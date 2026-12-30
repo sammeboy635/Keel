@@ -1,22 +1,12 @@
 //! Publishes position and attitude from a Septentrio GNSS receiver.
 
-use std::fs::File;
-use std::io;
-
 use septentrio_sbf::{
     PvtSolutionType, SbfAttEuler, SbfBody, SbfError, SbfFrame, SbfFrameReader, SbfPvtGeodetic,
 };
 
 use keel_core::prelude::*;
+use keel_stream::{StreamBytes, StreamStatus};
 use crate::messages::{GnssAttitude, GnssPosition};
-use crate::serial::{self, SerialLink};
-
-params! {
-    pub struct SeptentrioParams {
-        port: String = String::new() => "Serial port, such as /dev/ttyUSB0 (empty = not connected)",
-        baud: u32 = 115_200, 4_800..=4_000_000 => "Speed of the serial port, the same as the receiver's",
-    }
-}
 
 telemetry! {
     pub struct SeptentrioTlm {
@@ -28,7 +18,7 @@ telemetry! {
         heading_deg: f64 => "Latest heading",
         blocks: u32 => "SBF blocks received",
         undecoded: u32 => "Blocks that couldn't be decoded, or of an unknown kind",
-        receiver: String, HI "Receiver: {receiver}" => "What the connection to the receiver is doing",
+        receiving: bool, HI "Receiving: {receiving}" => "Blocks are arriving",
     }
 }
 
@@ -41,14 +31,12 @@ commands! {
 events! {
     pub enum SeptentrioEvent {
         Cmd(SeptentrioCmd),
-        PortChanged on SeptentrioParams.port,
-        BaudChanged on SeptentrioParams.baud,
-        /// The receiver sent a block.
-        Block(Result<SbfFrame, SbfError>),
-        /// Reading failed, so no more blocks will come.
-        Stopped,
-        /// Time to open the port, or to check that blocks are arriving.
-        Check every serial::CHECK_EVERY,
+        /// The receiver sent something.
+        Received(StreamBytes) from Septentrio.port,
+        /// The port opened or closed.
+        Port(StreamStatus) from Septentrio.port,
+        /// Time to see whether any blocks came since the last time.
+        CheckSilence every 5 s,
     }
 }
 
@@ -56,55 +44,47 @@ events! {
 /// mistakes a missing value for a real one.
 ///
 /// The receiver must be set up to send the PVTGeodetic and AttEuler blocks to this port.
-pub struct Septentrio;
+pub struct Septentrio {
+    /// The port that the receiver is on, such as a `Serial`.
+    pub port: NodeId,
+}
 
 impl Component for Septentrio {
     type Event = SeptentrioEvent;
-    type Params = SeptentrioParams;
+    type Params = ();
     type Tlm = SeptentrioTlm;
 
     async fn run(self, mut ctx: Context<Self>) {
-        let mut link = SerialLink::new();
+        let mut reader = SbfFrameReader::new();
+        let mut heard = false;
+        let mut port_open = false;
 
         while let Some(event) = ctx.next().await {
             match event {
-                SeptentrioEvent::Block(block) => {
-                    if link.received(ctx.now()) {
+                SeptentrioEvent::Received(bytes) => {
+                    // They can hold part of a block, or several.
+                    reader.push(&bytes.data);
+                    while let Some(block) = reader.next_frame() {
+                        heard = true;
+                        tlm!(ctx, receiving = true);
                         handle_block(block, &mut ctx);
                     }
                 }
-                SeptentrioEvent::Check => {
-                    let SeptentrioParams { port, baud } = ctx.params();
-                    link.check(&port, baud, ctx.now(), |input| {
-                        ctx.source(read_blocks(input), SeptentrioEvent::Stopped)
-                    });
+                SeptentrioEvent::Port(status) => port_open = status.open,
+                SeptentrioEvent::CheckSilence => {
+                    tlm!(ctx, receiving = heard);
+                    heard = false;
                 }
-                SeptentrioEvent::BaudChanged => {
-                    if let Err(error) = link.set_baud(ctx.params().baud, ctx.now()) {
-                        log!(ctx, WARN, "Can't change the baud rate: {error}");
-                    }
+                SeptentrioEvent::Cmd(SeptentrioCmd::Send { .. }) if !port_open => {
+                    log!(ctx, WARN, "Can't send: the port isn't open");
                 }
-                SeptentrioEvent::PortChanged | SeptentrioEvent::Stopped => link.close(),
                 SeptentrioEvent::Cmd(SeptentrioCmd::Send { command }) => {
                     // The receiver runs a command when it gets a carriage return.
-                    if let Err(error) = link.write(format!("{command}\r").as_bytes()) {
-                        log!(ctx, WARN, "Can't send: {error}");
-                    }
+                    let data = format!("{command}\r").into_bytes();
+                    send!(ctx, self.port, StreamBytes { data });
                 }
             }
-            tlm!(ctx, receiver = link.status().to_string());
         }
-    }
-}
-
-/// Waits for the next block each time it's called. One read can hold part of a block or several.
-fn read_blocks(mut port: File) -> impl FnMut() -> io::Result<SeptentrioEvent> {
-    let mut reader = SbfFrameReader::new();
-    move || loop {
-        if let Some(block) = reader.next_frame() {
-            return Ok(SeptentrioEvent::Block(block));
-        }
-        reader.push(&serial::read(&mut port)?);
     }
 }
 

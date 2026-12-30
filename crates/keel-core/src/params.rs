@@ -151,6 +151,45 @@ impl ParamTable for () {
     }
 }
 
+/// An instance's params, and what they started as, which is what a reset gives.
+pub(crate) struct Params<T> {
+    pub now: T,
+    start: T,
+}
+
+impl<T: ParamTable + Clone> Params<T> {
+    /// Says what's wrong if one of them starts as something that it couldn't be set to.
+    pub fn new(start: T) -> Result<Self, Rejected> {
+        let mut params = Self { now: start.clone(), start };
+        for param in params.start.list() {
+            // The defaults in `params!` were already checked while compiling.
+            if param.value != param.default {
+                let set = params.now.set(param.name, Some(&param.value.to_string()));
+                set.map_err(|Rejected(problem)| Rejected(format!("{}: {problem}", param.name)))?;
+            }
+        }
+        Ok(params)
+    }
+}
+
+impl<T: ParamTable> ParamTable for Params<T> {
+    fn list(&self) -> Vec<ParamInfo> {
+        let started = self.start.list().into_iter().map(|param| param.value);
+        let now = self.now.list().into_iter();
+        now.zip(started).map(|(param, default)| ParamInfo { default, ..param }).collect()
+    }
+
+    fn set(&mut self, name: &str, raw: Option<&str>) -> Result<bool, Rejected> {
+        if raw.is_none() {
+            let started = self.start.list().into_iter().find(|param| param.name == name);
+            if let Some(param) = started.filter(|param| param.value != param.default) {
+                return self.now.set(name, Some(&param.value.to_string()));
+            }
+        }
+        self.now.set(name, raw)
+    }
+}
+
 /// Declare a component's parameters in one place, one line per parameter:
 ///
 /// ```
@@ -167,6 +206,8 @@ impl ParamTable for () {
 /// Each line is a struct field with its default, then an optional inclusive range (the
 /// type's full range if omitted). Field names are part of the ground interface, as
 /// `<instance>.<field>`: keep them stable. A default outside its range is a compile error.
+///
+/// To start one instance with other values, use [`Component::with`](crate::system::Component::with).
 ///
 /// Each name is also a constant, such as `PingerParams::interval_ms`. `events!` uses them for `on`.
 ///

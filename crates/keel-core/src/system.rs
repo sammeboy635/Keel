@@ -20,7 +20,7 @@ use super::events::{Events, FromNode, Subscriptions};
 use super::handle::Handle;
 use super::hub::{Advance, Hub};
 use super::messages::Message;
-use super::params::ParamTable;
+use super::params::{ParamTable, Params};
 use super::tlm::TlmTable;
 use super::when::When;
 
@@ -39,6 +39,51 @@ pub trait Component: Sized + Send + 'static {
     ///
     /// Write it as `async fn run(self, mut ctx: Context<Self>)`, and await nothing but `ctx.next()`.
     fn run(self, ctx: Context<Self>) -> impl Future<Output = ()> + Send + 'static;
+
+    /// Gives this instance its own starting params, where it's spawned. The others start as the
+    /// defaults in `params!`:
+    ///
+    /// ```ignore
+    /// system.spawn("imu_port", IMU_PORT, Serial { to: IMU }.with(|params| params.baud = 921_600));
+    /// ```
+    ///
+    /// A param that's reset goes back to this.
+    fn with(self, set: impl FnOnce(&mut Self::Params)) -> With<Self> {
+        let mut params = Self::Params::default();
+        set(&mut params);
+        With { component: self, params }
+    }
+}
+
+/// A component and what its params start as. Made by [`Component::with`].
+pub struct With<C: Component> {
+    component: C,
+    params: C::Params,
+}
+
+/// What `System::spawn` takes: a component, or one with its own starting params.
+pub trait Spawn {
+    /// The component itself.
+    type Component: Component;
+
+    /// The component, and what its params start as.
+    fn parts(self) -> (Self::Component, <Self::Component as Component>::Params);
+}
+
+impl<C: Component> Spawn for C {
+    type Component = C;
+
+    fn parts(self) -> (C, C::Params) {
+        (self, C::Params::default())
+    }
+}
+
+impl<C: Component> Spawn for With<C> {
+    type Component = C;
+
+    fn parts(self) -> (C, C::Params) {
+        (self.component, self.params)
+    }
 }
 
 /// The bus's name in the log.
@@ -113,18 +158,36 @@ impl System {
     /// ID 0 makes it a receive-only listener that hears every message.
     ///
     /// Panics if the name or nonzero ID is taken, the name is reserved or isn't `[a-z0-9_]+`,
-    /// or an event arrives according to another component's params or fields: these are wiring mistakes, so
-    /// they fail at startup.
+    /// an event arrives according to another component's params or fields, one is listed with
+    /// `to self` on node 0, or a param starts as something that it can't be set to: these are wiring
+    /// mistakes, so they fail at startup.
     #[track_caller]
-    pub fn spawn<C: Component>(
+    pub fn spawn<S: Spawn>(
+        &mut self,
+        name: &'static str,
+        id: NodeId,
+        component: S,
+    ) -> Address<<S::Component as Component>::Event> {
+        let (component, params) = component.parts();
+        self.start(name, id, component, params)
+    }
+
+    #[track_caller]
+    fn start<C: Component>(
         &mut self,
         name: &'static str,
         id: NodeId,
         component: C,
+        params: C::Params,
     ) -> Address<C::Event> {
         self.check_wiring(name, id);
+        let params = match Params::new(params) {
+            Ok(params) => params,
+            Err(problem) => panic!("wrong starting param for {name}: {problem}"),
+        };
         let events = Subscriptions::<C::Event>::new();
         check_timed(name, &events.timed, &component);
+        assert!(id != ALL_NODES || !events.to_self, "{name} lists `to self`, so it needs an ID of its own");
         let outlasts = events.hears_params || !events.from_log.is_empty();
 
         let (tx, mail) = mpsc::channel();
@@ -135,10 +198,10 @@ impl System {
         let handle = address.handle(name);
         self.introduce(&handle, &address, events.instance);
         self.hub.attach(id, address.listener(events.from_bus));
-        let nodes = self.attach_nodes(name, &address, events.from_node, &component);
+        let nodes = self.attach_nodes(name, &address, events.from_node, &component, &params.now);
 
         let log = self.hub.emitter(name, id);
-        let mut ctx = Context::new(name, address.clone(), mail, log, self.quit.clone());
+        let mut ctx = Context::new(name, address.clone(), mail, params, log, self.quit.clone());
         ctx.listen(events.timed, nodes, &component);
         let run = component.run(ctx);
         let (running, finished) = mpsc::channel();
@@ -188,11 +251,11 @@ impl System {
         address: &Address<C::Event>,
         from_node: Vec<FromNode<C::Event>>,
         component: &C,
+        params: &C::Params,
     ) -> Vec<NodeParam> {
-        let params = C::Params::default();
         let mut in_params = Vec::new();
         for (event, FromNode { node, event: make }) in from_node.into_iter().enumerate() {
-            let param = node(&params);
+            let param = node(params);
             let Some(now) = param.or_else(|| node(component)) else {
                 not_its_own(name);
             };

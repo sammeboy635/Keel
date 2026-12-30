@@ -261,6 +261,7 @@ dependencies = [
  "keel-ping-pong",
  "keel-recorder",
  "keel-saver",
+ "keel-stream",
  "keel-support",
  "keel-testing",
  "septentrio-sbf",
@@ -316,6 +317,13 @@ dependencies = [
  "keel-core",
  "keel-ping-pong",
  "keel-testing",
+]
+
+[[package]]
+name = "keel-stream"
+version = "0.1.0"
+dependencies = [
+ "keel-core",
 ]
 
 [[package]]

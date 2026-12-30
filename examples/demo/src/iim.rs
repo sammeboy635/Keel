@@ -1,7 +1,5 @@
 //! Publishes acceleration and rotation from a TDK InvenSense IIM-46234 or IIM-46230 IMU.
 
-use std::fs::File;
-use std::io;
 use std::time::Duration;
 
 use invensense_iim4623x::{
@@ -10,8 +8,8 @@ use invensense_iim4623x::{
 };
 
 use keel_core::prelude::*;
+use keel_stream::{StreamBytes, StreamStatus};
 use crate::messages::ImuSample;
-use crate::serial::{self, SerialLink, Status};
 
 /// What the IMU puts in each sample.
 const FIELDS: u8 =
@@ -24,8 +22,6 @@ const G: f64 = 9.80665;
 
 params! {
     pub struct IimParams {
-        port: String = String::new() => "Serial port, such as /dev/ttyUSB0 (empty = not connected)",
-        baud: u32 = 921_600, 4_800..=4_000_000 => "Speed of the serial port, the same as the IMU's",
         rate_div: u32 = 5, 1..=100 => "Samples per second are 1000 divided by this",
         pps_sync: bool = true => "Correct the IMU's clock with its PPS input, if that's connected",
     }
@@ -33,7 +29,7 @@ params! {
 
 telemetry! {
     pub struct IimTlm {
-        sensor: String, HI "Sensor: {sensor}" => "What the connection to the IMU is doing",
+        streaming: bool, HI "Streaming: {streaming}" => "Samples are arriving",
         firmware: String, HI "Firmware {firmware}" => "The IMU's firmware version",
         unreliable: bool, WARN "Unreliable: {unreliable}" => "The IMU says not to trust its samples",
         rate_hz: f64 => "Samples received per second, measured",
@@ -58,16 +54,14 @@ commands! {
 events! {
     pub enum IimEvent {
         Cmd(IimCmd),
-        PortChanged on IimParams.port,
-        BaudChanged on IimParams.baud,
         /// Something the IMU is told during setup has changed.
         SetupChanged on IimParams.{rate_div, pps_sync},
-        /// The IMU sent a sample or an answer.
-        Packet(IimFrame),
-        /// Reading failed, so no more packets will come.
-        Stopped,
-        /// Time to open the port, or to check that packets are arriving.
-        Check every serial::CHECK_EVERY,
+        /// The IMU sent something: samples, or answers.
+        Received(StreamBytes) from Iim.port,
+        /// The port opened or closed.
+        Port(StreamStatus) from Iim.port,
+        /// Time to show the latest sample, and to see whether any came since the last time.
+        Check every 1 s,
         /// Time to send the IMU a command.
         Send(Command),
     }
@@ -83,8 +77,11 @@ pub struct Command {
 /// Sets the IMU up and broadcasts each sample as an `ImuSample`.
 ///
 /// The IMU is silent until told to stream, and forgets that when it loses power, so it's set up
-/// again whenever the port opens or the samples stop.
-pub struct Iim;
+/// again whenever the port opens or no samples are arriving.
+pub struct Iim {
+    /// The port that the IMU is on, such as a `Serial`.
+    pub port: NodeId,
+}
 
 impl Component for Iim {
     type Event = IimEvent;
@@ -92,27 +89,28 @@ impl Component for Iim {
     type Tlm = IimTlm;
 
     async fn run(self, mut ctx: Context<Self>) {
-        let mut state = IimState::new(&mut ctx);
+        let mut state = IimState::new(self.port, &mut ctx);
 
         while let Some(event) = ctx.next().await {
             match event {
-                IimEvent::Packet(packet) => state.packet(packet, &mut ctx),
+                IimEvent::Received(bytes) => state.received(&bytes.data, &mut ctx),
                 IimEvent::Check => state.check(&mut ctx),
                 IimEvent::Send(command) => state.send(command, &mut ctx),
-                IimEvent::PortChanged | IimEvent::Stopped => state.disconnect(&mut ctx),
-                IimEvent::BaudChanged => state.baud_changed(&mut ctx),
+                IimEvent::Port(status) => state.port_changed(status.open, &mut ctx),
                 IimEvent::SetupChanged => state.setup_changed(&mut ctx),
                 IimEvent::Cmd(IimCmd::Restart) => state.restart(&mut ctx),
             }
-            state.show_status(&mut ctx);
         }
-        state.stop_streaming();
     }
 }
 
 /// What `Iim` keeps while it runs, with a method for each event.
 struct IimState {
-    link: SerialLink,
+    port: NodeId,
+    port_open: bool,
+    reader: IimFrameReader,
+    /// Whether a sample came since the last `Check`.
+    heard: bool,
     /// Sends the commands that set the IMU up.
     setup: Sequence,
     /// The latest command, for when it's refused.
@@ -121,21 +119,30 @@ struct IimState {
 }
 
 impl IimState {
-    fn new(ctx: &mut Context<Iim>) -> Self {
+    fn new(port: NodeId, ctx: &mut Context<Iim>) -> Self {
         Self {
-            link: SerialLink::new(),
+            port,
+            port_open: false,
+            reader: IimFrameReader::new(FIELDS),
+            heard: false,
             setup: ctx.sequence(),
             last_sent: "",
             samples: Samples::default(),
         }
     }
 
-    fn packet(&mut self, packet: IimFrame, ctx: &mut Context<Iim>) {
-        if !self.link.received(ctx.now()) {
-            return;
+    /// The bytes can hold part of a packet, or several.
+    fn received(&mut self, bytes: &[u8], ctx: &mut Context<Iim>) {
+        self.reader.push(bytes);
+        while let Some(packet) = self.reader.next_frame() {
+            self.packet(packet, ctx);
         }
+    }
+
+    fn packet(&mut self, packet: IimFrame, ctx: &mut Context<Iim>) {
         match packet {
             IimFrame::DataStream(data) => {
+                self.heard = true;
                 let sample = sample(&data);
                 send!(ctx, ALL_NODES, sample);
                 tlm!(ctx, unreliable = !sample.reliable);
@@ -153,14 +160,36 @@ impl IimState {
         }
     }
 
-    /// Opens the port if it isn't open, and sets the IMU up if it's new or has gone silent.
+    fn port_changed(&mut self, open: bool, ctx: &mut Context<Iim>) {
+        self.port_open = open;
+        if open {
+            self.set_up(ctx);
+        } else {
+            ctx.cancel(&self.setup);
+        }
+    }
+
+    /// If the port isn't open, the new settings are sent once it is.
+    fn setup_changed(&self, ctx: &mut Context<Iim>) {
+        if self.port_open {
+            self.set_up(ctx);
+        }
+    }
+
+    fn restart(&self, ctx: &mut Context<Iim>) {
+        if self.port_open {
+            self.set_up(ctx);
+        } else {
+            log!(ctx, WARN, "Can't restart: the port isn't open");
+        }
+    }
+
+    /// Sets the IMU up if the port is open but no samples are arriving, for example because the IMU
+    /// lost power.
     fn check(&mut self, ctx: &mut Context<Iim>) {
-        let IimParams { port, baud, .. } = ctx.params();
-        let opened = self.link.check(&port, baud, ctx.now(), |input| {
-            ctx.source(read_packets(input), IimEvent::Stopped)
-        });
-        let silent = matches!(self.link.status(), Status::Silent);
-        if opened || (silent && !ctx.is_playing(&self.setup)) {
+        let streaming = std::mem::take(&mut self.heard);
+        tlm!(ctx, streaming = streaming);
+        if self.port_open && !streaming && !ctx.is_playing(&self.setup) {
             self.set_up(ctx);
         }
         self.samples.show(ctx);
@@ -169,62 +198,12 @@ impl IimState {
     fn send(&mut self, Command { name, bytes }: Command, ctx: &mut Context<Iim>) {
         self.samples.interrupted();
         self.last_sent = name;
-        if let Err(error) = self.link.write(&bytes) {
-            ctx.cancel(&self.setup);
-            log!(ctx, WARN, "Can't send {name}: {error}");
-        }
-    }
-
-    /// The next `check` connects again.
-    fn disconnect(&mut self, ctx: &mut Context<Iim>) {
-        self.link.close();
-        ctx.cancel(&self.setup);
-    }
-
-    fn baud_changed(&mut self, ctx: &mut Context<Iim>) {
-        if let Err(error) = self.link.set_baud(ctx.params().baud, ctx.now()) {
-            log!(ctx, WARN, "Can't change the baud rate: {error}");
-        }
-        self.setup_changed(ctx);
-    }
-
-    fn setup_changed(&self, ctx: &mut Context<Iim>) {
-        if self.link.is_open() {
-            self.set_up(ctx);
-        }
-    }
-
-    fn restart(&mut self, ctx: &mut Context<Iim>) {
-        if self.link.is_open() {
-            self.set_up(ctx);
-        } else {
-            log!(ctx, WARN, "Can't restart: not connected");
-        }
+        send!(ctx, self.port, StreamBytes { data: bytes });
     }
 
     /// Starts sending the setup commands, from the first.
     fn set_up(&self, ctx: &mut Context<Iim>) {
         ctx.play(&self.setup, setup_commands(&ctx.params()));
-    }
-
-    fn show_status(&self, ctx: &mut Context<Iim>) {
-        tlm!(ctx, sensor = self.link.status().to_string());
-    }
-
-    fn stop_streaming(&mut self) {
-        // Fails if it isn't connected, and then there's nothing to stop.
-        let _ = self.link.write(&simple(IimCmdType::StopStreaming));
-    }
-}
-
-/// Waits for the next packet each time it's called. One read can hold part of a packet or several.
-fn read_packets(mut port: File) -> impl FnMut() -> io::Result<IimEvent> {
-    let mut reader = IimFrameReader::new(FIELDS);
-    move || loop {
-        if let Some(packet) = reader.next_frame() {
-            return Ok(IimEvent::Packet(packet));
-        }
-        reader.push(&serial::read(&mut port)?);
     }
 }
 

@@ -15,6 +15,7 @@ use super::entry::Severity;
 use super::events::NodeGetter;
 use super::handle::{Handle, Host};
 use super::log::Emitter;
+use super::params::Params;
 use super::sequence::{Sequence, Timetable};
 use super::system::Component;
 use super::timer::{Timer, Timers};
@@ -41,7 +42,7 @@ pub struct Context<C: Component> {
     /// Whether the last event was a timer's. Then mail goes first, so that a fast timer can't hold it up.
     timer_went_last: bool,
 
-    params: C::Params,
+    params: Params<C::Params>,
     /// The events for params that were set, which go before anything else.
     next: VecDeque<C::Event>,
     /// The events listed with `on`: the params each is for, and what makes it.
@@ -75,6 +76,7 @@ impl<C: Component> Context<C> {
         name: &'static str,
         own: Address<C::Event>,
         mail: Receiver<Mail<C::Event>>,
+        params: Params<C::Params>,
         log: Emitter,
         quit: Sender<()>,
     ) -> Self {
@@ -87,7 +89,7 @@ impl<C: Component> Context<C> {
             quit,
             timers: Timers::new(log.clone()),
             timer_went_last: false,
-            params: C::Params::default(),
+            params,
             next: VecDeque::new(),
             on_params: Vec::new(),
             periods: Vec::new(),
@@ -135,14 +137,14 @@ impl<C: Component> Context<C> {
             }
         }
         for each in &mut self.periods {
-            let Some(new) = each.period.get(&self.params) else { continue };
+            let Some(new) = each.period.get(&self.params.now) else { continue };
             if new != each.now {
                 each.now = new;
                 self.timers.start(&each.timer, new);
             }
         }
         for each in &mut self.nodes {
-            let Some(new) = (each.node)(&self.params) else { continue };
+            let Some(new) = (each.node)(&self.params.now) else { continue };
             if new != each.now {
                 each.now = new;
                 self.bus.follow(each.event, new);
@@ -283,7 +285,7 @@ impl<C: Component> Context<C> {
 
     /// The current param values.
     pub fn params(&self) -> C::Params {
-        self.params.clone()
+        self.params.now.clone()
     }
 
     /// The component's own address, for threads it starts.

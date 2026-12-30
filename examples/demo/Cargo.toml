@@ -13,6 +13,7 @@ keel-core = { path = "../../crates/keel-core" }
 keel-health = { path = "../../crates/components/health" }
 keel-recorder = { path = "../../crates/components/recorder" }
 keel-saver = { path = "../../crates/components/saver" }
+keel-stream = { path = "../../crates/components/stream" }
 keel-support = { path = "../../crates/support" }
 # Only for src/septentrio.rs and src/iim.rs.
 invensense-iim4623x = { git = "https://github.com/sammeboy635/Sensors" }

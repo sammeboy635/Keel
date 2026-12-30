@@ -4,5 +4,4 @@ pub mod http;
 pub mod iim;
 pub mod messages;
 pub mod septentrio;
-pub mod serial;
 pub mod web;

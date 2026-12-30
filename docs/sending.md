@@ -20,6 +20,7 @@ flowchart TD
 If the answer is no, the component stays asleep. `Msg(Message)` says yes to every message sent to it on the bus, and `Recorded(Message)` to everything.
 
 - **The bus is for telling components things.** It delivers what `send!` sends to a component, or to all of them. It tells every component that listed `ParamChange` when a param is set.
+- **A component can leave out what's sent to everyone.** With `Received(StreamBytes) to self`, only messages sent to its own ID wake it.
 - **A component can listen to just one node.** With `Position(GnssPosition) from NavigatorParams.gnss`, the hub also checks who sent it. When that param changes, the component tells the hub the new ID. If it never changes, it can be a field of the component: `from Navigator.gnss`. See [`examples/follow`](../examples/follow).
 - **The log is for recording.** It hears log lines, telemetry, and everything on the bus.
 - **What's meant for one component**, such as its commands, goes straight to it. Its timers don't travel at all: it keeps them itself, and `ctx.next()` returns their events when they're due.
@@ -47,7 +48,7 @@ sequenceDiagram
 
 ## Example: a param change
 
-`imu` listed `BaudChanged on IimParams.baud`, `saver` listed `Changed(ParamChange) from bus`, and `recorder` listed `Recorded(Message)`.
+`imu` listed `SetupChanged on IimParams.{rate_div, pps_sync}`, `saver` listed `Changed(ParamChange) from bus`, and `recorder` listed `Recorded(Message)`.
 
 ```mermaid
 sequenceDiagram
@@ -57,10 +58,10 @@ sequenceDiagram
     participant saver
     participant recorder
 
-    you->>imu: set imu.baud
+    you->>imu: set imu.rate_div
     Note over imu: Changes it between two events
     imu->>hub: ParamChange, for the others
-    imu->>imu: BaudChanged, before its next event
+    imu->>imu: SetupChanged, before its next event
     hub->>recorder: Recorded(message)
     hub->>saver: Changed(change)
 ```

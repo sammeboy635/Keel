@@ -77,6 +77,12 @@ fn main() {
             kct8103l_transmit: pins.gpio5,
         },
     };
+    let lora = Lora { board: radio }.with(|params| {
+        // The same on both boards, and allowed where you are.
+        params.frequency_khz = 915_000;
+        params.spreading_factor = 7;
+        params.power_dbm = 14;
+    });
     let wifi = Wifi {
         modem: peripherals.modem,
         settings: settings.clone(),
@@ -101,8 +107,8 @@ fn main() {
     // After those three, so that they hear when it's up.
     system.spawn("wifi", WIFI, wifi);
     system.spawn("board", BOARD, Board);
-    // Only listens until something tells it to send.
-    system.spawn("lora", LORA, Lora { board: radio });
+    // Off until `param set lora.enabled on`, and then it only listens until something tells it to send.
+    system.spawn("lora", LORA, lora);
     system.spawn("lora_ping", LORA_PING, LoraPing { lora: LORA });
     // These three do nothing until they're started from the console.
     system.spawn("ponger", PONGER, Ponger);
