@@ -94,7 +94,7 @@ const RESERVED: [&str; 7] = ["param", "tlm", "help", "quit", "exit", "all", BUS]
 
 struct Instance {
     handle: Handle,
-    /// Hears what the others log or that their params are set, so it stops after them.
+    /// Lists something `from log`, so it stops after the others.
     outlasts: bool,
     quit: Box<dyn Fn()>,
     /// Ends when it has finished.
@@ -185,7 +185,7 @@ impl System {
         };
         let events = Subscriptions::<C::Event>::new();
         check_timed(name, &events.timed, &component);
-        let outlasts = events.hears_params || !events.from_log.is_empty();
+        let outlasts = !events.from_log.is_empty();
 
         let (tx, mail) = mpsc::channel();
         let address = Address { id, tx, seat: self.hub.seat() };
@@ -319,8 +319,8 @@ impl System {
     }
 
     /// Closes the bus, so that stopping instances don't look like missing nodes, then stops
-    /// every instance, then the log so that final lines are still recorded. Instances that hear
-    /// the others' log or param changes stop after them, once they've been sent everything. The last one
+    /// every instance, then the log so that final lines are still recorded. Instances that list
+    /// something `from log` stop after the others, once they've been sent everything. The last one
     /// spawned stops first, so the first one spawned hears the final lines of all of them.
     pub fn shutdown(self) {
         self.hub.close_bus();

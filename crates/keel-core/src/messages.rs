@@ -15,8 +15,6 @@ pub enum To {
     Log,
     /// Whoever wants the sender's latest telemetry.
     Tlm,
-    /// Every component that wants to know that a param was set, over the bus, as a `ParamChange`.
-    Param,
 }
 
 /// Anything a component sent: a message to another one, a log line, telemetry, or a param change.
@@ -100,7 +98,6 @@ impl Msg {
             To::Node(_) => format!("/{}/{}", self.source, self.schema.name),
             To::Log => "/log".to_string(),
             To::Tlm => format!("/{}/tlm", self.source),
-            To::Param => format!("/{}/param", self.source),
         }
     }
 }

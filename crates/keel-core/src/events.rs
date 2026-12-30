@@ -27,8 +27,6 @@ pub struct Subscriptions<E> {
     pub(crate) from_bus: Vec<Reader<E>>,
     /// The same, for those that only want to hear from one node.
     pub(crate) from_node: Vec<FromNode<E>>,
-    /// Whether any of those is for param changes.
-    pub(crate) hears_params: bool,
     /// The same as `from_bus`, for everything that anyone sends.
     pub(crate) from_log: Vec<Reader<E>>,
     pub(crate) instance: Option<fn(Handle) -> E>,
@@ -53,7 +51,6 @@ impl<E: Events> Subscriptions<E> {
             timed: Vec::new(),
             from_bus: Vec::new(),
             from_node: Vec::new(),
-            hears_params: false,
             from_log: Vec::new(),
             instance: None,
         };
@@ -68,7 +65,7 @@ impl<E: Events> Subscriptions<E> {
 
     /// For an event listed with `from bus`.
     pub fn from_bus<M: Contents>(&mut self, event: fn(Msg<M>) -> E) {
-        self.hears::<M>();
+        const { assert!(!is_kept(M::KIND), "messages of kind 0 aren't sent on the bus") };
         self.from_bus.push(reader(event));
     }
 
@@ -79,8 +76,7 @@ impl<E: Events> Subscriptions<E> {
         let read = reader(event);
         self.from_bus.push(Box::new(move |message| {
             // It only gets its own and those for everyone.
-            let to_everyone = matches!(message.to, To::Node(ALL_NODES) | To::Param);
-            if to_everyone { None } else { read(message) }
+            if message.to == To::Node(ALL_NODES) { None } else { read(message) }
         }));
     }
 
@@ -90,14 +86,9 @@ impl<E: Events> Subscriptions<E> {
         node: fn(&P) -> NodeId,
         event: fn(Msg<M>) -> E,
     ) {
-        self.hears::<M>();
+        const { assert!(!is_kept(M::KIND), "messages of kind 0 aren't sent on the bus") };
         let node = Box::new(move |holder: &dyn Any| holder.downcast_ref().map(node));
         self.from_node.push(FromNode { node, event: reader(event) });
-    }
-
-    fn hears<M: Contents>(&mut self) {
-        const { assert!(!is_kept(M::KIND), "messages of kind 0 aren't sent on the bus") };
-        self.hears_params |= M::KIND.is_none() || is_keels(M::KIND);
     }
 
     /// For an event listed with `from log`.
@@ -142,7 +133,7 @@ fn reader<M: Contents, E: 'static>(event: fn(Msg<M>) -> E) -> Reader<E> {
 /// With `from bus`, it arrives with each message of that type: `Ping(Msg<PingMsg>) from bus`. Then
 /// `ping.count` is one of its fields and `ping.src` is who sent it, whose name is `ping.source`: see
 /// [`Msg`](crate::messages::Msg). `Changed(Msg<ParamChange>) from bus` arrives whenever a
-/// param of any component is set.
+/// param of another component is set, because that's sent to everyone.
 ///
 /// That includes messages sent to everyone. With `to self`, only those sent to this component's own ID
 /// arrive: `Received(Msg<StreamBytes>) to self`.
@@ -159,9 +150,9 @@ fn reader<M: Contents, E: 'static>(event: fn(Msg<M>) -> E) -> Reader<E> {
 ///
 /// A plain `Msg` can be of any type, and stays packed until you `decode` it:
 ///
-/// - `Heard(Msg) from bus`: all that others send it, and every param change.
-/// - `Recorded(Msg) from log`: every bus message, log line, telemetry update, and param change, for
-///   recorders and downlinks. Don't log or update telemetry for each one: that arrives here too, so it
+/// - `Heard(Msg) from bus`: all that others send it.
+/// - `Recorded(Msg) from log`: every bus message, log line, and telemetry update, for recorders and
+///   downlinks. Don't log or update telemetry for each one: that arrives here too, so it
 ///   would never end.
 ///
 /// For a timer that the component itself starts and stops, list just `Tick` and use

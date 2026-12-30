@@ -12,8 +12,8 @@ use super::error::Rejected;
 use super::schema::Value;
 
 crate::messages! {
-    /// Sent on the bus by a component when one of its params is set, to every component that lists it
-    /// `from bus`.
+    /// Sent to everyone by a component when one of its params is set. To know about its own, a component
+    /// lists an event with `on` instead.
     0xFFFF_FF00 ParamChange {
         1 name: String,
         2 value: String,

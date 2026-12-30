@@ -143,9 +143,9 @@ What a component lists in `events!` decides what it's sent:
 | `Ping(Msg<PingMsg>) from bus` | another node sends that message to it, or to everyone (any name) |
 | `Received(Msg<StreamBytes>) to self` | another node sends that message to it, not to everyone (any name) |
 | `Position(Msg<GnssPosition>) from MyParams.gnss` | the node with the ID in that param, or field of the component, sends that message (any name) |
-| `Heard(Msg) from bus` | another node sends it any message, or a param is set (any name) |
+| `Heard(Msg) from bus` | another node sends it any message (any name) |
 | `PortChanged on MyParams.port` | that param was set (any name) |
-| `Changed(Msg<ParamChange>) from bus` | a param of any component is set (any name) |
+| `Changed(Msg<ParamChange>) from bus` | a param of another component is set (any name) |
 | `Line(Msg<LogPacket>) from log` | any component sends that message, to anyone (any name) |
 | `Recorded(Msg) from log` | any component sends anything (any name) |
 | `Instance(Handle)` | another instance exists, once for each |
@@ -170,7 +170,7 @@ A feature is an ordinary component. What it lists in `events!` decides what it c
 | Event | Gives it | Example |
 |---|---|---|
 | `Recorded(Msg) from log` | everything any component sends | [recorder](crates/components/recorder/src/recorder.rs), [console](crates/components/console/src/console.rs), [web](examples/demo/src/web.rs) |
-| `Changed(Msg<ParamChange>) from bus` | every param change, in any component | [saver](crates/components/saver/src/saver.rs) |
+| `Changed(Msg<ParamChange>) from log` | every param change, in any component | [saver](crates/components/saver/src/saver.rs) |
 | `Instance(Handle)` | a handle to every other instance | [health](crates/components/health/src/health.rs), [saver](crates/components/saver/src/saver.rs), [console](crates/components/console/src/console.rs), [web](examples/demo/src/web.rs) |
 
 `handle.call(|host| ...)` runs a function as that instance, between its events, where it can read and set params (`host.params`, `host.set_param`). It returns `false` if the instance has stopped. `handle.command(&["send", "5"])` sends it a command, as if typed; `handle.commands` lists them. Neither waits, so a hung component can't hang the feature too. The components being reached need no code for any of this.

@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use keel_core::error::Rejected;
 use keel_core::handle::Host;
-use keel_core::params::{unknown, ParamInfo};
+use keel_core::params::{unknown, ParamChange, ParamInfo};
 use keel_core::prelude::*;
 use keel_core::schema::hex;
 use keel_core::system::BUS;
@@ -94,7 +94,7 @@ impl Component for Console {
                     }
                 }
                 ConsoleEvent::Recorded(item) => {
-                    if item.to == To::Param {
+                    if item.decode::<ParamChange>().is_some() {
                         if let Some(instance) = state.find(item.source) {
                             ask_params(&instance.handle, &ctx);
                         }
@@ -336,7 +336,7 @@ impl State {
             // A broadcast reached every node.
             To::Node(ALL_NODES) => self.find(name).is_some(),
             To::Node(dst) => self.node(dst) == name,
-            To::Log | To::Tlm | To::Param => false,
+            To::Log | To::Tlm => false,
         };
         received || item.source == name
     }
@@ -354,8 +354,6 @@ impl State {
                 }
                 return;
             }
-            // Its log line is what the operator sees.
-            To::Param => return,
         }
         if self.prints(&item, params) {
             self.print(&item, params);
@@ -367,7 +365,7 @@ impl State {
         let wanted = match item.to {
             To::Node(_) => params.messages,
             To::Log => item.decode::<LogPacket>().is_some_and(|p| p.severity >= params.level),
-            To::Tlm | To::Param => true,
+            To::Tlm => true,
         };
         wanted && params.print && !self.muted.iter().any(|name| *name == item.source)
     }
@@ -394,7 +392,6 @@ impl State {
                 ("MSG", format!("-> {dst} {name}  {}", fields()))
             }
             To::Tlm => ("TLM", fields()),
-            To::Param => ("PARAM", fields()),
             To::Log => match item.decode::<LogPacket>() {
                 Some(line) => (line.severity.name(), line.message),
                 None => ("LOG", fields()),

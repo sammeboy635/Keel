@@ -50,9 +50,8 @@ events! {
 /// Records every bus message, log line, telemetry update, and param change to MCAP files in
 /// `dir`:
 ///
-/// - `/<instance>/<message>`: messages it sent
+/// - `/<instance>/<message>`: messages it sent, with a `ParamChange` for each param set
 /// - `/<instance>/tlm`: its telemetry
-/// - `/<instance>/param`: each param set
 /// - `/log`: every log line
 pub struct Recorder {
     pub dir: PathBuf,

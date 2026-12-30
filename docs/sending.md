@@ -19,7 +19,7 @@ flowchart TD
 
 If the answer is no, the component stays asleep. `Heard(Msg) from bus` says yes to every message sent to it on the bus, and `Recorded(Msg) from log` to everything.
 
-- **The bus is for telling components things.** It delivers what `send!` sends to a component, or to all of them. It tells every component that listed `ParamChange` when a param is set.
+- **The bus is for telling components things.** It delivers what `send!` sends to a component, or to all of them. When a param is set, its component sends a `ParamChange` to all of them.
 - **A component can leave out what's sent to everyone.** With `Received(Msg<StreamBytes>) to self`, only messages sent to its own ID wake it.
 - **A component can listen to just one node.** With `Position(Msg<GnssPosition>) from NavigatorParams.gnss`, the hub also checks who sent it. When that param changes, the component tells the hub the new ID. If it never changes, it can be a field of the component: `from Navigator.gnss`. See [`examples/follow`](../examples/follow).
 - **The log is for recording.** It hears log lines, telemetry, and everything on the bus.
@@ -48,7 +48,7 @@ sequenceDiagram
 
 ## Example: a param change
 
-`imu` listed `SetupChanged on IimParams.{rate_div, pps_sync}`, `saver` listed `Changed(Msg<ParamChange>) from bus`, and `recorder` listed `Recorded(Msg) from log`.
+`imu` listed `SetupChanged on IimParams.{rate_div, pps_sync}`, `saver` listed `Changed(Msg<ParamChange>) from log`, and `recorder` listed `Recorded(Msg) from log`.
 
 ```mermaid
 sequenceDiagram
@@ -60,7 +60,7 @@ sequenceDiagram
 
     you->>imu: set imu.rate_div
     Note over imu: Changes it between two events
-    imu->>hub: ParamChange, for the others
+    imu->>hub: ParamChange, to everyone
     imu->>imu: SetupChanged, before its next event
     hub->>recorder: Recorded(message)
     hub->>saver: Changed(change)

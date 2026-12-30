@@ -3,8 +3,6 @@
 //! A component's ID is only its address. Sending to it reaches that component, and sending to 0 reaches
 //! all of them, so none can have 0 as its own. What a component hears is up to its `events!`.
 //!
-//! It also tells every component that wants to know when a param is set, on any node.
-//!
 //! It carries the same `Msg` that the log records. `Frame` is how one would travel over a
 //! UDP or serial link.
 
@@ -198,12 +196,6 @@ impl Router {
         self.listeners.retain(|deliver| deliver(message));
         match message.to {
             To::Node(dst) if self.open => self.route_to(dst, message),
-            To::Param => {
-                for node in self.nodes.iter().filter(|node| node.hears(message.src)) {
-                    (node.deliver)(message);
-                }
-                Ok(())
-            }
             // Only for listeners, or from an instance that is stopping, to one that may have already.
             _ => Ok(()),
         }

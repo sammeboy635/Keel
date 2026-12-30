@@ -44,7 +44,7 @@ The console is an ordinary component, in [`crates/components/console`](../../cra
 - It never waits for an instance, so one that hangs can't hang it. Only the line that needs its answer waits, for up to 5 seconds.
 - Only whoever typed a line gets its answer. What was done is logged for everyone, wherever it was typed: `Ran recorder stop` for commands, and the new value for params.
 - `console.print` off hides the log but not answers, for a terminal with only what you type.
-- Spawn it first. At shutdown, components that hear the others' log or param changes stop last, in reverse order, so it also prints the others' last lines.
+- Spawn it first. At shutdown, components that list something `from log` stop last, in reverse order, so it also prints the others' last lines.
 
 ## Web page
 
@@ -67,7 +67,7 @@ Recording is off by default. Turn it on with `recorder start`, or with `param se
 |---|---|
 | `/<instance>/<message>` | bus messages that instance sent, such as `/imu/ImuSample` |
 | `/<instance>/tlm` | its telemetry, one field per value, whenever one changes |
-| `/<instance>/param` | the name and new value, each time one of its params is set |
+| `/<instance>/ParamChange` | the name and new value, each time one of its params is set |
 | `/log` | every log line, including those the console hides |
 
 - Data is written out every second, so a crash or power loss can lose about the last second and leaves the file without its ending. The rest is still readable.

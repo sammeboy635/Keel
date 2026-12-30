@@ -23,8 +23,8 @@ events! {
         Cmd(SaverCmd),
         /// A component started: give it back its saved values.
         Instance(Handle),
-        /// Someone's param was set.
-        Changed(Msg<ParamChange>) from bus,
+        /// Someone's param was set. From the log, because that still works during shutdown.
+        Changed(Msg<ParamChange>) from log,
     }
 }
 

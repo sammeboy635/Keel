@@ -227,7 +227,7 @@ sequenceDiagram
     main->>hub: Stop
 ```
 
-**Those that listen to the log, or to param changes, stop last,** and among them the last one spawned stops first. So spawn the component that prints or records the log first, and it hears the final lines of all the others.
+**Those that list something `from log` stop last,** and among them the last one spawned stops first. So spawn the component that prints or records the log first, and it hears the final lines of all the others.
 
 ## A whole program
 

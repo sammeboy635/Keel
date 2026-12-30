@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use keel_console::{ConsoleEvent, BUILT_IN};
 use keel_core::commands::CommandMeta;
-use keel_core::params::ParamInfo;
+use keel_core::params::{ParamChange, ParamInfo};
 use keel_core::prelude::*;
 use keel_support::history::History;
 use crate::http::{content_type, listen, respond, stream_events, Request};
@@ -90,7 +90,7 @@ impl Component for Web {
                     }
                 }
                 WebEvent::Recorded(item) => {
-                    if item.to == To::Param {
+                    if item.decode::<ParamChange>().is_some() {
                         if let Some(instance) = feed.find(item.source) {
                             ask_params(&instance.handle, &ctx);
                         }
@@ -199,7 +199,6 @@ impl Feed {
                 None => self.tlm.push((item, true)),
             },
             To::Log | To::Node(_) => self.log.add(item),
-            To::Param => {}
         }
     }
 

@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use super::bus::NodeId;
+use super::bus::{NodeId, ALL_NODES};
 use super::commands::{CommandMeta, CommandTable};
 use super::error::Rejected;
 use super::log::{log, Emitter};
@@ -96,7 +96,7 @@ pub struct Host<'a> {
 
 impl Host<'_> {
     /// Sets a param, or resets it if `raw` is `None`, and tells everyone: the operator with a
-    /// log line, and components with a `ParamChange`. Returns its new value.
+    /// log line, and the other components with a `ParamChange`. Returns its new value.
     pub fn set_param(&mut self, name: &str, raw: Option<&str>) -> Result<Value, Rejected> {
         self.params.set(name, raw)?;
         let param = self.params.list().into_iter().find(|p| p.name == name);
@@ -104,8 +104,7 @@ impl Host<'_> {
         log!(self, HI, "{name} = {}", param.value);
 
         let change = ParamChange { name: name.to_string(), value: param.value.to_string() };
-        // Unlike `Port::send`, this works after the bus has closed.
-        self.log.send(self.log.now(), To::Param, change.pack());
+        self.log.send(self.log.now(), To::Node(ALL_NODES), change.pack());
 
         self.set.push(param.name);
         Ok(param.value)
