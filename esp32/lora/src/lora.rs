@@ -1,6 +1,7 @@
 //! The component: what it sends, receives and can be told, and its loop.
 
 use std::collections::VecDeque;
+use std::time::Duration;
 
 use keel_core::prelude::*;
 
@@ -10,12 +11,19 @@ use crate::radio::{
 
 messages! {
     /// Asks `lora` to send this, up to 255 bytes. It can get lost on the way.
-    110 LoraSend { 1 data: Vec<u8> }
+    ///
+    /// `number` isn't sent. It comes back in the `LoraSent`, to tell packets apart.
+    110 LoraSend { 1 data: Vec<u8>, 2 number: u32 }
     /// The radio received this.
     ///
     /// `rssi_dbm` is how strong it was after the board's amplifier, which adds about 17 to 21 dB.
     /// `snr_db` is how far it was above the noise. LoRa can still read some that are below it.
     111 LoraReceived { 1 data: Vec<u8>, 2 rssi_dbm: f64, 3 snr_db: f64 }
+    /// Tells whoever sent a `LoraSend` what became of it: `ok` once the packet is out, which doesn't
+    /// mean that anyone received it. Otherwise it won't be sent.
+    ///
+    /// `air_time_us` is how long sending took, up to 10 ms too much.
+    112 LoraSent { 1 number: u32, 2 ok: bool, 3 air_time_us: Duration }
 }
 
 params! {
@@ -78,13 +86,19 @@ impl Component for Lora {
         };
         log!(ctx, HI, "The amplifier is a {}", radio.amplifier());
         let mut link =
-            Link { radio, waiting: VecDeque::new(), sending: false, settings_changed: false };
+            Link { radio, waiting: VecDeque::new(), sending: None, settings_changed: false };
         link.switch(&mut ctx);
 
         while let Some(event) = ctx.next().await {
             match event {
-                LoraEvent::Cmd(LoraCmd::Send { text }) => link.queue(text.into_bytes(), &mut ctx),
-                LoraEvent::Send(send) => link.queue(send.message.data, &mut ctx),
+                LoraEvent::Cmd(LoraCmd::Send { text }) => {
+                    let origin = Origin { node: ALL_NODES, number: 0 };
+                    link.queue(text.into_bytes(), origin, &mut ctx);
+                }
+                LoraEvent::Send(send) => {
+                    let LoraSend { data, number } = send.message;
+                    link.queue(data, Origin { node: send.src, number }, &mut ctx);
+                }
                 LoraEvent::Switched => link.switch(&mut ctx),
                 LoraEvent::SettingsChanged => link.settings_changed = true,
                 LoraEvent::Check if ctx.tlm.working => {
@@ -99,10 +113,24 @@ impl Component for Lora {
     }
 }
 
+/// Where a packet to send came from.
+#[derive(Clone, Copy)]
+struct Origin {
+    /// `ALL_NODES` if nobody is waiting to hear what became of it.
+    node: NodeId,
+    number: u32,
+}
+
+/// The packet that the radio is sending.
+struct Sending {
+    origin: Origin,
+    since: Duration,
+}
+
 struct Link {
     radio: Radio,
-    waiting: VecDeque<Vec<u8>>,
-    sending: bool,
+    waiting: VecDeque<(Vec<u8>, Origin)>,
+    sending: Option<Sending>,
     /// They're used once nothing is being sent.
     settings_changed: bool,
 }
@@ -118,10 +146,13 @@ impl Link {
     }
 
     fn stop(&mut self, ctx: &mut Context<Lora>) {
-        let unsent = self.waiting.len() as u32 + u32::from(self.sending);
-        self.waiting.clear();
-        self.sending = false;
-        tlm!(ctx, working = false, waiting = 0, dropped += unsent);
+        tlm!(ctx, working = false, waiting = 0);
+        if let Some(sending) = self.sending.take() {
+            dropped(sending.origin, ctx);
+        }
+        for (_, origin) in self.waiting.drain(..) {
+            dropped(origin, ctx);
+        }
         if let Err(error) = self.radio.turn_off() {
             log!(ctx, WARN, "Can't turn the radio off: {error}");
         }
@@ -139,26 +170,25 @@ impl Link {
 
     fn failed(&mut self, error: Error, ctx: &mut Context<Lora>) {
         log!(ctx, WARN, "Will try again: {error}");
-        if self.sending {
-            self.sending = false;
-            tlm!(ctx, dropped += 1);
-        }
         tlm!(ctx, working = false);
+        if let Some(sending) = self.sending.take() {
+            dropped(sending.origin, ctx);
+        }
     }
 
-    fn queue(&mut self, data: Vec<u8>, ctx: &mut Context<Lora>) {
+    fn queue(&mut self, data: Vec<u8>, origin: Origin, ctx: &mut Context<Lora>) {
         let LoraParams { enabled, max_waiting, .. } = ctx.params();
         if !enabled {
             log!(ctx, WARN, "Can't send: the radio is off");
-            tlm!(ctx, dropped += 1);
+            dropped(origin, ctx);
         } else if data.len() > MAX_PACKET {
             log!(ctx, WARN, "Can't send {} bytes: the most is {MAX_PACKET}", data.len());
-            tlm!(ctx, dropped += 1);
+            dropped(origin, ctx);
         } else if self.waiting.len() >= max_waiting as usize {
             log!(ctx, WARN, "Can't send: {} packets are already waiting", self.waiting.len());
-            tlm!(ctx, dropped += 1);
+            dropped(origin, ctx);
         } else {
-            self.waiting.push_back(data);
+            self.waiting.push_back((data, origin));
             tlm!(ctx, waiting = self.waiting.len() as u32);
         }
     }
@@ -169,19 +199,22 @@ impl Link {
             Some(Outcome::Received(packet)) => publish(packet, ctx),
             Some(Outcome::Damaged) => tlm!(ctx, damaged += 1),
             Some(Outcome::Sent) => {
-                self.sending = false;
-                tlm!(ctx, sent += 1);
+                if let Some(Sending { origin, since }) = self.sending.take() {
+                    tlm!(ctx, sent += 1);
+                    report(origin, true, ctx.now() - since, ctx);
+                }
                 self.radio.listen()?;
             }
             Some(Outcome::NotSent) => {
-                self.sending = false;
                 log!(ctx, WARN, "The radio didn't finish sending a packet");
-                tlm!(ctx, dropped += 1);
+                if let Some(sending) = self.sending.take() {
+                    dropped(sending.origin, ctx);
+                }
                 self.radio.listen()?;
             }
             None => {}
         }
-        if self.sending {
+        if self.sending.is_some() {
             return Ok(());
         }
         if self.settings_changed {
@@ -189,12 +222,24 @@ impl Link {
             self.radio.configure(&settings(&ctx.params()))?;
             self.radio.listen()?;
         }
-        if let Some(data) = self.waiting.pop_front() {
-            self.sending = true;
+        if let Some((data, origin)) = self.waiting.pop_front() {
+            self.sending = Some(Sending { origin, since: ctx.now() });
             tlm!(ctx, waiting = self.waiting.len() as u32);
             self.radio.send(&data)?;
         }
         Ok(())
+    }
+}
+
+fn dropped(origin: Origin, ctx: &mut Context<Lora>) {
+    tlm!(ctx, dropped += 1);
+    report(origin, false, Duration::ZERO, ctx);
+}
+
+/// Tells whoever sent the packet what became of it.
+fn report(origin: Origin, ok: bool, air_time_us: Duration, ctx: &mut Context<Lora>) {
+    if origin.node != ALL_NODES {
+        send!(ctx, origin.node, LoraSent { number: origin.number, ok, air_time_us });
     }
 }
 

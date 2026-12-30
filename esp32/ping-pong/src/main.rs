@@ -9,7 +9,7 @@ use esp_idf_svc::sys;
 use keel_core::prelude::*;
 use keel_ping_pong::pinger::{Pinger, PingerCmd, PingerEvent};
 use keel_ping_pong::ponger::{Ponger, PongerCmd, PongerEvent};
-use lora::{AmplifierPins, HeltecV4, Lora};
+use lora::{AmplifierPins, HeltecV4, Lora, LoraPing};
 
 events! {
     enum PrinterEvent {
@@ -44,6 +44,7 @@ const NAV_PINGER: NodeId = 2;
 const AUX_PINGER: NodeId = 3;
 const BOARD: NodeId = 4;
 const LORA: NodeId = 5;
+const LORA_PING: NodeId = 6;
 
 fn main() {
     // Must come first, or parts of ESP-IDF that Rust needs can be left out.
@@ -79,6 +80,7 @@ fn main() {
     };
     // Only listens until something tells it to send.
     system.spawn("lora", LORA, Lora { board: radio });
+    system.spawn("lora_ping", LORA_PING, LoraPing { lora: LORA });
     let ponger = system.spawn("ponger", PONGER, Ponger);
     // Two instances of one component. Each only gets the pongs to its own pings.
     let nav = system.spawn("nav_pinger", NAV_PINGER, Pinger { ponger: PONGER });
