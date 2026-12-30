@@ -104,7 +104,7 @@ impl Host<'_> {
         log!(self, HI, "{name} = {}", param.value);
 
         let change = ParamChange { name: name.to_string(), value: param.value.to_string() };
-        // Unlike `Port::send`, this works for listeners on `ALL_NODES`, and after the bus has closed.
+        // Unlike `Port::send`, this works after the bus has closed.
         self.log.send(self.log.now(), To::Param, ParamChange::SCHEMA, change.to_bytes());
 
         self.set.push(param.name);

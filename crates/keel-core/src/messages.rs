@@ -42,7 +42,7 @@ pub struct Message {
     pub at: Duration,
     /// The instance that sent it.
     pub source: &'static str,
-    /// That instance's node ID, for replying. `ALL_NODES` if it can't get replies.
+    /// That instance's node ID, for replying. `ALL_NODES` if keel itself sent it.
     pub node: NodeId,
     /// Where it was going.
     pub to: To,

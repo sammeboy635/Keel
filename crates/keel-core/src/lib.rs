@@ -85,10 +85,15 @@
 //!     }
 //! }
 //!
+//! nodes! {
+//!     PRINTER,
+//!     COUNTER,
+//! }
+//!
 //! fn main() {
 //!     let mut system = System::new(Clock::os());
-//!     system.spawn("printer", 0, Printer);
-//!     system.spawn("counter", 1, Counter);
+//!     system.spawn("printer", PRINTER, Printer);
+//!     system.spawn("counter", COUNTER, Counter);
 //!     system.wait();
 //!     system.shutdown();
 //! }

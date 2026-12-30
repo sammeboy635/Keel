@@ -75,9 +75,13 @@ impl Component for Counter {
 Start it with a name and a node ID:
 
 ```rust
+nodes! {
+    COUNTER,
+}
+
 fn main() {
     let mut system = System::new(Clock::os());
-    system.spawn("counter", 1, Counter);
+    system.spawn("counter", COUNTER, Counter);
     system.wait();
     system.shutdown();
 }
@@ -120,6 +124,7 @@ cargo run -p keel-demo    # then open http://127.0.0.1:8080
 | `commands!` | what an operator can tell it to do, with parsing and help |
 | `events!` | everything its loop reacts to |
 | `messages!` | what components send each other, as proto3 |
+| `nodes!` | the program's node IDs, numbered from 1 |
 | `field_type!` | your own type for a field, such as `Meters(f64)`, sent as the type inside |
 
 | Inside `run` | To |
@@ -150,7 +155,7 @@ What a component lists in `events!` decides what it's sent:
 
 ## The bus
 
-Instances send each other messages by node ID with `send!(ctx, id, message)`. Sending to 0 (`ALL_NODES`) reaches every other node. List a message in `events!` to receive it: `Ping(PingMsg) from bus` arrives with its fields and who sent it, `ping.count` and `ping.src`. An instance on node 0 hears everything but can't send.
+Instances send each other messages by node ID with `send!(ctx, id, message)`. Sending to 0 (`ALL_NODES`) reaches every other node. List a message in `events!` to receive it: `Ping(PingMsg) from bus` arrives with its fields and who sent it, `ping.count` and `ping.src`. An ID is only an address: what a component hears is up to its `events!`. No component can have ID 0.
 
 Everything a component sends is a `Message`, whether it goes to another component, the log, or telemetry: who sent it and when, where it's going, and its contents as proto3. `message.decode::<PingMsg>()` reads the contents, or gives `None` if it's something else.
 

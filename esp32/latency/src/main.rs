@@ -86,16 +86,22 @@ impl Component for Printer {
     }
 }
 
+nodes! {
+    PRINTER,
+    PONGER,
+    PROBER,
+}
+
 /// With no printer, one that hears lines but doesn't print them, or one that does.
 fn through_keel(printer: Option<Printer>) -> Vec<Trip> {
     let mut system = System::new(Clock::os());
     if let Some(printer) = printer {
-        system.spawn("printer", 0, printer);
+        system.spawn("printer", PRINTER, printer);
     }
-    let ponger = system.spawn("ponger", 1, Ponger);
+    let ponger = system.spawn("ponger", PONGER, Ponger);
     ponger.send(PongerEvent::Cmd(PongerCmd::Start));
     let (trips, results) = mpsc::channel();
-    system.spawn("prober", 2, Prober { ponger: ponger.id, trips });
+    system.spawn("prober", PROBER, Prober { ponger: PONGER, trips });
     let results = results.iter().take(PINGS).collect();
     system.shutdown();
     results

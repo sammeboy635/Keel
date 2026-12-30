@@ -40,19 +40,19 @@ impl Component for Operator {
                 OperatorEvent::Instance(handle) => handles.push(handle),
                 OperatorEvent::SlowDown => {
                     // The navigator hears about the first of these, but not the second.
-                    set(&handles, "gnss_a", "period_ms", "1000");
-                    set(&handles, "gnss_b", "period_ms", "1000");
+                    set(&handles, "gnss_a", "period_ms", 1000);
+                    set(&handles, "gnss_b", "period_ms", 1000);
                 }
-                OperatorEvent::Switch => set(&handles, "navigator", "gnss", "2"),
+                OperatorEvent::Switch => set(&handles, "navigator", "gnss", GNSS_B),
             }
         }
     }
 }
 
-fn set(handles: &[Handle], instance: &str, param: &'static str, value: &'static str) {
+fn set(handles: &[Handle], instance: &str, param: &'static str, value: u32) {
     for handle in handles.iter().filter(|handle| handle.name == instance) {
         handle.call(move |host| {
-            if let Err(error) = host.set_param(param, Some(value)) {
+            if let Err(error) = host.set_param(param, Some(&value.to_string())) {
                 log!(host, WARN, "Can't set {param}: {error}");
             }
         });
@@ -86,16 +86,26 @@ impl Component for Printer {
     }
 }
 
+nodes! {
+    PRINTER,
+    GNSS_A,
+    GNSS_B,
+    NAVIGATOR,
+    OPERATOR,
+    MONITOR_A,
+    MONITOR_B,
+}
+
 fn main() {
     let mut system = System::new(Clock::os());
     // First, so it doesn't miss anything.
-    system.spawn("printer", 0, Printer);
-    let gnss_a = system.spawn("gnss_a", 1, Receiver { latitude_deg: 59.91, longitude_deg: 10.75 });
-    let gnss_b = system.spawn("gnss_b", 2, Receiver { latitude_deg: 59.92, longitude_deg: 10.76 });
-    system.spawn("navigator", 3, Navigator);
-    system.spawn("operator", 4, Operator);
-    system.spawn("monitor_a", 5, Monitor { receiver: gnss_a.id });
-    system.spawn("monitor_b", 6, Monitor { receiver: gnss_b.id });
+    system.spawn("printer", PRINTER, Printer);
+    system.spawn("gnss_a", GNSS_A, Receiver { latitude_deg: 59.91, longitude_deg: 10.75 });
+    system.spawn("gnss_b", GNSS_B, Receiver { latitude_deg: 59.92, longitude_deg: 10.76 });
+    system.spawn("navigator", NAVIGATOR, Navigator.with(|params| params.gnss = GNSS_A));
+    system.spawn("operator", OPERATOR, Operator);
+    system.spawn("monitor_a", MONITOR_A, Monitor { receiver: GNSS_A });
+    system.spawn("monitor_b", MONITOR_B, Monitor { receiver: GNSS_B });
 
     thread::sleep(Duration::from_secs(5));
     system.shutdown();

@@ -5,7 +5,7 @@ use crate::receiver::GnssPosition;
 
 params! {
     pub struct NavigatorParams {
-        gnss: u32 = 1 => "Node ID of the GNSS receiver to use (0 = all of them)",
+        gnss: u32 = 0 => "Node ID of the GNSS receiver to use (0 = all of them)",
     }
 }
 

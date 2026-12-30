@@ -155,12 +155,10 @@ impl System {
     }
 
     /// Starts `component` as the instance `name` on node `id` and returns its address.
-    /// ID 0 makes it a receive-only listener that hears every message.
     ///
-    /// Panics if the name or nonzero ID is taken, the name is reserved or isn't `[a-z0-9_]+`,
-    /// an event arrives according to another component's params or fields, one is listed with
-    /// `to self` on node 0, or a param starts as something that it can't be set to: these are wiring
-    /// mistakes, so they fail at startup.
+    /// Panics if the name or ID is taken, the ID is 0, the name is reserved or isn't `[a-z0-9_]+`,
+    /// an event arrives according to another component's params or fields, or a param starts as
+    /// something that it can't be set to: these are wiring mistakes, so they fail at startup.
     #[track_caller]
     pub fn spawn<S: Spawn>(
         &mut self,
@@ -187,7 +185,6 @@ impl System {
         };
         let events = Subscriptions::<C::Event>::new();
         check_timed(name, &events.timed, &component);
-        assert!(id != ALL_NODES || !events.to_self, "{name} lists `to self`, so it needs an ID of its own");
         let outlasts = events.hears_params || !events.from_log.is_empty();
 
         let (tx, mail) = mpsc::channel();
@@ -279,13 +276,10 @@ impl System {
             !RESERVED.contains(&name),
             "instance name is reserved: {name}"
         );
+        assert!(id != ALL_NODES, "{name} can't have node ID 0: sending to 0 reaches everyone");
         for Instance { handle: other, .. } in &self.instances {
             assert!(other.name != name, "duplicate instance name: {name}");
-            assert!(
-                other.id != id || id == ALL_NODES,
-                "duplicate node ID {id}: {} and {name}",
-                other.name
-            );
+            assert!(other.id != id, "duplicate node ID {id}: {} and {name}", other.name);
         }
     }
 

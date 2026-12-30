@@ -1,9 +1,7 @@
 //! Carries messages between nodes, addressed by ID.
 //!
-//! | ID   | Sending to it      | Listening as it          |
-//! |------|--------------------|--------------------------|
-//! | 0    | reaches every node | hears every message      |
-//! | 1..  | reaches that node  | hears its own ID, plus 0 |
+//! A component's ID is only its address. Sending to it reaches that component, and sending to 0 reaches
+//! all of them, so none can have 0 as its own. What a component hears is up to its `events!`.
 //!
 //! It also tells every component that wants to know when a param is set, on any node.
 //!
@@ -22,7 +20,7 @@ use super::params::ParamChange;
 /// A node's address on the bus. Each instance has one, given to `System::spawn`.
 pub type NodeId = u32;
 
-/// Broadcast when sending; every message when listening.
+/// Everyone: every other node when sending, any sender when listening. No component has this ID.
 pub const ALL_NODES: NodeId = 0;
 
 /// Kinds from this one up are keel's own, and components can't send them.
@@ -98,14 +96,10 @@ impl Port {
 
     /// Sends `msg` to one node, or to every other node if `dst` is `ALL_NODES`.
     ///
-    /// Returns whether the bus took it, not whether it arrived. Listeners on `ALL_NODES` have
-    /// no address to reply to, so they can't send.
+    /// Returns whether the bus took it, not whether it arrived.
     pub fn send<M: ProtoMessage>(&self, dst: NodeId, msg: &M) -> bool {
         const { assert!(M::KIND != 0, "messages of kind 0 aren't sent on the bus") };
         const { assert!(M::KIND < KEEL_KINDS, "only keel sends messages of this kind") };
-        if self.log.node() == ALL_NODES {
-            return false;
-        }
         self.log.send(self.log.now(), To::Node(dst), M::SCHEMA, msg.to_bytes())
     }
 
@@ -129,6 +123,38 @@ macro_rules! send {
 }
 
 pub use send;
+
+/// Declare a program's node IDs, numbered from 1 in this order:
+///
+/// ```
+/// use keel_core::prelude::*;
+///
+/// nodes! {
+///     CONSOLE,
+///     GNSS,
+///     GNSS_PORT,
+/// }
+///
+/// assert_eq!((CONSOLE, GNSS, GNSS_PORT), (1, 2, 3));
+/// ```
+///
+/// Each is a `NodeId` constant. If something outside the program knows the numbers, such as another
+/// computer or a saved param that holds one, add new ones at the end.
+#[macro_export]
+macro_rules! nodes {
+    // One at a time, each one more than the one before.
+    (@after $before:expr;) => {};
+    (@after $before:expr; [$( $meta:tt )*] $vis:vis $name:ident $( $rest:tt )*) => {
+        $( $meta )*
+        $vis const $name: $crate::bus::NodeId = $before + 1;
+        $crate::nodes!(@after $name; $( $rest )*);
+    };
+    ($( $(#[$meta:meta])* $vis:vis $name:ident ),+ $(,)?) => {
+        $crate::nodes!(@after $crate::bus::ALL_NODES; $( [$( #[$meta] )*] $vis $name )+);
+    };
+}
+
+pub use nodes;
 
 /// A node that hears messages.
 pub(super) struct Attached {
@@ -210,10 +236,8 @@ impl Router {
         let (src, kind) = (message.node, message.schema.kind);
         let mut routed = dst == ALL_NODES;
         for node in self.nodes.iter().filter(|node| node.hears(src)) {
-            let addressed = node.id == dst || (dst == ALL_NODES && node.id != src);
-            if addressed || node.id == ALL_NODES {
-                let delivered = (node.deliver)(message);
-                routed |= addressed && delivered;
+            if node.id == dst || (dst == ALL_NODES && node.id != src) {
+                routed |= (node.deliver)(message);
             }
         }
         if !routed {

@@ -40,11 +40,6 @@ impl Emitter {
         self.source
     }
 
-    /// The instance's node ID.
-    pub(super) fn node(&self) -> NodeId {
-        self.node
-    }
-
     /// Sends a message from this instance to the hub, which everything goes through. `false` if the
     /// system has shut down.
     pub fn send(&self, at: Duration, to: To, schema: Schema, payload: Vec<u8>) -> bool {

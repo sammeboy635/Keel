@@ -18,6 +18,7 @@ pub use super::log::log;
 pub use super::tlm::tlm;
 
 // The tables, and the trait that gives messages `encode` and `decode`.
+pub use super::bus::nodes;
 pub use super::commands::commands;
 pub use super::events::events;
 pub use super::messages::{messages, Message, ProtoMessage, To};

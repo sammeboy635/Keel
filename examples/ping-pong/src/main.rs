@@ -34,10 +34,12 @@ impl Component for Printer {
     }
 }
 
-const PRINTER: NodeId = 0;
-const PONGER: NodeId = 1;
-const NAV_PINGER: NodeId = 2;
-const AUX_PINGER: NodeId = 3;
+nodes! {
+    PRINTER,
+    PONGER,
+    NAV_PINGER,
+    AUX_PINGER,
+}
 
 fn main() {
     let mut system = System::new(Clock::os());

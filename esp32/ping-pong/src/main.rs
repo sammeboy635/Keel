@@ -24,19 +24,21 @@ const WIFI_PASSWORD: &str = env!("WIFI_PASSWORD");
 /// Whoever has this can update the program, read its log and use its console.
 const UPDATE_KEY: &str = env!("UPDATE_KEY");
 
-const PONGER: NodeId = 1;
-const NAV_PINGER: NodeId = 2;
-const AUX_PINGER: NodeId = 3;
-const BOARD: NodeId = 4;
-const LORA: NodeId = 5;
-const LORA_PING: NodeId = 6;
-const DISPLAY: NodeId = 7;
-const SAVER: NodeId = 8;
-const CONSOLE: NodeId = 9;
-const LOG_SENDER: NodeId = 10;
-const UPDATER: NodeId = 11;
-const CONSOLE_SERVER: NodeId = 12;
-const WIFI: NodeId = 13;
+nodes! {
+    PONGER,
+    NAV_PINGER,
+    AUX_PINGER,
+    BOARD,
+    LORA,
+    LORA_PING,
+    DISPLAY,
+    SAVER,
+    CONSOLE,
+    LOG_SENDER,
+    UPDATER,
+    CONSOLE_SERVER,
+    WIFI,
+}
 
 fn main() {
     // Must come first, or parts of ESP-IDF that Rust needs can be left out.

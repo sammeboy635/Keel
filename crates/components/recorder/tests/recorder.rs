@@ -51,7 +51,7 @@ fn read(file: &[u8]) -> Vec<(String, Vec<u8>)> {
 fn records_messages_tlm_and_log_until_the_end() {
     let dir = std::env::temp_dir().join(format!("keel-recorder-{}", std::process::id()));
     let mut system = System::new(Clock::os());
-    let recorder = system.spawn("recorder", 0, Recorder { dir: dir.clone() });
+    let recorder = system.spawn("recorder", 4, Recorder { dir: dir.clone() });
     recorder.send(RecorderEvent::Cmd(RecorderCmd::Start));
     let ponger = system.spawn("ponger", 1, Ponger);
     let pinger = system.spawn("pinger", 2, Pinger { ponger: ponger.id });
@@ -90,7 +90,7 @@ fn ponger_starts(enabled: bool, during: impl Fn(&dyn Fn(&str))) -> Vec<usize> {
     fs::write(&params, format!("recorder.enabled = {enabled}\n")).unwrap();
     let mut system = System::new(Clock::os());
     let operator = Operator::spawn(&mut system);
-    system.spawn("recorder", 0, Recorder { dir: dir.join("files") });
+    system.spawn("recorder", 3, Recorder { dir: dir.join("files") });
     system.spawn("saver", 2, Saver { store: params });
     system.spawn("ponger", 1, Ponger);
     during(&|line| {

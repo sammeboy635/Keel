@@ -39,7 +39,7 @@ fn addressing_rules() {
     let hub = Hub::new(Clock::os());
     let (tx, recorded) = mpsc::channel();
     hub.listen(move |item| tx.send(item.clone()).is_ok());
-    let inboxes = [ALL_NODES, 1, 2, 3].map(|id| {
+    let inboxes = [1, 2, 3].map(|id| {
         let (tx, rx) = mpsc::channel();
         hub.attach(id, move |message| tx.send(message.clone()).is_ok());
         rx
@@ -49,7 +49,6 @@ fn addressing_rules() {
     assert!(port(2).send(1, &Note { n: 10 }));
     assert!(port(2).send(ALL_NODES, &Note { n: 20 }));
     assert!(port(2).send(77, &Note { n: 30 }));
-    assert!(!port(ALL_NODES).send(1, &Note { n: 40 }));
     hub.stop();
 
     let heard = inboxes.map(|rx| {
@@ -57,13 +56,12 @@ fn addressing_rules() {
             .map(|m| m.decode::<Note>().unwrap().n)
             .collect::<Vec<_>>()
     });
-    assert_eq!(heard[0], [10, 20, 30], "0 hears everything");
-    assert_eq!(heard[1], [10, 20], "a node hears its own ID and broadcasts");
+    assert_eq!(heard[0], [10, 20], "a node hears its own ID and broadcasts");
     assert!(
-        heard[2].is_empty(),
+        heard[1].is_empty(),
         "the sender doesn't hear its own broadcast"
     );
-    assert_eq!(heard[3], [20]);
+    assert_eq!(heard[2], [20]);
 
     let warnings = recorded.iter().filter(|item| item.source == "bus");
     let warnings: Vec<_> = warnings.map(|w| LogPacket::decode(&w.payload).unwrap()).collect();

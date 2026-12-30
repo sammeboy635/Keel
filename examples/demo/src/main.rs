@@ -13,16 +13,17 @@ use keel_stream::Serial;
 
 const PAGES: &[(&str, &str)] = &[("/", include_str!("../web/index.html"))];
 
-/// ID 0 can't send, and it hears everything.
-const RECORDER: NodeId = 0;
-const HEALTH: NodeId = 4;
-const SAVER: NodeId = 5;
-const WEB: NodeId = 6;
-const CONSOLE: NodeId = 7;
-const GNSS: NodeId = 8;
-const IMU: NodeId = 9;
-const GNSS_PORT: NodeId = 10;
-const IMU_PORT: NodeId = 11;
+nodes! {
+    CONSOLE,
+    WEB,
+    RECORDER,
+    SAVER,
+    HEALTH,
+    GNSS,
+    GNSS_PORT,
+    IMU,
+    IMU_PORT,
+}
 
 fn main() {
     // Each spawn names an instance, gives it a node ID, and registers everything it declares.

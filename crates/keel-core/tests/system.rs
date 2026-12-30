@@ -114,6 +114,12 @@ fn duplicate_node_ids_are_rejected() {
     system.spawn("other", 1, Idle);
 }
 
+#[test]
+#[should_panic(expected = "worker can't have node ID 0")]
+fn node_id_zero_is_rejected() {
+    System::new(Clock::os()).spawn("worker", ALL_NODES, Idle);
+}
+
 /// Reports the time of each tick of a ten-second timer.
 struct Metronome(mpsc::Sender<Duration>);
 
@@ -146,7 +152,7 @@ fn late_now_us() -> u64 {
 fn custom_clock_drives_timers_and_timestamps() {
     let mut system = System::new(Clock { now_us: late_now_us, speed: 1000 });
     let (lines_tx, lines) = mpsc::channel();
-    system.spawn("listener", 0, Listener(lines_tx));
+    system.spawn("listener", 2, Listener(lines_tx));
     let (tx, rx) = mpsc::channel();
     system.spawn("metronome", 1, Metronome(tx));
 
