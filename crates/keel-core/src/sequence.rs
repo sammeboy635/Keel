@@ -2,10 +2,10 @@
 
 use std::cell::RefCell;
 use std::collections::{vec_deque, VecDeque};
-use std::rc::{Rc, Weak};
+use std::rc::Rc;
 use std::time::Duration;
 
-use super::timer::Timer;
+use super::timer::{Timer, Timers};
 
 /// Events and when each is due, counted from the start. Declare it with `timetable!`, or build it
 /// with `new` if the times or the number of events aren't fixed.
@@ -56,65 +56,47 @@ pub use timetable;
 /// was handed over, so they're never closer together than the timetable says. If the component is
 /// busy, the rest of the sequence is late instead.
 #[must_use = "dropping a sequence cancels it"]
-pub struct Sequence<E>(Rc<Track<E>>);
+pub struct Sequence<E> {
+    /// Fires when the first of `left` is due.
+    timer: Timer,
+    /// The events that haven't been handed over yet. Shared with what `timer` runs.
+    left: Rc<RefCell<Timetable<E>>>,
+}
 
-impl<E> Sequence<E> {
+impl<E: 'static> Sequence<E> {
+    pub(super) fn new(timers: &Timers<E>) -> Self {
+        let left = Rc::new(RefCell::new(Timetable::new(Vec::new())));
+        let shared = left.clone();
+        // Takes the event that's due, and sets the timer for the one after it.
+        let timer = timers.add(move |timer| {
+            let mut left = shared.borrow_mut();
+            let (at, event) = left.0.pop_front()?;
+            if let Some((next, _)) = left.0.front() {
+                timer.start_once(next.saturating_sub(at));
+            }
+            Some(event)
+        });
+        Self { timer, left }
+    }
+
     /// Plays `timetable` from its beginning, in place of whatever was left of the last one.
     pub fn start(&self, timetable: Timetable<E>) {
         self.stop();
         let first = timetable.0.front().map(|(at, _)| *at);
-        self.0.left.replace(timetable.0);
+        self.left.replace(timetable);
         if let Some(at) = first {
-            self.0.timer.start_once(at);
+            self.timer.start_once(at);
         }
     }
 
     /// Discards the events that are left. None arrive after this.
     pub fn stop(&self) {
-        self.0.timer.stop();
-        self.0.left.take();
+        self.timer.stop();
+        self.left.borrow_mut().0.clear();
     }
 
     /// Whether there are events that haven't been handed over yet.
     pub fn is_running(&self) -> bool {
-        !self.0.left.borrow().is_empty()
-    }
-}
-
-/// What a `Sequence` shares with the inbox. Both stay on the component's thread.
-struct Track<E> {
-    /// Fires when the first of `left` is due.
-    timer: Timer,
-    left: RefCell<VecDeque<(Duration, E)>>,
-}
-
-/// Every sequence of one instance, for its inbox.
-pub(super) struct Sequences<E>(RefCell<Vec<Weak<Track<E>>>>);
-
-impl<E> Sequences<E> {
-    pub(super) fn new() -> Self {
-        Self(RefCell::new(Vec::new()))
-    }
-
-    /// Makes a sequence that `timer` drives.
-    pub(super) fn add(&self, timer: Timer) -> Sequence<E> {
-        let track = Rc::new(Track { timer, left: RefCell::default() });
-        let mut tracks = self.0.borrow_mut();
-        tracks.retain(|other| other.strong_count() > 0);
-        tracks.push(Rc::downgrade(&track));
-        Sequence(track)
-    }
-
-    /// Call this when a sequence's timer has fired. Takes the event that's due, and sets the timer
-    /// for the one after it.
-    pub(super) fn next(&self, timer: u32) -> Option<E> {
-        let tracks = self.0.borrow();
-        let track = tracks.iter().filter_map(Weak::upgrade).find(|t| t.timer.number() == timer)?;
-        let mut left = track.left.borrow_mut();
-        let (at, event) = left.pop_front()?;
-        if let Some((next, _)) = left.front() {
-            track.timer.start_once(next.saturating_sub(at));
-        }
-        Some(event)
+        !self.left.borrow().0.is_empty()
     }
 }

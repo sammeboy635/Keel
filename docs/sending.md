@@ -20,7 +20,7 @@ flowchart TD
 
     bus -- yes --> inbox(["<b>The component's inbox</b>"])
     log -- yes --> inbox
-    own["<b>Straight to it</b><br>its timers<br>its sources, such as serial<br>commands<br>its own param changes"] --> inbox
+    own["<b>Straight to it</b><br>its sources, such as serial<br>commands<br>its own param changes"] --> inbox
     %% Not drawn: keeps the box below the threads, clear of the other arrows.
     log ~~~ own
     inbox --> run["rx.next().await"]
@@ -31,7 +31,7 @@ If the answer is no, the component stays asleep. `Msg(Message)` says yes to ever
 - **The bus is for telling components things.** It delivers what `send!` sends to a component, or to all of them. It tells every component that listed `ParamChange` when a param is set.
 - **A component can listen to just one node.** With `Position(GnssPosition) from NavigatorParams.gnss`, the bus thread also checks who sent it. When that param changes, the component tells the bus the new ID. If it never changes, it can be a field of the component: `from Navigator.gnss`. See [`examples/follow`](../examples/follow).
 - **The log is for recording.** It gets log lines, telemetry, and a copy of everything on the bus.
-- **What's meant for one component**, such as its timers and commands, goes straight to it.
+- **What's meant for one component**, such as its commands, goes straight to it. Its timers don't travel at all: it keeps them itself, and `rx.next()` returns their events when they're due.
 
 The two threads don't wait for each other. However much is being logged, messages between components aren't held up by it. It also means a recorder can hear about a message before or after the component it was sent to.
 

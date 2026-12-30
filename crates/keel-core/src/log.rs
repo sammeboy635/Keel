@@ -28,14 +28,14 @@ enum LogMsg {
 pub struct Emitter {
     source: &'static str,
     node: NodeId,
-    clock: Clock,
+    pub(super) clock: Clock,
     tx: Sender<LogMsg>,
 }
 
 impl Emitter {
     /// The time on the system's clock.
     pub fn now_us(&self) -> Micros {
-        Micros((self.clock.now_us)())
+        Micros::default() + self.clock.now()
     }
 
     /// The instance's name.

@@ -48,29 +48,31 @@ impl fmt::Display for Micros {
     }
 }
 
-/// Where time comes from, passed to `System::new`. Make your own from two functions.
+/// Where time comes from, passed to `System::new`. For a program that runs 1000 times faster than
+/// real time: `Clock { speed: 1000, ..Clock::os() }`.
 #[derive(Clone, Copy)]
 pub struct Clock {
-    /// Called from every thread. Must never go backwards.
+    /// The real time. Called from every thread. Must never go backwards.
     pub now_us: fn() -> u64,
-    /// Blocks until the next tick, such as a hardware timer interrupt. Timers are checked
-    /// on each tick, so the tick rate limits their precision. With `None`, the OS sleeps
-    /// until the next timer is due, which needs `now_us` to run at real speed.
-    pub wait_tick: Option<fn()>,
+    /// How many times faster than that this clock runs. Timers do too, but components take as long
+    /// as ever to handle an event, so at too high a speed they miss periods.
+    pub speed: u32,
 }
 
 impl Clock {
     /// The operating system's clock.
     pub fn os() -> Self {
-        Self {
-            now_us: os_now_us,
-            wait_tick: None,
-        }
+        Self { now_us: os_now_us, speed: 1 }
     }
 
     /// The time since the clock read zero.
     pub fn now(&self) -> Duration {
-        Duration::from_micros((self.now_us)())
+        Duration::from_micros((self.now_us)().saturating_mul(self.speed.into()))
+    }
+
+    /// How long `time` on this clock really takes. Forever if its speed is 0.
+    pub(super) fn real(&self, time: Duration) -> Duration {
+        time.checked_div(self.speed).unwrap_or(Duration::MAX)
     }
 }
 

@@ -196,22 +196,13 @@ The demo's [GNSS receiver](examples/demo/src/septentrio.rs) and [IMU](examples/d
 
 ## Clock and timer limits
 
-`System::new` takes a `Clock`. With `Clock::os()`, the timer thread sleeps until the next timer is due. To run on your own hardware timer, pass `Clock { now_us, wait_tick: Some(wait_tick) }`: `now_us` reads the time and `wait_tick` blocks until the next tick.
+Each component keeps its own timers, and sleeps until something arrives or the next one is due.
 
-With either clock:
+- **Lateness doesn't build up with `start`,** but it does if you use `start_once` again each time. Periods missed entirely are skipped, not sent in a burst, and a warning in the log says how many. So measure time with `ctx.now_us()` rather than by counting events.
+- **A timer event waits until the component is free.** Then it goes ahead of what's in the inbox, but never twice in a row while something else is waiting. Work that needs microsecond timing belongs in an interrupt handler or driver.
+- **Timers are as late as the OS wakes the thread.** macOS wakes longer sleeps later: about 2 ms late for a 10 ms timer, up to 5 ms for a 50 ms sleep. Measure your own target with the demo's [performance test](examples/demo#build-and-test).
 
-- **Lateness doesn't build up with `start`,** but it does if you use `start_once` again each time. Periods missed entirely are skipped, not sent in a burst.
-- **A timer event waits its turn in the inbox.** The component handles it once the OS runs its thread and earlier events are done. Work that needs microsecond timing belongs in an interrupt handler or driver.
-- **`now_us` must never go backwards.** Otherwise timers fire late.
-
-With `Clock::os()`, timers are as late as the OS wakes the thread. macOS wakes longer sleeps later: about 2 ms late for a 10 ms timer, up to 5 ms for a 50 ms sleep. Measure your own target with the demo's [performance test](examples/demo#build-and-test).
-
-With your own `wait_tick`:
-
-- **The tick rate limits timer precision.** Timers are only checked on a tick, so one can fire up to a full tick late, and at most once per tick.
-- **The timer thread wakes on every tick,** even when no timer is running.
-- **If ticks stop, timers stop.** Nothing reports this yet. Commands and messages still work, and so does shutdown.
-- **`wait_tick` must really block.** Otherwise the timer thread uses a whole CPU core.
+`System::new` takes a `Clock`, which is normally `Clock::os()`. With `Clock { speed: 1000, ..Clock::os() }`, everything that uses keel's time runs 1000 times faster. Components still take as long as ever to handle an event, so at too high a speed they miss periods. You can also give it your own `now_us`, which must follow real time and never go backwards.
 
 ## Layout
 

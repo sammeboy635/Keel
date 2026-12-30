@@ -136,19 +136,15 @@ impl Component for Metronome {
 
 const HOUR_US: u64 = 3_600_000_000;
 
-/// Starts at one hour and runs 1000 times faster than real time.
-fn fast_now_us() -> u64 {
+/// Starts at one hour, once it's sped up 1000 times.
+fn late_now_us() -> u64 {
     static START: OnceLock<Instant> = OnceLock::new();
-    HOUR_US + START.get_or_init(Instant::now).elapsed().as_micros() as u64 * 1000
+    HOUR_US / 1000 + START.get_or_init(Instant::now).elapsed().as_micros() as u64
 }
 
 #[test]
 fn custom_clock_drives_timers_and_timestamps() {
-    let clock = Clock {
-        now_us: fast_now_us,
-        wait_tick: Some(|| thread::sleep(Duration::from_millis(1))),
-    };
-    let mut system = System::new(clock);
+    let mut system = System::new(Clock { now_us: late_now_us, speed: 1000 });
     let (lines_tx, lines) = mpsc::channel();
     system.spawn("listener", 0, Listener(lines_tx));
     let (tx, rx) = mpsc::channel();
@@ -167,13 +163,7 @@ fn custom_clock_drives_timers_and_timestamps() {
 
 #[test]
 fn stopped_custom_clock_fires_nothing_and_does_not_block_shutdown() {
-    let clock = Clock {
-        now_us: || 0,
-        wait_tick: Some(|| loop {
-            thread::park()
-        }),
-    };
-    let mut system = System::new(clock);
+    let mut system = System::new(Clock { now_us: || 0, speed: 1 });
     let (tx, rx) = mpsc::channel();
     system.spawn("metronome", 1, Metronome(tx));
     assert!(rx.recv_timeout(Duration::from_millis(50)).is_err());
@@ -189,7 +179,7 @@ events! {
     }
 }
 
-/// Lets each of its timers fire into the inbox, then changes them before handling anything.
+/// Lets each of its timers come due, then changes them before handling anything.
 struct Changer(mpsc::Sender<&'static str>);
 
 impl Component for Changer {
@@ -229,7 +219,7 @@ impl Component for Changer {
 }
 
 #[test]
-fn changing_a_timer_discards_its_events_that_were_already_waiting() {
+fn changing_a_timer_that_is_already_due_cancels_its_event() {
     let mut system = System::new(Clock::os());
     let (tx, rx) = mpsc::channel();
     system.spawn("changer", 1, Changer(tx));

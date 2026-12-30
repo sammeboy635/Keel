@@ -5,8 +5,7 @@
 //! and connects it to the bus, the log, and the instances that reach others.
 
 use std::any::TypeId;
-use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
+use std::cell::RefCell;
 use std::future::Future;
 use std::io;
 use std::pin::pin;
@@ -14,7 +13,6 @@ use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::task::{self, Waker};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
 
 use super::bus::{Bus, NodeId, Port, ALL_NODES};
 use super::channel::Deliver;
@@ -22,11 +20,11 @@ use super::clock::{Clock, Micros};
 use super::entry::Severity;
 use super::events::{Events, FromNode, Subscriptions};
 use super::handle::Handle;
-use super::inbox::{Address, Inbox, Mail};
+use super::inbox::{Address, Inbox, Mail, NodeParam};
 use super::log::{Emitter, Log};
 use super::params::ParamTable;
-use super::sequence::{Sequence, Sequences};
-use super::timer::{Running, Timer, TimerService};
+use super::sequence::Sequence;
+use super::timer::{Timer, Timers};
 use super::tlm::{Tlm, TlmTable};
 use super::when::When;
 
@@ -57,12 +55,8 @@ pub struct Context<C: Component> {
     /// The instance's telemetry. Read its fields directly; change them with `update`.
     pub tlm: Tlm<C::Tlm>,
     params: Rc<RefCell<C::Params>>,
-    /// The instance itself, for timer events.
     own: Address<C::Event>,
-    timers: TimerService,
-    timer_count: Cell<u32>,
-    running: Running,
-    sequences: Rc<Sequences<C::Event>>,
+    timers: Rc<Timers<C::Event>>,
     quit: Sender<()>,
 }
 
@@ -92,25 +86,16 @@ impl<C: Component> Context<C> {
         let _ = self.quit.send(());
     }
 
-    /// Creates an idle timer that puts `event()` in this component's inbox when it fires.
+    /// Creates an idle timer that gives this component `event()` when it fires.
     /// Keep the returned `Timer`: dropping it cancels it.
-    pub fn timer(&self, event: impl Fn() -> C::Event + Send + 'static) -> Timer {
-        self.new_timer(move |timer, start| Mail::Timer(timer, start, event()))
+    pub fn timer(&self, event: impl Fn() -> C::Event + 'static) -> Timer {
+        self.timers.add(move |_| Some(event()))
     }
 
-    /// Creates an idle `Sequence`, which puts the events of a `timetable!` in this component's
-    /// inbox, each at its time. Keep the returned `Sequence`: dropping it cancels it.
+    /// Creates an idle `Sequence`, which gives this component the events of a `timetable!`,
+    /// each at its time. Keep the returned `Sequence`: dropping it cancels it.
     pub fn sequence(&self) -> Sequence<C::Event> {
-        self.sequences.add(self.new_timer(Mail::Sequence))
-    }
-
-    /// `mail` is given the timer's number and which of its starts this is.
-    fn new_timer(&self, mail: impl Fn(u32, u32) -> Mail<C::Event> + Send + 'static) -> Timer {
-        let id = (self.name, self.timer_count.get());
-        self.timer_count.set(id.1 + 1);
-        let tx = self.own.tx.clone();
-        let fire = move |start| tx.send(mail(id.1, start)).is_ok();
-        self.timers.create(id, self.running.clone(), fire)
+        Sequence::new(&self.timers)
     }
 
     /// For devices that send when they want: calls `read` over and over on a thread of its
@@ -169,13 +154,12 @@ struct Instance {
     thread: JoinHandle<()>,
 }
 
-/// A running program: its instances, and the bus, log, and timers they share.
+/// A running program: its instances, and the bus, log, and clock they share.
 ///
 /// Spawn the instances, `wait`, then `shutdown`.
 pub struct System {
     log: Log,
     bus: Bus,
-    timers: TimerService,
     instances: Vec<Instance>,
     /// Those that list `Instance` in their events.
     reaching: Vec<Deliver<Handle>>,
@@ -186,13 +170,11 @@ pub struct System {
 impl System {
     /// All timers and timestamps run on `clock`: `Clock::os()`, or your own.
     pub fn new(clock: Clock) -> Self {
-        let timers = TimerService::spawn(clock);
         let log = Log::spawn(clock);
         let (quit, quits) = mpsc::channel();
         Self {
             bus: Bus::spawn(log.emitter(BUS, ALL_NODES)),
             log,
-            timers,
             instances: Vec::new(),
             reaching: Vec::new(),
             quit,
@@ -214,119 +196,37 @@ impl System {
         component: C,
     ) -> Address<C::Event> {
         self.check_wiring(name, id);
-        let Subscriptions { timed, from_bus, from_node, hears_params, from_log, instance } =
-            Subscriptions::<C::Event>::new();
-        let params = C::Params::default();
-        for (when, _) in &timed {
-            let own_params = match when {
-                When::Every(period) => period.get(&params).is_some(),
-                When::After(_) => true,
-                When::On(ty, _) => *ty == TypeId::of::<C::Params>(),
-            };
-            assert!(own_params, "an event of {name} depends on another component's params");
-        }
+        let events = Subscriptions::<C::Event>::new();
+        check_params::<C>(name, &events.timed);
+        let outlasts = events.hears_params || !events.from_log.is_empty();
+
         let (tx, rx) = mpsc::channel();
         let address = Address { id, tx };
-
-        let outlasts = hears_params || !from_log.is_empty();
-        if !from_log.is_empty() {
-            self.log.listen(address.listener(from_log));
+        if !events.from_log.is_empty() {
+            self.log.listen(address.listener(events.from_log));
         }
-        self.reaching
-            .retain(|deliver| deliver(address.handle(name)));
-        if let Some(event) = instance {
-            let to = address.clone();
-            let deliver: Deliver<Handle> = Box::new(move |handle| to.send(event(handle)));
-            self.instances.iter().for_each(|i| {
-                deliver((i.handle)());
-            });
-            self.reaching.push(deliver);
-        }
-        self.bus.attach(id, address.listener(from_bus));
-        let mut following = Vec::new();
-        for (event, FromNode { node, event: make }) in from_node.into_iter().enumerate() {
-            let in_params = node(&params);
-            let Some(now) = in_params.or_else(|| node(&component)) else {
-                panic!("an event of {name} depends on another component's params or fields");
-            };
-            self.bus.attach_from(id, name, event, now, address.listener(vec![make]));
-            if in_params.is_some() {
-                following.push((event, node, now));
-            }
-        }
+        self.introduce(name, &address, events.instance);
+        self.bus.attach(id, address.listener(events.from_bus));
+        let nodes = self.attach_nodes(name, &address, events.from_node, &component);
 
         let log = self.log.emitter(name, id);
-        let tlm = Tlm::new(log.clone());
-        let bus = self.bus.port(log.clone());
-        let timers = self.timers.clone();
-        let quit = self.quit.clone();
-        let own = address.clone();
+        let setup = Setup::<C> {
+            name,
+            rx,
+            own: address.clone(),
+            bus: self.bus.port(log.clone()),
+            tlm: Tlm::new(log.clone()),
+            log,
+            timed: events.timed,
+            nodes,
+            quit: self.quit.clone(),
+        };
         let run = move || {
-            // Shared by the inbox and the context, which both stay on this thread.
-            let params = Rc::new(RefCell::new(C::Params::default()));
-            let running = Running::default();
-            let sequences = Rc::new(Sequences::new());
-            let mut inbox = Inbox {
-                rx,
-                params: params.clone(),
-                changed: VecDeque::new(),
-                running: running.clone(),
-                sequences: sequences.clone(),
-                watching: Vec::new(),
-                _once: Vec::new(),
-                on_params: Vec::new(),
-                next: VecDeque::new(),
-                log: log.clone(),
-                bus: bus.clone(),
-            };
-            let ctx = Context {
-                name,
-                log,
-                bus,
-                tlm,
-                params,
-                own,
-                timers,
-                timer_count: Cell::new(0),
-                running,
-                sequences,
-                quit,
-            };
-            for (when, event) in timed {
-                match when {
-                    When::Every(period) => {
-                        let timer = ctx.timer(event);
-                        let mut now = Duration::ZERO;
-                        inbox.watching.push(Box::new(move |params: &C::Params| {
-                            let Some(new) = period.get(params) else { return };
-                            if new != now {
-                                now = new;
-                                timer.start(new);
-                            }
-                        }));
-                    }
-                    When::After(delay) => {
-                        let timer = ctx.timer(event);
-                        timer.start_once(delay);
-                        inbox._once.push(timer);
-                    }
-                    When::On(_, names) => inbox.on_params.push((names, event)),
-                }
-            }
-            for (event, node, mut now) in following {
-                let bus = ctx.bus.clone();
-                inbox.watching.push(Box::new(move |params: &C::Params| {
-                    let Some(new) = node(params) else { return };
-                    if new != now {
-                        now = new;
-                        bus.follow(event, new);
-                    }
-                }));
-            }
-            inbox.update_watching();
-            finish(component.run(inbox, ctx));
+            let (inbox, ctx) = setup.finish();
+            run_to_end(component.run(inbox, ctx));
         };
         let thread = thread::Builder::new().name(name.to_string()).spawn(run);
+
         let (own, to) = (address.clone(), address.clone());
         self.instances.push(Instance {
             name,
@@ -339,6 +239,50 @@ impl System {
             thread: thread.expect("failed to start component thread"),
         });
         address
+    }
+
+    /// Tells those that listed `Instance` about the new one. If it did too, `event` is what makes that
+    /// event, and it's told about all the others, now and later.
+    fn introduce<E: Events>(
+        &mut self,
+        name: &'static str,
+        address: &Address<E>,
+        event: Option<fn(Handle) -> E>,
+    ) {
+        self.reaching.retain(|deliver| deliver(address.handle(name)));
+
+        let Some(event) = event else { return };
+        let to = address.clone();
+        let deliver: Deliver<Handle> = Box::new(move |handle| to.send(event(handle)));
+        for other in &self.instances {
+            deliver((other.handle)());
+        }
+        self.reaching.push(deliver);
+    }
+
+    /// Connects the events that only want to hear from one node. Returns those whose node is a param,
+    /// because it can change.
+    #[track_caller]
+    fn attach_nodes<C: Component>(
+        &self,
+        name: &'static str,
+        address: &Address<C::Event>,
+        from_node: Vec<FromNode<C::Event>>,
+        component: &C,
+    ) -> Vec<NodeParam> {
+        let params = C::Params::default();
+        let mut in_params = Vec::new();
+        for (event, FromNode { node, event: make }) in from_node.into_iter().enumerate() {
+            let param = node(&params);
+            let Some(now) = param.or_else(|| node(component)) else {
+                panic!("an event of {name} depends on another component's params or fields");
+            };
+            self.bus.attach_from(address.id, name, event, now, address.listener(vec![make]));
+            if param.is_some() {
+                in_params.push(NodeParam { event, node, now });
+            }
+        }
+        in_params
     }
 
     #[track_caller]
@@ -385,9 +329,57 @@ impl System {
     }
 }
 
+/// Panics if a timed event depends on params that aren't the component's own.
+#[track_caller]
+fn check_params<C: Component>(name: &str, timed: &[(When, fn() -> C::Event)]) {
+    let params = C::Params::default();
+    for (when, _) in timed {
+        let own_params = match when {
+            When::Every(period) => period.get(&params).is_some(),
+            When::After(_) => true,
+            When::On(ty, _) => *ty == TypeId::of::<C::Params>(),
+        };
+        assert!(own_params, "an event of {name} depends on another component's params");
+    }
+}
+
+/// What an instance's thread needs to make its inbox and context. They're made there because they
+/// share things that can't move between threads.
+struct Setup<C: Component> {
+    name: &'static str,
+    rx: Receiver<Mail<C::Event>>,
+    own: Address<C::Event>,
+    log: Emitter,
+    bus: Port,
+    tlm: Tlm<C::Tlm>,
+    timed: Vec<(When, fn() -> C::Event)>,
+    nodes: Vec<NodeParam>,
+    quit: Sender<()>,
+}
+
+impl<C: Component> Setup<C> {
+    /// Makes them, and starts the timers of the events listed with `every` and `after`.
+    fn finish(self) -> (Inbox<C>, Context<C>) {
+        let Self { name, rx, own, log, bus, tlm, timed, nodes, quit } = self;
+        let params = Rc::new(RefCell::new(C::Params::default()));
+        let timers = Rc::new(Timers::new(log.clone()));
+
+        let mut inbox = Inbox::new(rx, params.clone(), timers.clone(), log.clone(), bus.clone());
+        for (when, event) in timed {
+            inbox.add_timed(when, event);
+        }
+        for node in nodes {
+            inbox.add_node(node);
+        }
+        inbox.update_watching();
+
+        (inbox, Context { name, log, bus, tlm, params, own, timers, quit })
+    }
+}
+
 /// Runs a component's `run`. Waiting in `rx.next()` puts the thread to sleep instead of pausing the
 /// future, so it's done the first time it's polled.
-fn finish(run: impl Future<Output = ()>) {
+fn run_to_end(run: impl Future<Output = ()>) {
     let done = pin!(run).poll(&mut task::Context::from_waker(Waker::noop()));
     assert!(done.is_ready(), "a component can only await `rx.next()`");
 }

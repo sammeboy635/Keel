@@ -89,7 +89,7 @@ Every `param set` is saved to `params.txt`, relative to where you start the prog
 
 ## Health
 
-`health` warns when an instance stops or doesn't answer within its period. It covers components, not the log, bus, or timer threads. An instance also counts as not answering if its inbox takes longer than the period to work through.
+`health` warns when an instance stops or doesn't answer within its period. It covers components, not the log or bus threads. An instance also counts as not answering if its inbox takes longer than the period to work through.
 
 ## Devices
 

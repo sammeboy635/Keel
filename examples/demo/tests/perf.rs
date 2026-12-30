@@ -7,7 +7,6 @@
 
 use std::collections::VecDeque;
 use std::sync::mpsc::{self, Sender};
-use std::thread;
 use std::time::{Duration, Instant};
 
 use keel_core::prelude::*;
@@ -34,14 +33,8 @@ events! {
 fn perf() {
     println!("\n{:<34} {:>9} {:>9} {:>9}", "", "median", "99%", "worst");
 
-    // What a 1 ms hardware tick costs compared with sleeping until due.
-    let ticking = Clock {
-        wait_tick: Some(|| thread::sleep(Duration::from_millis(1))),
-        ..Clock::os()
-    };
-    timer_lateness("Timer late: 1 timer", Clock::os(), 1);
-    timer_lateness("Timer late: 100 timers", Clock::os(), 100);
-    timer_lateness("Timer late: 1 timer, 1 ms tick", ticking, 1);
+    timer_lateness("Timer late: 1 timer", 1);
+    timer_lateness("Timer late: 100 timers", 100);
     round_trip("Ping and pong: 1 at a time", 1, 10_000);
     round_trip("Ping and pong: 10 at a time", 10, 100_000);
     round_trip("Ping and pong: 100 at a time", 100, 200_000);
@@ -51,11 +44,11 @@ fn perf() {
 }
 
 /// Runs `timers` 10 ms timers for a second and measures how late each event is handled.
-fn timer_lateness(name: &str, clock: Clock, timers: usize) {
+fn timer_lateness(name: &str, timers: usize) {
     const PERIOD: Duration = Duration::from_millis(10);
     const TICKS: usize = 100;
 
-    let mut system = quiet_system(clock);
+    let mut system = quiet_system(Clock::os());
     let (result, rx) = mpsc::channel();
     system.spawn("ticker", 1, Ticker { period: PERIOD, timers, ticks: timers * TICKS, result });
     let (late, missed) = rx.recv_timeout(TIMEOUT).expect("timers stopped firing");
