@@ -29,7 +29,7 @@ pub trait Component: Sized + Send + 'static {
     /// `()` for none.
     type Params: ParamTable + Default + Clone + Send + 'static;
     /// `()` for none.
-    type Tlm: TlmTable + Send + 'static;
+    type Tlm: TlmTable;
 
     /// Return when `ctx.next()` gives `None`; anything after the loop is cleanup. It can be on another thread after
     /// each event, so everything it keeps has to be `Send`. While it blocks, it keeps its thread from the
@@ -195,7 +195,7 @@ impl System {
         for (event, FromNode { node, event: make }) in from_node.into_iter().enumerate() {
             let param = node(&params);
             let Some(now) = param.or_else(|| node(component)) else {
-                panic!("an event of {name} depends on another component's params or fields");
+                not_its_own(name);
             };
             let from = Following { instance: name, event, node: now };
             self.hub.attach_from(address.id, from, address.listener(vec![make]));
@@ -269,8 +269,15 @@ fn check_timed<C: Component>(name: &str, timed: &[(When, fn() -> C::Event)], com
             When::After(_) => true,
             When::On(ty, _) => *ty == TypeId::of::<C::Params>(),
         };
-        assert!(own, "an event of {name} depends on another component's params or fields");
+        if !own {
+            not_its_own(name);
+        }
     }
+}
+
+#[track_caller]
+fn not_its_own(name: &str) -> ! {
+    panic!("an event of {name} depends on another component's params or fields");
 }
 
 fn stop(instances: Vec<Instance>) {

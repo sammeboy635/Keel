@@ -114,12 +114,6 @@ impl Port {
         let instance = self.log.source();
         self.log.tell(HubMsg::Follow(Following { instance, event, node }));
     }
-
-    /// Tells everyone that one of this instance's params was set. Unlike `send`, this works for
-    /// listeners on `ALL_NODES`, and until the last instance has stopped.
-    pub(super) fn announce(&self, change: &ParamChange) {
-        self.log.send(self.log.now(), To::Param, ParamChange::SCHEMA, change.to_bytes());
-    }
 }
 
 /// Sends a message to one node, or to every other node with `ALL_NODES`:

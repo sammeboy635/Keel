@@ -98,9 +98,8 @@ pub struct Hub {
     tx: Sender<HubMsg>,
     thread: JoinHandle<()>,
     seats: usize,
-    /// How many threads run components. They start with the first one.
-    threads: usize,
-    started: bool,
+    /// How many threads to start for the first component. `None` once they have been.
+    threads: Option<usize>,
 }
 
 impl Hub {
@@ -125,8 +124,7 @@ impl Hub {
         let thread = thread::Builder::new().name("keel-hub".to_string()).spawn(move || state.run());
         Self {
             // One for a simulation, because then everything happens in the same order each time.
-            threads: if time.is_simulated() { 1 } else { THREADS },
-            started: false,
+            threads: Some(if time.is_simulated() { 1 } else { THREADS }),
             time,
             tx,
             thread: thread.expect("failed to start the hub's thread"),
@@ -177,14 +175,14 @@ impl Hub {
 
     /// Runs components on this many threads. Call it before the first `join`.
     pub(super) fn set_threads(&mut self, threads: usize) {
-        self.threads = threads;
+        self.threads = Some(threads);
     }
 
     /// Starts running a component.
     pub(super) fn join(&mut self, seat: &Seat, component: impl Future<Output = ()> + Send + 'static) {
-        if !self.started {
-            self.started = true;
-            self.send(HubMsg::Threads((0..self.threads).map(|n| self.start_thread(n)).collect()));
+        if let Some(count) = self.threads.take() {
+            let workers = (0..count).map(|thread| self.start_thread(thread)).collect();
+            self.send(HubMsg::Threads(workers));
         }
         self.send(HubMsg::Join(seat.number, Box::pin(component)));
     }
@@ -233,6 +231,15 @@ struct Component {
     in_next: bool,
     /// When its next timer is due.
     due: Option<Duration>,
+}
+
+impl Component {
+    /// Notes that something arrived. Returns whether it's ready to run because of that.
+    fn wake(&mut self) -> bool {
+        let already_ready = self.has_mail;
+        self.has_mail = true;
+        self.paused.is_some() && !already_ready
+    }
 }
 
 /// What the hub's thread keeps.
@@ -305,24 +312,20 @@ impl State {
 
     fn wake(&mut self, number: usize) {
         let Some(component) = self.components.get_mut(&number) else { return };
-        let already_ready = component.has_mail;
-        component.has_mail = true;
-        if component.paused.is_some() && !already_ready {
+        if component.wake() {
             self.ready.push_back(number);
         }
     }
 
     fn wake_due(&mut self) {
         let now = self.time.now();
-        let mut due = Vec::new();
         for (number, component) in &mut self.components {
             if component.due.is_some_and(|due| due <= now) {
                 component.due = None;
-                due.push(*number);
+                if component.wake() {
+                    self.ready.push_back(*number);
+                }
             }
-        }
-        for number in due {
-            self.wake(number);
         }
     }
 
@@ -363,8 +366,8 @@ impl State {
     /// How long the hub can sleep if nothing arrives.
     fn sleep_time(&self) -> Duration {
         if self.time.is_simulated() {
-            let skip = self.all_waiting() && self.next_time().is_some();
-            return if skip { Duration::ZERO } else { Duration::MAX };
+            let can_skip = self.next_skip().is_some();
+            return if can_skip { Duration::ZERO } else { Duration::MAX };
         }
         match self.next_due() {
             Some(due) => self.time.real(due.saturating_sub(self.time.now())),
@@ -381,8 +384,11 @@ impl State {
         self.ready.is_empty() && self.free.len() == self.threads.len()
     }
 
-    /// The time that a simulation skips to next, if it may.
-    fn next_time(&self) -> Option<Duration> {
+    /// The time that a simulation skips to next. `None` if it can't now, or this isn't one.
+    fn next_skip(&self) -> Option<Duration> {
+        if !self.time.is_simulated() || !self.all_waiting() {
+            return None;
+        }
         match &self.advance {
             Advance::Until(end, _) => Some(self.next_due().map_or(*end, |due| due.min(*end))),
             Advance::Freely => self.next_due(),
@@ -392,10 +398,7 @@ impl State {
 
     /// Moves a simulation's clock, if everyone is waiting.
     fn skip_ahead(&mut self) {
-        if !self.time.is_simulated() || !self.all_waiting() {
-            return;
-        }
-        let Some(next) = self.next_time() else { return };
+        let Some(next) = self.next_skip() else { return };
         self.time.set(next);
 
         // Those due at the very end still get to run first.

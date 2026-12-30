@@ -1,12 +1,11 @@
 //! Reaching other instances: how features such as params, commands, and health are built.
 
-use std::collections::VecDeque;
-
-use super::bus::{NodeId, Port};
+use super::bus::NodeId;
 use super::channel::Deliver;
 use super::commands::{CommandMeta, CommandTable};
 use super::error::Rejected;
 use super::log::{log, Emitter};
+use super::messages::{ProtoMessage, To};
 use super::params::{unknown, ParamChange, ParamTable};
 use super::schema::Value;
 
@@ -89,10 +88,8 @@ pub struct Host<'a> {
     pub params: &'a mut dyn ParamTable,
     /// Its log.
     pub log: &'a Emitter,
-    /// For telling everyone about a param.
-    pub(super) bus: &'a Port,
     /// Params set so far, for telling the component.
-    pub(super) changed: &'a mut VecDeque<&'static str>,
+    pub(super) set: &'a mut Vec<&'static str>,
 }
 
 impl Host<'_> {
@@ -103,11 +100,12 @@ impl Host<'_> {
         let param = self.params.list().into_iter().find(|p| p.name == name);
         let param = param.ok_or_else(|| unknown(name))?;
         log!(self, HI, "{name} = {}", param.value);
-        self.bus.announce(&ParamChange {
-            name: name.to_string(),
-            value: param.value.to_string(),
-        });
-        self.changed.push_back(param.name);
+
+        let change = ParamChange { name: name.to_string(), value: param.value.to_string() };
+        // Unlike `Port::send`, this works for listeners on `ALL_NODES`, and after the bus has closed.
+        self.log.send(self.log.now(), To::Param, ParamChange::SCHEMA, change.to_bytes());
+
+        self.set.push(param.name);
         Ok(param.value)
     }
 }

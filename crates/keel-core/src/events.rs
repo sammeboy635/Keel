@@ -36,10 +36,12 @@ pub struct Subscriptions<E> {
     pub(crate) instance: Option<fn(Handle) -> E>,
 }
 
+/// Gets a node from the params or the component; `None` for whichever it isn't in.
+pub(crate) type NodeGetter = Box<dyn Fn(&dyn Any) -> Option<NodeId> + Send>;
+
 /// An event listed with `from` and one of the component's params or fields.
 pub(crate) struct FromNode<E> {
-    /// The node, given the params or the component; `None` for whichever it isn't in.
-    pub node: Box<dyn Fn(&dyn Any) -> Option<NodeId> + Send>,
+    pub node: NodeGetter,
     pub event: fn(&Message) -> Option<E>,
 }
 

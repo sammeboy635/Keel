@@ -1,6 +1,5 @@
 //! Everything a running component has: what arrives for it, its params, telemetry, and timers.
 
-use std::any::Any;
 use std::collections::VecDeque;
 use std::future::poll_fn;
 use std::io;
@@ -13,6 +12,7 @@ use std::time::Duration;
 use super::address::{Address, Mail};
 use super::bus::{NodeId, Port};
 use super::entry::Severity;
+use super::events::NodeGetter;
 use super::handle::{Handle, Host};
 use super::log::Emitter;
 use super::sequence::{Sequence, Timetable};
@@ -42,9 +42,7 @@ pub struct Context<C: Component> {
     timer_went_last: bool,
 
     params: C::Params,
-    /// Params that were set but the component hasn't been told about yet.
-    changed: VecDeque<&'static str>,
-    /// The events for those, which go before anything else.
+    /// The events for params that were set, which go before anything else.
     next: VecDeque<C::Event>,
     /// The events listed with `on`: the params each is for, and what makes it.
     on_params: Vec<(&'static [&'static str], fn() -> C::Event)>,
@@ -66,7 +64,7 @@ pub(super) struct NodeParam {
     /// The event's number, for `Port::follow`.
     pub event: usize,
     /// Gets the node from the params.
-    pub node: Box<dyn Fn(&dyn Any) -> Option<NodeId> + Send>,
+    pub node: NodeGetter,
     /// What the hub was last told.
     pub now: NodeId,
 }
@@ -90,7 +88,6 @@ impl<C: Component> Context<C> {
             timers: Timers::new(log.clone()),
             timer_went_last: false,
             params: C::Params::default(),
-            changed: VecDeque::new(),
             next: VecDeque::new(),
             on_params: Vec::new(),
             periods: Vec::new(),
@@ -124,11 +121,19 @@ impl<C: Component> Context<C> {
             }
         }
         self.nodes = nodes;
-        self.apply_params();
+        self.apply_params(&[]);
     }
 
-    /// Brings timers and the hub up to date with the params.
-    fn apply_params(&mut self) {
+    /// Brings timers and the hub up to date with the params, and queues the events for those that were
+    /// `set`.
+    fn apply_params(&mut self, set: &[&'static str]) {
+        for name in set {
+            for (names, event) in &self.on_params {
+                if names.contains(name) {
+                    self.next.push_back(event());
+                }
+            }
+        }
         for each in &mut self.periods {
             let Some(new) = each.period.get(&self.params) else { continue };
             if new != each.now {
@@ -168,11 +173,6 @@ impl<C: Component> Context<C> {
             if let Some(event) = self.next.pop_front() {
                 return Taken::Event(event);
             }
-            if let Some(name) = self.changed.pop_front() {
-                let listed = self.on_params.iter().filter(|(names, _)| names.contains(&name));
-                self.next.extend(listed.map(|(_, event)| event()));
-                continue;
-            }
 
             let mail_first = mem::take(&mut self.timer_went_last);
             if !mail_first {
@@ -184,13 +184,9 @@ impl<C: Component> Context<C> {
             match self.mail.try_recv() {
                 Ok(Mail::Event(event)) => return Taken::Event(event),
                 Ok(Mail::Call(call)) => {
-                    call(&mut Host {
-                        params: &mut self.params,
-                        log: &self.log,
-                        bus: &self.bus,
-                        changed: &mut self.changed,
-                    });
-                    self.apply_params();
+                    let mut set = Vec::new();
+                    call(&mut Host { params: &mut self.params, log: &self.log, set: &mut set });
+                    self.apply_params(&set);
                 }
                 Ok(Mail::Quit) | Err(TryRecvError::Disconnected) => return Taken::Quit,
                 // Back to the timers.

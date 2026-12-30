@@ -94,9 +94,7 @@ impl<E> Timers<E> {
     }
 
     pub fn cancel(&mut self, sequence: &Sequence) {
-        let entry = &mut self.entries[sequence.0 .0];
-        entry.due = None;
-        entry.gives = Gives::Sequence(VecDeque::new());
+        self.play(sequence, Timetable(VecDeque::new()));
     }
 
     pub fn is_playing(&self, sequence: &Sequence) -> bool {
