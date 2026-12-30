@@ -19,6 +19,7 @@ board.workspace = true
 display.workspace = true
 esp-idf-svc.workspace = true
 flash.workspace = true
+keel-console.workspace = true
 keel-core.workspace = true
 keel-ping-pong.workspace = true
 keel-saver.workspace = true
@@ -28,3 +29,4 @@ network.workspace = true
 
 [build-dependencies]
 embuild.workspace = true
+keel-esp32.workspace = true
