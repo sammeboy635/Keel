@@ -1,7 +1,8 @@
 //! Declarative proto3 messages, and `Message`, which carries one from its sender.
 
+use std::time::Duration;
+
 use super::bus::NodeId;
-use super::clock::Micros;
 use super::error::Malformed;
 use super::schema::Schema;
 
@@ -37,8 +38,8 @@ pub enum To {
 /// `Recorded` in `events!` get everything.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Message {
-    /// When it was sent, on the system's clock.
-    pub at_us: Micros,
+    /// When it was sent: the time since the system's clock read zero.
+    pub at: Duration,
     /// The instance that sent it.
     pub source: &'static str,
     /// That instance's node ID, for replying. `ALL_NODES` if it can't get replies.
@@ -71,17 +72,20 @@ impl Message {
 /// Declare every message in one place, so that duplicate numbers can't compile:
 ///
 /// ```
+/// use std::time::Duration;
+///
 /// use keel_core::prelude::*;
 ///
 /// messages! {
-///     1 PingMsg { 1 timestamp_us: Micros, 2 count: u32 }
-///     2 PongMsg { 1 timestamp_us: Micros, 2 count: u32 }
+///     1 PingMsg { 1 timestamp_us: Duration, 2 count: u32 }
+///     2 PongMsg { 1 timestamp_us: Duration, 2 count: u32 }
 /// }
 /// ```
 ///
 /// The first number is the message's `KIND`; the others are proto3 field numbers. Both are
 /// part of the wire format: keep them stable. Kinds from `0xFFFF_FF00` up are keel's own. Fields can be any `schema::Field`, such as
-/// `u32`, `u64`, `bool`, `f64`, or `String`, or your own made with `field_type!`.
+/// `u32`, `u64`, `bool`, `f64`, `String`, or `Duration`, or your own made with `field_type!`. A
+/// `Duration` is sent as a `u64` of whole microseconds, so end its name in `_us` for other tools.
 #[macro_export]
 macro_rules! messages {
     ($(

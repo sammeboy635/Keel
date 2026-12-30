@@ -19,8 +19,8 @@ impl Component for LastWords {
     type Params = PingerParams;
     type Tlm = ();
 
-    async fn run(self, mut rx: Inbox<Self>, ctx: Context<Self>) {
-        while rx.next().await.is_some() {}
+    async fn run(self, mut ctx: Context<Self>) {
+        while ctx.next().await.is_some() {}
         log!(ctx, HI, "Goodbye");
     }
 }

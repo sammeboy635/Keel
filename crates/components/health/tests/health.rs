@@ -20,8 +20,8 @@ impl Component for Faulty {
     type Params = PingerParams;
     type Tlm = ();
 
-    async fn run(self, mut rx: Inbox<Self>, _ctx: Context<Self>) {
-        while let Some(event) = rx.next().await {
+    async fn run(self, mut ctx: Context<Self>) {
+        while let Some(event) = ctx.next().await {
             match event {
                 PingerEvent::Cmd(PingerCmd::Start) => self.0.recv().unwrap(),
                 PingerEvent::Cmd(PingerCmd::Stop) => panic!("told to crash"),

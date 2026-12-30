@@ -31,8 +31,8 @@ impl Component for Idle {
     type Params = ();
     type Tlm = ();
 
-    async fn run(self, mut rx: Inbox<Self>, _ctx: Context<Self>) {
-        while rx.next().await.is_some() {}
+    async fn run(self, mut ctx: Context<Self>) {
+        while ctx.next().await.is_some() {}
     }
 }
 
@@ -44,8 +44,8 @@ impl Component for Listener {
     type Params = ();
     type Tlm = ();
 
-    async fn run(self, mut rx: Inbox<Self>, _ctx: Context<Self>) {
-        while let Some(event) = rx.next().await {
+    async fn run(self, mut ctx: Context<Self>) {
+        while let Some(event) = ctx.next().await {
             if let WorkerEvent::Recorded(message) = event {
                 if let Some(line) = message.decode::<LogPacket>() {
                     let _ = self.0.send(line);
@@ -58,7 +58,7 @@ impl Component for Listener {
 #[test]
 fn log_packet_proto3_roundtrip() {
     let pkt = LogPacket {
-        timestamp_us: Micros(123_456),
+        timestamp_us: Duration::from_micros(123_456),
         module: "pinger".into(),
         name: "ReceivedPong".into(),
         severity: Severity::HI,
@@ -115,20 +115,20 @@ fn duplicate_node_ids_are_rejected() {
 }
 
 /// Reports the time of each tick of a ten-second timer.
-struct Metronome(mpsc::Sender<Micros>);
+struct Metronome(mpsc::Sender<Duration>);
 
 impl Component for Metronome {
     type Event = WorkerEvent;
     type Params = ();
     type Tlm = ();
 
-    async fn run(self, mut rx: Inbox<Self>, ctx: Context<Self>) {
+    async fn run(self, mut ctx: Context<Self>) {
         let timer = ctx.timer(|| WorkerEvent::Tick);
-        timer.start(Duration::from_secs(10));
-        while let Some(event) = rx.next().await {
+        ctx.start(&timer, Duration::from_secs(10));
+        while let Some(event) = ctx.next().await {
             if let WorkerEvent::Tick = event {
                 log!(ctx, DIAG, "Tick");
-                let _ = self.0.send(ctx.now_us());
+                let _ = self.0.send(ctx.now());
             }
         }
     }
@@ -151,14 +151,14 @@ fn custom_clock_drives_timers_and_timestamps() {
     system.spawn("metronome", 1, Metronome(tx));
 
     // Thirty seconds on this clock, about 30 ms of real time.
-    let times: Vec<Micros> = (0..3)
+    let times: Vec<Duration> = (0..3)
         .map(|_| rx.recv_timeout(Duration::from_secs(5)).unwrap())
         .collect();
-    assert!(times[0] >= Micros(HOUR_US + 10_000_000), "{times:?}");
-    assert!(times[2].since(times[0]) >= Duration::from_secs(10), "{times:?}");
+    assert!(times[0] >= Duration::from_micros(HOUR_US + 10_000_000), "{times:?}");
+    assert!(times[2].saturating_sub(times[0]) >= Duration::from_secs(10), "{times:?}");
     system.shutdown();
     let tick = lines.iter().find(|line| line.message == "Tick").unwrap();
-    assert!(tick.timestamp_us >= Micros(HOUR_US), "{tick:?}");
+    assert!(tick.timestamp_us >= Duration::from_micros(HOUR_US), "{tick:?}");
 }
 
 #[test]
@@ -187,28 +187,25 @@ impl Component for Changer {
     type Params = ();
     type Tlm = ();
 
-    async fn run(self, mut rx: Inbox<Self>, ctx: Context<Self>) {
-        let timer = |name| {
+    async fn run(self, mut ctx: Context<Self>) {
+        let names = ["kept", "stopped", "reset", "restarted", "revived"];
+        let [_kept, stopped, reset, restarted, revived] = names.map(|name| {
             let timer = ctx.timer(move || TimerEvent::Fired(name));
-            timer.start_once(Duration::from_millis(1));
+            ctx.start_once(&timer, Duration::from_millis(1));
             timer
-        };
-        let _kept = timer("kept");
-        let (stopped, dropped) = (timer("stopped"), timer("dropped"));
-        let (reset, restarted) = (timer("reset"), timer("restarted"));
-        let revived = timer("revived");
-        ctx.timer(|| TimerEvent::Fired("never started")).reset();
+        });
+        let never_started = ctx.timer(|| TimerEvent::Fired("never started"));
+        ctx.reset(&never_started);
         thread::sleep(Duration::from_millis(100));
 
-        stopped.stop();
-        drop(dropped);
-        reset.reset();
-        restarted.start_once(Duration::from_secs(60));
-        revived.stop();
-        revived.reset();
+        ctx.stop(&stopped);
+        ctx.reset(&reset);
+        ctx.start_once(&restarted, Duration::from_secs(60));
+        ctx.stop(&revived);
+        ctx.reset(&revived);
         let end = ctx.timer(|| TimerEvent::End);
-        end.start_once(Duration::from_millis(100));
-        while let Some(event) = rx.next().await {
+        ctx.start_once(&end, Duration::from_millis(100));
+        while let Some(event) = ctx.next().await {
             match event {
                 TimerEvent::Fired(name) => drop(self.0.send(name)),
                 TimerEvent::End => return,
@@ -237,17 +234,17 @@ impl Component for Watchdog {
     type Params = ();
     type Tlm = ();
 
-    async fn run(self, mut rx: Inbox<Self>, ctx: Context<Self>) {
-        let start_us = ctx.now_us();
+    async fn run(self, mut ctx: Context<Self>) {
+        let start = ctx.now();
         let silence = ctx.timer(|| WorkerEvent::Tick);
-        silence.start_once(Duration::from_millis(200));
+        ctx.start_once(&silence, Duration::from_millis(200));
         for _ in 0..4 {
             thread::sleep(Duration::from_millis(100));
-            silence.reset();
+            ctx.reset(&silence);
         }
-        while let Some(event) = rx.next().await {
+        while let Some(event) = ctx.next().await {
             if let WorkerEvent::Tick = event {
-                let _ = self.0.send(ctx.now_us().since(start_us));
+                let _ = self.0.send(ctx.now().saturating_sub(start));
             }
         }
     }
@@ -264,28 +261,28 @@ fn reset_counts_again_from_zero() {
 }
 
 /// Plays a timetable, and replaces it with another partway through.
-struct Player(mpsc::Sender<(&'static str, Micros)>);
+struct Player(mpsc::Sender<(&'static str, Duration)>);
 
 impl Component for Player {
     type Event = TimerEvent;
     type Params = ();
     type Tlm = ();
 
-    async fn run(self, mut rx: Inbox<Self>, ctx: Context<Self>) {
+    async fn run(self, mut ctx: Context<Self>) {
         let sequence = ctx.sequence();
-        sequence.start(timetable! {
+        ctx.play(&sequence, timetable! {
             60 ms => TimerEvent::Fired("replace"),
             0 ms => TimerEvent::Fired("first"),
             60 ms => TimerEvent::Fired("never"),
         });
-        while let Some(event) = rx.next().await {
+        while let Some(event) = ctx.next().await {
             match event {
                 TimerEvent::Fired(name) => {
-                    let _ = self.0.send((name, ctx.now_us()));
+                    let _ = self.0.send((name, ctx.now()));
                     if name == "replace" {
                         // Long enough for the next one to be due, and waiting in the inbox.
                         thread::sleep(Duration::from_millis(50));
-                        sequence.start(timetable! {
+                        ctx.play(&sequence, timetable! {
                             0 ms => TimerEvent::Fired("second"),
                             10 ms => TimerEvent::End,
                         });
@@ -293,8 +290,8 @@ impl Component for Player {
                 }
                 TimerEvent::End => {
                     // Sent, because a failed assertion on this thread wouldn't fail the test.
-                    if sequence.is_running() {
-                        let _ = self.0.send(("still running", ctx.now_us()));
+                    if ctx.is_playing(&sequence) {
+                        let _ = self.0.send(("still running", ctx.now()));
                     }
                     return;
                 }
@@ -313,7 +310,7 @@ fn a_sequence_plays_in_order_of_time_until_it_is_replaced() {
     system.shutdown();
     let names: Vec<_> = played.iter().map(|(name, _)| *name).collect();
     assert_eq!(names, ["first", "replace", "second"]);
-    assert!(played[1].1.since(played[0].1) >= Duration::from_millis(60), "{played:?}");
+    assert!(played[1].1.saturating_sub(played[0].1) >= Duration::from_millis(60), "{played:?}");
 }
 
 messages! {
@@ -328,9 +325,9 @@ impl Component for Puppet {
     type Params = ();
     type Tlm = ();
 
-    async fn run(self, mut rx: Inbox<Self>, ctx: Context<Self>) {
+    async fn run(self, mut ctx: Context<Self>) {
         let _ = self.0.send((ctx.bus.clone(), ctx.log.clone()));
-        while rx.next().await.is_some() {}
+        while ctx.next().await.is_some() {}
     }
 }
 
@@ -370,9 +367,9 @@ impl Component for Follower {
     type Params = FollowerParams;
     type Tlm = ();
 
-    async fn run(self, mut rx: Inbox<Self>, ctx: Context<Self>) {
+    async fn run(self, mut ctx: Context<Self>) {
         let _ = self.handle.send(ctx.handle());
-        while let Some(event) = rx.next().await {
+        while let Some(event) = ctx.next().await {
             let _ = self.heard.send(match event {
                 FollowerEvent::Chosen(note) => ("chosen", note.src, note.n),
                 FollowerEvent::Fixed(note) => ("fixed", note.src, note.n),
@@ -439,9 +436,9 @@ impl Component for Pacer {
     type Params = PacerParams;
     type Tlm = ();
 
-    async fn run(self, mut rx: Inbox<Self>, ctx: Context<Self>) {
+    async fn run(self, mut ctx: Context<Self>) {
         let _ = self.handle.send(ctx.handle());
-        while let Some(event) = rx.next().await {
+        while let Some(event) = ctx.next().await {
             let _ = self.heard.send(match event {
                 PacerEvent::Tick => "tick",
                 PacerEvent::Changed => "changed",
@@ -485,8 +482,8 @@ impl Component for Auditor {
     type Params = ();
     type Tlm = ();
 
-    async fn run(self, mut rx: Inbox<Self>, _ctx: Context<Self>) {
-        while let Some(event) = rx.next().await {
+    async fn run(self, mut ctx: Context<Self>) {
+        while let Some(event) = ctx.next().await {
             let _ = self.0.send(match event {
                 AuditorEvent::Line(line) => format!("{} logged {}", line.source, line.message.message),
                 AuditorEvent::Sent(note) => format!("{} sent {}", note.source, note.n),

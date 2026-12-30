@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use esp_idf_svc::ota::{EspOta, SlotState};
 use esp_idf_svc::sys::EspError;
+use keel_core::log::Emitter;
 use keel_core::prelude::*;
 use keel_esp32::reply;
 use keel_esp32::upload::{self, Offer};
@@ -19,7 +20,8 @@ const LONGEST: u64 = 4 << 20;
 events! {
     pub enum UpdaterEvent {
         Online(WifiUp) from bus,
-        Connected(TcpStream),
+        /// A new program was saved, or why it wasn't.
+        Received(Result<(), String>),
         /// The listener failed.
         Stopped,
         /// A new program that isn't on the network by now can't be replaced over it.
@@ -37,70 +39,93 @@ impl Component for Updater {
     type Params = ();
     type Tlm = ();
 
-    async fn run(self, mut rx: Inbox<Self>, ctx: Context<Self>) {
-        let mut ota = match EspOta::new() {
-            Ok(ota) => ota,
-            Err(error) => return log!(ctx, WARN, "Can't start: {error}"),
-        };
+    async fn run(self, mut ctx: Context<Self>) {
         let mut listening = None;
-        while let Some(event) = rx.next().await {
+        while let Some(event) = ctx.next().await {
             match event {
                 UpdaterEvent::Online(_) if listening.is_none() => match listen() {
                     Ok(listener) => {
-                        let accept = move || {
-                            listener.accept().map(|(stream, _)| UpdaterEvent::Connected(stream))
-                        };
-                        listening = Some(ctx.source(accept, UpdaterEvent::Stopped));
                         log!(ctx, HI, "Ready for updates on port {}", upload::PORT);
-                        if is_unconfirmed(&ota) {
-                            match ota.mark_running_slot_valid() {
-                                Ok(()) => log!(ctx, HI, "The new program works, so it stays"),
-                                Err(error) => log!(ctx, WARN, "Can't keep the new program: {error}"),
-                            }
-                        }
+                        keep_program(&ctx);
+                        let uploads = Uploads { listener, key: self.key, log: ctx.log.clone() };
+                        let receive = move || uploads.next().map(UpdaterEvent::Received);
+                        board::name_threads(c"uploads");
+                        listening = Some(ctx.source(receive, UpdaterEvent::Stopped));
                     }
                     Err(error) => log!(ctx, WARN, "Can't listen: {error}"),
                 },
                 UpdaterEvent::Online(_) => {}
-                UpdaterEvent::Connected(mut stream) => match self.update(&ctx, &mut ota, &mut stream) {
-                    Ok(()) => {
-                        answer(&mut stream, Ok("saved, restarting into it"));
-                        log!(ctx, HI, "Update saved, restarting");
-                        ctx.quit();
-                    }
-                    Err(error) => {
-                        answer(&mut stream, Err(&error));
-                        log!(ctx, WARN, "No update: {error}");
-                    }
-                },
-                UpdaterEvent::Stopped => listening = None,
-                UpdaterEvent::GiveUp => {
-                    if is_unconfirmed(&ota) {
-                        log!(ctx, WARN, "Not on the network, so going back to the old program");
-                        let error = ota.mark_running_slot_invalid_and_reboot();
-                        log!(ctx, WARN, "Can't go back: {error}");
-                    }
+                UpdaterEvent::Received(Ok(())) => {
+                    log!(ctx, HI, "Update saved, restarting");
+                    ctx.quit();
                 }
+                UpdaterEvent::Received(Err(error)) => log!(ctx, WARN, "No update: {error}"),
+                UpdaterEvent::Stopped => listening = None,
+                UpdaterEvent::GiveUp => go_back_if_new(&ctx),
             }
         }
     }
 }
 
-impl Updater {
+/// Keeps the running program, if it's an update that hasn't been kept yet.
+fn keep_program(ctx: &Context<Updater>) {
+    let kept = EspOta::new().and_then(|mut ota| {
+        let new = is_unconfirmed(&ota);
+        if new {
+            ota.mark_running_slot_valid()?;
+        }
+        Ok(new)
+    });
+    match kept {
+        Ok(true) => log!(ctx, HI, "The new program works, so it stays"),
+        Ok(false) => {}
+        Err(error) => log!(ctx, WARN, "Can't keep the new program: {error}"),
+    }
+}
+
+/// Restarts into the old program, if the running one is an update that hasn't been kept.
+fn go_back_if_new(ctx: &Context<Updater>) {
+    let mut ota = match EspOta::new() {
+        Ok(ota) => ota,
+        // Someone is sending another program right now.
+        Err(error) => return log!(ctx, WARN, "Can't check the program: {error}"),
+    };
+    if is_unconfirmed(&ota) {
+        log!(ctx, WARN, "Not on the network, so going back to the old program");
+        let error = ota.mark_running_slot_invalid_and_reboot();
+        log!(ctx, WARN, "Can't go back: {error}");
+    }
+}
+
+/// Receives programs, one at a time. It waits for the network a lot, so it runs as a source.
+struct Uploads {
+    listener: TcpListener,
+    key: &'static str,
+    log: Emitter,
+}
+
+impl Uploads {
+    /// Waits for someone to connect, and says how their upload went. Fails if the listener does.
+    fn next(&self) -> io::Result<Result<(), String>> {
+        let (mut stream, _) = self.listener.accept()?;
+        let result = self.receive(&mut stream);
+        match &result {
+            Ok(()) => answer(&mut stream, Ok("saved, restarting into it")),
+            Err(error) => answer(&mut stream, Err(error)),
+        }
+        Ok(result)
+    }
+
     /// Saves the program that `stream` sends, and makes it the next to start.
-    fn update(
-        &self,
-        ctx: &Context<Self>,
-        ota: &mut EspOta,
-        stream: &mut TcpStream,
-    ) -> Result<(), String> {
+    fn receive(&self, stream: &mut TcpStream) -> Result<(), String> {
         stream.set_read_timeout(Some(PATIENCE)).map_err(|e| e.to_string())?;
         stream.set_write_timeout(Some(PATIENCE)).map_err(|e| e.to_string())?;
         let offer = Offer::read(stream, self.key, random())?;
-        log!(ctx, HI, "Receiving {} bytes", offer.size);
+        log!(self, HI, "Receiving {} bytes", offer.size);
 
         // Erases that much, and fails if it doesn't fit.
         let flash = |error: EspError| format!("flash: {error}");
+        let mut ota = EspOta::new().map_err(flash)?;
         let mut update = ota.initiate_update_with_known_size(offer.size).map_err(flash)?;
         reply(stream, Ok("ready")).map_err(|e| e.to_string())?;
         offer.receive(stream, |part| update.write(part).map_err(flash))?;

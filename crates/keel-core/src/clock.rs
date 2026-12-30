@@ -1,52 +1,7 @@
-//! The one source of time for timers, log timestamps, and `Context::now_us`.
+//! The one source of time for timers, log timestamps, and `Context::now`.
 
-use std::fmt;
-use std::ops::Add;
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
-
-crate::field_type! {
-    /// A time in microseconds since its clock read zero. A message field of this type is sent
-    /// as a `u64`.
-    ///
-    /// Displayed in seconds with three decimals, unless the format asks for another number.
-    #[derive(Copy, Eq, PartialOrd, Ord, Hash)]
-    pub struct Micros(u64);
-}
-
-impl Micros {
-    /// As a plain number, for formats that need one.
-    pub fn as_micros(self) -> u64 {
-        self.0
-    }
-
-    /// In seconds.
-    pub fn as_secs(self) -> f64 {
-        self.0 as f64 / 1e6
-    }
-
-    /// The time from `earlier` to this, or zero if `earlier` is later.
-    pub fn since(self, earlier: Self) -> Duration {
-        Duration::from_micros(self.0.saturating_sub(earlier.0))
-    }
-}
-
-impl Add<Duration> for Micros {
-    type Output = Self;
-
-    /// Stops at the largest time there is.
-    fn add(self, time: Duration) -> Self {
-        let micros = u64::try_from(time.as_micros()).unwrap_or(u64::MAX);
-        Self(self.0.saturating_add(micros))
-    }
-}
-
-impl fmt::Display for Micros {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let (width, decimals) = (f.width().unwrap_or(0), f.precision().unwrap_or(3));
-        write!(f, "{:>width$.decimals$}", self.as_secs())
-    }
-}
 
 /// Where time comes from, passed to `System::new`. For a program that runs 1000 times faster than
 /// real time: `Clock { speed: 1000, ..Clock::os() }`.
@@ -73,6 +28,41 @@ impl Clock {
     /// How long `time` on this clock really takes. Forever if its speed is 0.
     pub(super) fn real(&self, time: Duration) -> Duration {
         time.checked_div(self.speed).unwrap_or(Duration::MAX)
+    }
+}
+
+/// What a system runs on: a clock, or the time in a simulation, which only the hub changes.
+#[derive(Clone)]
+pub(super) enum Time {
+    Real(Clock),
+    Simulated(Arc<Mutex<Duration>>),
+}
+
+impl Time {
+    pub fn now(&self) -> Duration {
+        match self {
+            Self::Real(clock) => clock.now(),
+            Self::Simulated(now) => *now.lock().unwrap(),
+        }
+    }
+
+    /// How long `time` really takes, where that means anything.
+    pub fn real(&self, time: Duration) -> Duration {
+        match self {
+            Self::Real(clock) => clock.real(time),
+            Self::Simulated(_) => time,
+        }
+    }
+
+    pub fn is_simulated(&self) -> bool {
+        matches!(self, Self::Simulated(_))
+    }
+
+    /// Only for a simulation.
+    pub fn set(&self, time: Duration) {
+        if let Self::Simulated(now) = self {
+            *now.lock().unwrap() = time;
+        }
     }
 }
 

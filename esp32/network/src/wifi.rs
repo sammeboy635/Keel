@@ -50,13 +50,13 @@ impl Component for Wifi {
     type Params = ();
     type Tlm = WifiTlm;
 
-    async fn run(self, mut rx: Inbox<Self>, mut ctx: Context<Self>) {
+    async fn run(self, mut ctx: Context<Self>) {
         let mut wifi = match start(self.modem, self.name, self.password) {
             Ok(wifi) => wifi,
             Err(error) => return log!(ctx, WARN, "Can't start: {error}"),
         };
         log!(ctx, HI, "Joining {}", self.name);
-        while let Some(event) = rx.next().await {
+        while let Some(event) = ctx.next().await {
             let up = wifi.is_up().unwrap_or(false);
             match event {
                 WifiEvent::Check if up && !ctx.tlm.up => {

@@ -91,17 +91,17 @@ impl Component for Iim {
     type Params = IimParams;
     type Tlm = IimTlm;
 
-    async fn run(self, mut rx: Inbox<Self>, mut ctx: Context<Self>) {
-        let mut state = IimState::new(&ctx);
+    async fn run(self, mut ctx: Context<Self>) {
+        let mut state = IimState::new(&mut ctx);
 
-        while let Some(event) = rx.next().await {
+        while let Some(event) = ctx.next().await {
             match event {
                 IimEvent::Packet(packet) => state.packet(packet, &mut ctx),
                 IimEvent::Check => state.check(&mut ctx),
                 IimEvent::Send(command) => state.send(command, &mut ctx),
-                IimEvent::PortChanged | IimEvent::Stopped => state.disconnect(),
+                IimEvent::PortChanged | IimEvent::Stopped => state.disconnect(&mut ctx),
                 IimEvent::BaudChanged => state.baud_changed(&mut ctx),
-                IimEvent::SetupChanged => state.setup_changed(&ctx),
+                IimEvent::SetupChanged => state.setup_changed(&mut ctx),
                 IimEvent::Cmd(IimCmd::Restart) => state.restart(&mut ctx),
             }
             state.show_status(&mut ctx);
@@ -114,14 +114,14 @@ impl Component for Iim {
 struct IimState {
     link: SerialLink,
     /// Sends the commands that set the IMU up.
-    setup: Sequence<IimEvent>,
+    setup: Sequence,
     /// The latest command, for when it's refused.
     last_sent: &'static str,
     samples: Samples,
 }
 
 impl IimState {
-    fn new(ctx: &Context<Iim>) -> Self {
+    fn new(ctx: &mut Context<Iim>) -> Self {
         Self {
             link: SerialLink::new(),
             setup: ctx.sequence(),
@@ -131,7 +131,7 @@ impl IimState {
     }
 
     fn packet(&mut self, packet: IimFrame, ctx: &mut Context<Iim>) {
-        if !self.link.received(ctx.now_us()) {
+        if !self.link.received(ctx.now()) {
             return;
         }
         match packet {
@@ -156,11 +156,11 @@ impl IimState {
     /// Opens the port if it isn't open, and sets the IMU up if it's new or has gone silent.
     fn check(&mut self, ctx: &mut Context<Iim>) {
         let IimParams { port, baud, .. } = ctx.params();
-        let opened = self.link.check(&port, baud, ctx.now_us(), |input| {
+        let opened = self.link.check(&port, baud, ctx.now(), |input| {
             ctx.source(read_packets(input), IimEvent::Stopped)
         });
         let silent = matches!(self.link.status(), Status::Silent);
-        if opened || (silent && !self.setup.is_running()) {
+        if opened || (silent && !ctx.is_playing(&self.setup)) {
             self.set_up(ctx);
         }
         self.samples.show(ctx);
@@ -170,25 +170,25 @@ impl IimState {
         self.samples.interrupted();
         self.last_sent = name;
         if let Err(error) = self.link.write(&bytes) {
-            self.setup.stop();
+            ctx.cancel(&self.setup);
             log!(ctx, WARN, "Can't send {name}: {error}");
         }
     }
 
     /// The next `check` connects again.
-    fn disconnect(&mut self) {
+    fn disconnect(&mut self, ctx: &mut Context<Iim>) {
         self.link.close();
-        self.setup.stop();
+        ctx.cancel(&self.setup);
     }
 
     fn baud_changed(&mut self, ctx: &mut Context<Iim>) {
-        if let Err(error) = self.link.set_baud(ctx.params().baud, ctx.now_us()) {
+        if let Err(error) = self.link.set_baud(ctx.params().baud, ctx.now()) {
             log!(ctx, WARN, "Can't change the baud rate: {error}");
         }
         self.setup_changed(ctx);
     }
 
-    fn setup_changed(&self, ctx: &Context<Iim>) {
+    fn setup_changed(&self, ctx: &mut Context<Iim>) {
         if self.link.is_open() {
             self.set_up(ctx);
         }
@@ -203,8 +203,8 @@ impl IimState {
     }
 
     /// Starts sending the setup commands, from the first.
-    fn set_up(&self, ctx: &Context<Iim>) {
-        self.setup.start(setup_commands(&ctx.params()));
+    fn set_up(&self, ctx: &mut Context<Iim>) {
+        ctx.play(&self.setup, setup_commands(&ctx.params()));
     }
 
     fn show_status(&self, ctx: &mut Context<Iim>) {
@@ -285,7 +285,7 @@ struct Samples {
     last_counter: Option<u8>,
     latest: Option<ImuSample>,
     /// When telemetry was last updated, and the count then.
-    shown: (Micros, u32),
+    shown: (Duration, u32),
 }
 
 impl Samples {
@@ -306,7 +306,7 @@ impl Samples {
 
     /// Updates telemetry.
     fn show(&mut self, ctx: &mut Context<Iim>) {
-        let rate_hz = self.rate_hz(ctx.now_us());
+        let rate_hz = self.rate_hz(ctx.now());
         ctx.tlm.update(|t| {
             t.rate_hz = rate_hz;
             t.samples = self.count;
@@ -324,9 +324,9 @@ impl Samples {
     }
 
     /// Samples per second since the last call, to one decimal.
-    fn rate_hz(&mut self, now_us: Micros) -> f64 {
-        let (then_us, count) = std::mem::replace(&mut self.shown, (now_us, self.count));
-        let seconds = now_us.since(then_us).max(Duration::from_micros(1)).as_secs_f64();
+    fn rate_hz(&mut self, now: Duration) -> f64 {
+        let (then, count) = std::mem::replace(&mut self.shown, (now, self.count));
+        let seconds = now.saturating_sub(then).max(Duration::from_micros(1)).as_secs_f64();
         let rate = f64::from(self.count.wrapping_sub(count)) / seconds;
         (rate * 10.0).round() / 10.0
     }
@@ -376,9 +376,9 @@ mod tests {
 
     #[test]
     fn measures_the_rate_since_the_last_time() {
-        let mut samples = Samples { shown: (Micros(1_000_000), 0), count: 100, ..Default::default() };
-        assert_eq!(samples.rate_hz(Micros(1_500_000)), 200.0);
-        assert_eq!(samples.rate_hz(Micros(2_500_000)), 0.0);
+        let mut samples = Samples { shown: (Duration::from_secs(1), 0), count: 100, ..Default::default() };
+        assert_eq!(samples.rate_hz(Duration::from_millis(1_500)), 200.0);
+        assert_eq!(samples.rate_hz(Duration::from_millis(2_500)), 0.0);
     }
 
     #[test]

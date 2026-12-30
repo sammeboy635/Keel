@@ -1,39 +1,30 @@
 # How sending works
 
-Everything a component sends is a `Message`. It goes through one of two threads, which check what each component listed in `events!` and wake only those that want it.
+Everything a component sends is a `Message`, and goes to the hub once. The hub checks what each component listed in `events!`, and wakes only those that want it.
 
 ```mermaid
 flowchart TD
     subgraph sends [A component sends]
         send["send!(…)"]
+        param[a param is set]
         line["log!(…)"]
         tlm["tlm!(…)"]
-        param[a param is set]
     end
 
-    send --> bus{{"<b>Bus thread</b><br>Is it for this component,<br>and a type it listed<br><i>from bus</i>?"}}
-    send -. a copy, to record it .-> log{{"<b>Log thread</b><br>Is it a type this<br>component listed<br><i>from log</i>?"}}
-    param --> bus
-    param -. a copy .-> log
-    line --> log
-    tlm --> log
-
-    bus -- yes --> inbox(["<b>The component's inbox</b>"])
-    log -- yes --> inbox
-    own["<b>Straight to it</b><br>its sources, such as serial<br>commands<br>its own param changes"] --> inbox
-    %% Not drawn: keeps the box below the threads, clear of the other arrows.
-    log ~~~ own
-    inbox --> run["rx.next().await"]
+    sends --> hub{{"<b>Hub</b><br>Is it for this component, and a type it listed <i>from bus</i>?<br>Or a type it listed <i>from log</i>, whoever it's for?"}}
+    hub -- yes --> mail(["<b>The component's mail</b>"])
+    own["<b>Straight to it</b><br>its sources, such as serial<br>commands<br>its own param changes"] --> mail
+    mail --> run["ctx.next().await"]
 ```
 
-If the answer is no, the component stays asleep. `Msg(Message)` says yes to every message sent to it on the bus, and `Recorded(Message)` to everything in the log.
+If the answer is no, the component stays asleep. `Msg(Message)` says yes to every message sent to it on the bus, and `Recorded(Message)` to everything.
 
 - **The bus is for telling components things.** It delivers what `send!` sends to a component, or to all of them. It tells every component that listed `ParamChange` when a param is set.
-- **A component can listen to just one node.** With `Position(GnssPosition) from NavigatorParams.gnss`, the bus thread also checks who sent it. When that param changes, the component tells the bus the new ID. If it never changes, it can be a field of the component: `from Navigator.gnss`. See [`examples/follow`](../examples/follow).
-- **The log is for recording.** It gets log lines, telemetry, and a copy of everything on the bus.
-- **What's meant for one component**, such as its commands, goes straight to it. Its timers don't travel at all: it keeps them itself, and `rx.next()` returns their events when they're due.
+- **A component can listen to just one node.** With `Position(GnssPosition) from NavigatorParams.gnss`, the hub also checks who sent it. When that param changes, the component tells the hub the new ID. If it never changes, it can be a field of the component: `from Navigator.gnss`. See [`examples/follow`](../examples/follow).
+- **The log is for recording.** It hears log lines, telemetry, and everything on the bus.
+- **What's meant for one component**, such as its commands, goes straight to it. Its timers don't travel at all: it keeps them itself, and `ctx.next()` returns their events when they're due.
 
-The two threads don't wait for each other. However much is being logged, messages between components aren't held up by it. It also means a recorder can hear about a message before or after the component it was sent to.
+One hub passes on everything, in the order it arrives, so a lot of logging does hold up messages between components a little. On a Mac, 100,000 log lines a second make a message and its answer take about 0.2 ms longer.
 
 ## Example: a ping
 
@@ -42,19 +33,16 @@ The two threads don't wait for each other. However much is being logged, message
 ```mermaid
 sequenceDiagram
     participant pinger
-    participant bus as Bus thread
+    participant hub as Hub
     participant ponger
-    participant log as Log thread
     participant recorder
 
-    pinger->>bus: PingMsg
-    pinger-->>log: a copy
-    bus->>ponger: Ping(ping)
-    log->>recorder: Recorded(message)
-    ponger->>bus: PongMsg, to ping.src
-    ponger-->>log: a copy
-    bus->>pinger: Pong(pong)
-    log->>recorder: Recorded(message)
+    pinger->>hub: PingMsg
+    hub->>recorder: Recorded(message)
+    hub->>ponger: Ping(ping)
+    ponger->>hub: PongMsg, to ping.src
+    hub->>recorder: Recorded(message)
+    hub->>pinger: Pong(pong)
 ```
 
 ## Example: a param change
@@ -65,16 +53,14 @@ sequenceDiagram
 sequenceDiagram
     actor you
     participant imu
-    participant bus as Bus thread
+    participant hub as Hub
     participant saver
-    participant log as Log thread
     participant recorder
 
     you->>imu: set imu.baud
-    Note over imu: Changes it between two events,<br>on its own thread
-    imu->>bus: ParamChange, for the others
-    imu-->>log: a copy
+    Note over imu: Changes it between two events
+    imu->>hub: ParamChange, for the others
     imu->>imu: BaudChanged, before its next event
-    bus->>saver: Changed(change)
-    log->>recorder: Recorded(message)
+    hub->>recorder: Recorded(message)
+    hub->>saver: Changed(change)
 ```

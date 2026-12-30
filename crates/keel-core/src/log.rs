@@ -6,36 +6,33 @@
 //! It keeps and prints nothing itself. It passes everything on to the components that list
 //! `Recorded` in their events, such as the console and the recorder, or one type `from log`.
 
-use std::sync::mpsc::{self, Receiver, Sender};
-use std::thread::{self, JoinHandle};
+use std::sync::mpsc::Sender;
+use std::time::Duration;
 
 use super::bus::NodeId;
-use super::channel::Listener;
-use super::clock::{Clock, Micros};
+use super::clock::Time;
 use super::entry::{LogPacket, Severity};
+use super::hub::HubMsg;
 use super::messages::{Message, ProtoMessage, To};
 use super::schema::Schema;
-
-enum LogMsg {
-    Record(Message),
-    Listen(Listener),
-    Sync(Sender<()>),
-    Quit,
-}
 
 /// One instance's handle to the log, stamped with its name and the mission time.
 #[derive(Clone)]
 pub struct Emitter {
     source: &'static str,
     node: NodeId,
-    pub(super) clock: Clock,
-    tx: Sender<LogMsg>,
+    pub(super) time: Time,
+    hub: Sender<HubMsg>,
 }
 
 impl Emitter {
-    /// The time on the system's clock.
-    pub fn now_us(&self) -> Micros {
-        Micros::default() + self.clock.now()
+    pub(super) fn new(source: &'static str, node: NodeId, time: Time, hub: Sender<HubMsg>) -> Self {
+        Self { source, node, time, hub }
+    }
+
+    /// The time since the system's clock read zero.
+    pub fn now(&self) -> Duration {
+        self.time.now()
     }
 
     /// The instance's name.
@@ -48,19 +45,15 @@ impl Emitter {
         self.node
     }
 
-    /// Makes a message from this instance.
-    pub(super) fn message(&self, at_us: Micros, to: To, schema: Schema, payload: Vec<u8>) -> Message {
-        Message { at_us, source: self.source, node: self.node, to, schema, payload }
+    /// Sends a message from this instance to the hub, which everything goes through. `false` if the
+    /// system has shut down.
+    pub fn send(&self, at: Duration, to: To, schema: Schema, payload: Vec<u8>) -> bool {
+        let message = Message { at, source: self.source, node: self.node, to, schema, payload };
+        self.tell(HubMsg::Message(message))
     }
 
-    /// Records one message. Every one goes through here.
-    pub(super) fn record(&self, message: Message) {
-        let _ = self.tx.send(LogMsg::Record(message));
-    }
-
-    /// Records a message from this instance.
-    pub fn send(&self, at_us: Micros, to: To, schema: Schema, payload: Vec<u8>) {
-        self.record(self.message(at_us, to, schema, payload));
+    pub(super) fn tell(&self, msg: HubMsg) -> bool {
+        self.hub.send(msg).is_ok()
     }
 
     /// Logs one line without keeping any value. If the ground should be able to ask for the
@@ -72,7 +65,7 @@ impl Emitter {
     /// Logs one line. `name` is what kind it is, for ground software.
     pub fn line(&self, name: &str, severity: Severity, message: String) {
         let packet = LogPacket {
-            timestamp_us: self.now_us(),
+            timestamp_us: self.now(),
             module: self.source.to_string(),
             name: name.to_string(),
             severity,
@@ -96,61 +89,3 @@ macro_rules! log {
 }
 
 pub use log;
-
-/// Owns the log's thread.
-pub struct Log {
-    clock: Clock,
-    tx: Sender<LogMsg>,
-    thread: JoinHandle<()>,
-}
-
-impl Log {
-    /// Starts the thread. Everything is stamped with the time from `clock`.
-    pub fn spawn(clock: Clock) -> Self {
-        let (tx, rx) = mpsc::channel();
-        let thread = thread::spawn(move || run(rx));
-        Self { clock, tx, thread }
-    }
-
-    /// A handle for the instance `source`, on node `node`, to send with.
-    pub fn emitter(&self, source: &'static str, node: NodeId) -> Emitter {
-        Emitter {
-            source,
-            node,
-            clock: self.clock,
-            tx: self.tx.clone(),
-        }
-    }
-
-    /// Passes on everything heard from now on.
-    pub fn listen(&self, deliver: impl Fn(&Message) -> bool + Send + 'static) {
-        let _ = self.tx.send(LogMsg::Listen(Box::new(deliver)));
-    }
-
-    /// Waits until everything sent to the log so far has been passed on.
-    pub fn sync(&self) {
-        let (reply, done) = mpsc::channel();
-        let _ = self.tx.send(LogMsg::Sync(reply));
-        let _ = done.recv();
-    }
-
-    /// Stops after passing on everything sent so far.
-    pub fn stop(self) {
-        let _ = self.tx.send(LogMsg::Quit);
-        let _ = self.thread.join();
-    }
-}
-
-fn run(rx: Receiver<LogMsg>) {
-    let mut listeners: Vec<Listener> = Vec::new();
-    for msg in rx {
-        match msg {
-            LogMsg::Record(message) => listeners.retain(|deliver| deliver(&message)),
-            LogMsg::Listen(deliver) => listeners.push(deliver),
-            LogMsg::Sync(reply) => {
-                let _ = reply.send(());
-            }
-            LogMsg::Quit => break,
-        }
-    }
-}

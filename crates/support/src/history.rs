@@ -66,12 +66,14 @@ fn is_message(item: &Message) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
 
     const LIMIT: usize = 100;
 
     fn item(to: To) -> Message {
-        Message { at_us: Micros(0), source: "a", node: 1, to, schema: LogPacket::SCHEMA, payload: Vec::new() }
+        Message { at: Duration::ZERO, source: "a", node: 1, to, schema: LogPacket::SCHEMA, payload: Vec::new() }
     }
 
     #[test]

@@ -65,7 +65,7 @@ impl Component for Web {
     type Params = ();
     type Tlm = WebTlm;
 
-    async fn run(self, mut rx: Inbox<Self>, mut ctx: Context<Self>) {
+    async fn run(self, mut ctx: Context<Self>) {
         let (listener, port) = match listen(self.port) {
             Ok(listening) => listening,
             Err(error) => {
@@ -79,7 +79,7 @@ impl Component for Web {
         feed.add_instance(ctx.handle(), &ctx);
         let mut viewers: Vec<SyncSender<String>> = Vec::new();
 
-        while let Some(event) = rx.next().await {
+        while let Some(event) = ctx.next().await {
             match event {
                 WebEvent::Cmd(WebCmd::Address) => log!(ctx, HI, "{address}"),
                 WebEvent::Instance(handle) => feed.add_instance(handle, &ctx),
@@ -252,7 +252,7 @@ impl Feed {
             }
         };
         let (name, at, severity, text) =
-            (quote(item.source), item.at_us.as_micros(), quote(severity), quote(&text));
+            (quote(item.source), item.at.as_micros(), quote(severity), quote(&text));
         Some(format!(r#"{{"name":{name},"at_us":{at},"severity":{severity},"text":{text}}}"#))
     }
 
@@ -295,7 +295,7 @@ fn tlm_json(item: &Message) -> Option<String> {
     let fields = list(fields.map(|(field, value)| {
         object(&[("name", field.name), ("value", &value.to_string()), ("doc", field.doc)])
     }));
-    let (name, at) = (quote(item.source), item.at_us.as_micros());
+    let (name, at) = (quote(item.source), item.at.as_micros());
     Some(format!(r#"{{"name":{name},"at_us":{at},"fields":{fields}}}"#))
 }
 
@@ -332,7 +332,7 @@ mod tests {
     #[test]
     fn times_are_sent_in_microseconds() {
         let item = |to| Message {
-            at_us: Micros(1_500_000),
+            at: Duration::from_millis(1_500),
             source: "a",
             node: 1,
             to,

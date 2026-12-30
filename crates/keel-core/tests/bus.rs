@@ -2,8 +2,8 @@
 
 use std::sync::mpsc;
 
-use keel_core::bus::{Bus, Frame};
-use keel_core::log::Log;
+use keel_core::bus::{Frame, Port};
+use keel_core::hub::Hub;
 use keel_core::prelude::*;
 
 messages! {
@@ -36,22 +36,21 @@ fn frame_roundtrip_and_validation() {
 
 #[test]
 fn addressing_rules() {
-    let log = Log::spawn(Clock::os());
+    let hub = Hub::new(Clock::os());
     let (tx, recorded) = mpsc::channel();
-    log.listen(move |item| tx.send(item.clone()).is_ok());
-    let bus = Bus::spawn(log.emitter("bus", ALL_NODES));
+    hub.listen(move |item| tx.send(item.clone()).is_ok());
     let inboxes = [ALL_NODES, 1, 2, 3].map(|id| {
         let (tx, rx) = mpsc::channel();
-        bus.attach(id, move |message| tx.send(message.clone()).is_ok());
+        hub.attach(id, move |message| tx.send(message.clone()).is_ok());
         rx
     });
 
-    let port = |id| bus.port(log.emitter("test", id));
+    let port = |id| Port::new(hub.emitter("test", id));
     assert!(port(2).send(1, &Note { n: 10 }));
     assert!(port(2).send(ALL_NODES, &Note { n: 20 }));
     assert!(port(2).send(77, &Note { n: 30 }));
     assert!(!port(ALL_NODES).send(1, &Note { n: 40 }));
-    bus.stop();
+    hub.stop();
 
     let heard = inboxes.map(|rx| {
         rx.try_iter()
@@ -66,7 +65,6 @@ fn addressing_rules() {
     );
     assert_eq!(heard[3], [20]);
 
-    log.stop();
     let warnings = recorded.iter().filter(|item| item.source == "bus");
     let warnings: Vec<_> = warnings.map(|w| LogPacket::decode(&w.payload).unwrap()).collect();
     assert_eq!(warnings.len(), 1);

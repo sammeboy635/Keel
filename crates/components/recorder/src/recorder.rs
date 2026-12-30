@@ -63,14 +63,14 @@ impl Component for Recorder {
     type Params = RecorderParams;
     type Tlm = RecorderTlm;
 
-    async fn run(self, mut rx: Inbox<Self>, mut ctx: Context<Self>) {
+    async fn run(self, mut ctx: Context<Self>) {
         // The last telemetry from each instance, so that a new file starts complete.
         let mut latest: Vec<Message> = Vec::new();
         let mut recording = None;
         // Everything so far, until it's decided whether to record it.
         let mut held = Some(Vec::new());
 
-        while let Some(event) = rx.next().await {
+        while let Some(event) = ctx.next().await {
             let result = match event {
                 RecorderEvent::Begin => {
                     if let Some(held) = held.take().filter(|_| ctx.params().enabled) {
@@ -133,7 +133,7 @@ impl Component for Recorder {
 impl Recorder {
     /// Starts a new file with `first` in it; `None` if that failed.
     fn open(&self, ctx: &Context<Self>, first: &[Message]) -> Option<Recording> {
-        match Recording::start(&self.dir, ctx.now_us(), first) {
+        match Recording::start(&self.dir, ctx.now(), first) {
             Ok(new) => {
                 log!(ctx, HI, "Recording to {}", new.path.display());
                 Some(new)
@@ -148,8 +148,8 @@ impl Recorder {
 
 /// Copies of `items` with the current time.
 fn sent_now(ctx: &Context<Recorder>, items: &[Message]) -> Vec<Message> {
-    let at_us = ctx.now_us();
-    let copy = |item: &Message| Message { at_us, ..item.clone() };
+    let at = ctx.now();
+    let copy = |item: &Message| Message { at, ..item.clone() };
     items.iter().map(copy).collect()
 }
 
@@ -168,12 +168,12 @@ struct Recording {
     path: PathBuf,
     mcap: McapWriter<BufWriter<File>>,
     /// Unix time when the system's clock read zero.
-    epoch_us: u64,
+    epoch: Duration,
     records: u64,
 }
 
 impl Recording {
-    fn start(dir: &PathBuf, now_us: Micros, first: &[Message]) -> io::Result<Self> {
+    fn start(dir: &PathBuf, now: Duration, first: &[Message]) -> io::Result<Self> {
         let unix = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
         fs::create_dir_all(dir)?;
         let path = dir.join(format!("{}.mcap", unix.as_millis()));
@@ -181,7 +181,7 @@ impl Recording {
         let mut new = Self {
             path,
             mcap: McapWriter::new(BufWriter::new(file))?,
-            epoch_us: (unix.as_micros() as u64).saturating_sub(now_us.as_micros()),
+            epoch: unix.saturating_sub(now),
             records: 0,
         };
         for item in first {
@@ -196,7 +196,7 @@ impl Recording {
             &item.topic(),
             &format!("{PACKAGE}.{}", item.schema.name),
             || item.schema.descriptor_set(PACKAGE),
-            (self.epoch_us + item.at_us.as_micros()) * 1000,
+            (self.epoch + item.at).as_nanos() as u64,
             &item.payload,
         )
     }

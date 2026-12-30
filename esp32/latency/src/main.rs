@@ -35,20 +35,20 @@ impl Component for Prober {
     type Params = ();
     type Tlm = ();
 
-    async fn run(self, mut rx: Inbox<Self>, ctx: Context<Self>) {
-        let mut sent = Micros(0);
+    async fn run(self, mut ctx: Context<Self>) {
+        let mut sent = Duration::ZERO;
         let mut count = 0;
-        while let Some(event) = rx.next().await {
+        while let Some(event) = ctx.next().await {
             match event {
                 ProberEvent::Tick => {
                     count += 1;
-                    sent = ctx.now_us();
+                    sent = ctx.now();
                     send!(ctx, self.ponger, PingMsg { timestamp_us: sent, count });
                     log!(ctx, LO, "Sent ping #{count}");
                 }
                 ProberEvent::Pong(pong) => {
-                    let back = ctx.now_us().since(sent);
-                    let _ = self.trips.send((pong.timestamp_us.since(sent), back));
+                    let back = ctx.now().saturating_sub(sent);
+                    let _ = self.trips.send((pong.timestamp_us.saturating_sub(sent), back));
                     log!(ctx, LO, "Received pong: {} ({count} total)", pong.count);
                 }
             }
@@ -72,12 +72,13 @@ impl Component for Printer {
     type Params = ();
     type Tlm = ();
 
-    async fn run(self, mut rx: Inbox<Self>, _ctx: Context<Self>) {
-        while let Some(event) = rx.next().await {
+    async fn run(self, mut ctx: Context<Self>) {
+        while let Some(event) = ctx.next().await {
             match event {
                 PrinterEvent::Line(line) if self.print => {
                     let LogPacket { timestamp_us, severity, module, message, .. } = line.message;
-                    println!("{timestamp_us} {severity} {module}: {message}");
+                    let time = timestamp_us.as_secs_f64();
+                    println!("{time:.3} {severity} {module}: {message}");
                 }
                 PrinterEvent::Line(_) => {}
             }

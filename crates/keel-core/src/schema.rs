@@ -2,6 +2,7 @@
 //! of them. `messages!` and `telemetry!` generate the descriptions.
 
 use std::fmt;
+use std::time::Duration;
 
 use super::entry::Severity;
 use super::error::Malformed;
@@ -12,7 +13,7 @@ use super::proto_wire::{Fields, Wire};
 pub enum FieldType {
     /// `f64`
     Double,
-    /// `u64`
+    /// `u64`, or `Duration` in microseconds
     Uint64,
     /// `bool`
     Bool,
@@ -64,9 +65,16 @@ fields! {
     u64: FieldType::Uint64, |v| Wire::Varint(*v), Wire::Varint(v) => Some(v);
     bool: FieldType::Bool, |v| Wire::Varint((*v).into()), Wire::Varint(v) => Some(v != 0);
     f64: FieldType::Double, |v| Wire::Fixed64(v.to_bits()), Wire::Fixed64(v) => Some(f64::from_bits(v));
+    // In whole microseconds: the rest is dropped.
+    Duration: FieldType::Uint64, |v| Wire::Varint(micros(*v)), Wire::Varint(v) => Some(Duration::from_micros(v));
     String: FieldType::String, |v| Wire::Bytes(v.as_bytes()), Wire::Bytes(v) => String::from_utf8(v.into()).ok();
     Vec<u8>: FieldType::Bytes, |v| Wire::Bytes(v), Wire::Bytes(v) => Some(v.into());
     Severity: FieldType::Enum(Severity::NAMES), |v| Wire::Varint(*v as u64), Wire::Varint(v) => Severity::from_number(v);
+}
+
+/// Stops at the largest number there is.
+fn micros(time: Duration) -> u64 {
+    time.as_micros().try_into().unwrap_or(u64::MAX)
 }
 
 /// Wraps a field type in one of your own, to give it methods or keep units apart:

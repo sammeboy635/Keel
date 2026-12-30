@@ -14,7 +14,7 @@ pub enum When {
 }
 
 /// How often an event listed with `every` arrives: a `Duration`, or a closure that works it out
-/// from the component's params.
+/// from the component's params, or from the component itself.
 pub struct Period(Box<dyn Fn(&dyn Any) -> Option<Duration> + Send>);
 
 impl Period {
@@ -23,9 +23,9 @@ impl Period {
         period.into_period()
     }
 
-    /// The period with these params; `None` if it's worked out from another type of params.
-    pub fn get(&self, params: &dyn Any) -> Option<Duration> {
-        (self.0)(params)
+    /// The period, given the params or the component; `None` for whichever it isn't in.
+    pub fn get(&self, holder: &dyn Any) -> Option<Duration> {
+        (self.0)(holder)
     }
 }
 
@@ -72,6 +72,7 @@ macro_rules! when {
     (@time $params:ident . $param:ident s) => {
         |params: &$params| ::std::time::Duration::from_secs(params.$param.into())
     };
+    (@time $component:ident . $field:ident) => { |component: &$component| component.$field };
     // Without the parentheses, or the compiler says to remove them.
     (@time ( $( $time:tt )+ )) => { $( $time )+ };
     (@time $time:expr) => { $time };

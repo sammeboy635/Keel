@@ -1,6 +1,6 @@
 //! A small framework for programs made of components, in the style of flight software.
 //!
-//! Each component has its own thread and its own state, and handles one event at a time.
+//! Each component has its own state, and handles one event at a time.
 //! Components share nothing: they send each other proto3 messages by node ID. What a component
 //! can do is declared in tables, so consoles, recorders, and web pages can work with every
 //! component without knowing any of them.
@@ -42,8 +42,8 @@
 //!     type Params = CounterParams;
 //!     type Tlm = CounterTlm;
 //!
-//!     async fn run(self, mut rx: Inbox<Self>, mut ctx: Context<Self>) {
-//!         while let Some(event) = rx.next().await {
+//!     async fn run(self, mut ctx: Context<Self>) {
+//!         while let Some(event) = ctx.next().await {
 //!             match event {
 //!                 CounterEvent::Cmd(CounterCmd::Reset) => tlm!(ctx, count = 0),
 //!                 CounterEvent::Tick => {
@@ -71,13 +71,13 @@
 //!     type Params = ();
 //!     type Tlm = ();
 //!
-//!     async fn run(self, mut rx: Inbox<Self>, _ctx: Context<Self>) {
-//!         while let Some(event) = rx.next().await {
+//!     async fn run(self, mut ctx: Context<Self>) {
+//!         while let Some(event) = ctx.next().await {
 //!             match event {
 //!                 PrinterEvent::Recorded(message) => {
 //!                     if let Some(line) = message.decode::<LogPacket>() {
-//!                         let (time, severity) = (line.timestamp_us, line.severity);
-//!                         println!("{time} {severity} {}: {}", line.module, line.message);
+//!                         let (time, severity) = (line.timestamp_us.as_secs_f64(), line.severity);
+//!                         println!("{time:.3} {severity} {}: {}", line.module, line.message);
 //!                     }
 //!                 }
 //!             }
@@ -103,19 +103,21 @@
 //! | [`messages!`] | what components send each other |
 //!
 //! Start with [`System`](system::System), [`Component`](system::Component) and
-//! [`Context`](system::Context). `use keel_core::prelude::*;` imports what a component normally needs.
+//! [`Context`](context::Context). `use keel_core::prelude::*;` imports what a component normally needs.
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod address;
 pub mod bus;
 mod channel;
 pub mod clock;
 pub mod commands;
+pub mod context;
 pub mod entry;
 pub mod error;
 pub mod events;
 pub mod handle;
-pub mod inbox;
+pub mod hub;
 pub mod log;
 pub mod messages;
 pub mod params;

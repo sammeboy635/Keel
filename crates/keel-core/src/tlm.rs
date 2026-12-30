@@ -72,9 +72,9 @@ impl<T: TlmTable> Tlm<T> {
 
     fn send(&self) {
         if !T::SCHEMA.fields.is_empty() {
-            let now_us = self.log.now_us();
+            let now = self.log.now();
             self.log
-                .send(now_us, To::Tlm, T::SCHEMA, self.sent.clone());
+                .send(now, To::Tlm, T::SCHEMA, self.sent.clone());
         }
     }
 }

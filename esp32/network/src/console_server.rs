@@ -31,9 +31,9 @@ impl Component for ConsoleServer {
     type Params = ();
     type Tlm = ();
 
-    async fn run(self, mut rx: Inbox<Self>, ctx: Context<Self>) {
+    async fn run(self, mut ctx: Context<Self>) {
         let mut listening = None;
-        while let Some(event) = rx.next().await {
+        while let Some(event) = ctx.next().await {
             match event {
                 ConsoleServerEvent::Online(_) if listening.is_none() => {
                     match TcpListener::bind((Ipv4Addr::UNSPECIFIED, remote::PORT)) {
@@ -46,6 +46,7 @@ impl Component for ConsoleServer {
                                 // Someone without the key, or who left. The next can try.
                                 let _ = answer_lines(stream, key, &console);
                             };
+                            board::name_threads(c"console_server");
                             listening = Some(ctx.source(serve, ConsoleServerEvent::Stopped));
                         }
                         Err(error) => log!(ctx, WARN, "Can't listen: {error}"),

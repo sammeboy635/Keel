@@ -1,4 +1,4 @@
-//! What a component reacts to: what `rx.next().await` gives it.
+//! What a component reacts to: what `ctx.next().await` gives it.
 
 use std::any::Any;
 
@@ -119,6 +119,8 @@ impl<E: Events> Subscriptions<E> {
 /// - `Tick every PERIOD`: a `Duration`. Put anything longer than a path in parentheses.
 /// - `Tick every MyParams.period_ms ms`: one of the component's `u32` params, in `ms` or `s`.
 ///   Setting it to something else starts the timer again with that. Zero stops it until then.
+/// - `Tick every MyComponent.period`: a field of the component that's a `Duration`, set where it's
+///   spawned.
 /// - `Tick every (|p: &MyParams| ...)`: a `Duration` worked out from the params, which is kept up
 ///   to date in the same way.
 ///

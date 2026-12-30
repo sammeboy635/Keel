@@ -2,7 +2,8 @@
 
 A small Rust framework for programs made of components, in the style of flight software such as NASA's cFS and F´.
 
-- **Nothing is shared.** Each component has its own thread and its own state, and handles one event at a time. There is no `Arc`, `Mutex`, or `Atomic*`.
+- **Nothing is shared.** Each component owns everything in its `ctx`, and handles one event at a time. It never needs an `Arc`, `Mutex`, or `Atomic*`.
+- **Threads are taken care of.** A few threads run every component. The same program can also be simulated, an hour in a second.
 - **One kind of data.** Bus messages, log lines, telemetry, and param changes are all proto3 messages, so anything can be recorded, shown, or sent on in the same way.
 - **Declared, not registered.** Tables say what a component can do. Consoles, recorders, and web pages then work with every component without knowing any of them.
 - **No dependencies.** Only the standard library, and no `unsafe`.
@@ -55,8 +56,8 @@ impl Component for Counter {
     type Params = CounterParams;
     type Tlm = CounterTlm;
 
-    async fn run(self, mut rx: Inbox<Self>, mut ctx: Context<Self>) {
-        while let Some(event) = rx.next().await {
+    async fn run(self, mut ctx: Context<Self>) {
+        while let Some(event) = ctx.next().await {
             match event {
                 CounterEvent::Cmd(CounterCmd::Reset) => tlm!(ctx, count = 0),
                 CounterEvent::Tick => {
@@ -164,26 +165,26 @@ A feature is an ordinary component. What it lists in `events!` decides what it c
 | `Changed(ParamChange) from bus` | every param change, in any component | [saver](crates/components/saver/src/saver.rs) |
 | `Instance(Handle)` | a handle to every other instance | [health](crates/components/health/src/health.rs), [saver](crates/components/saver/src/saver.rs), [console](crates/components/console/src/console.rs), [web](examples/demo/src/web.rs) |
 
-`handle.call(|host| ...)` runs a function on that instance's own thread, between its events, where it can read and set params (`host.params`, `host.set_param`). It returns `false` if the instance has stopped. `handle.command(&["send", "5"])` sends it a command, as if typed; `handle.commands` lists them. Neither waits, so a hung component can't hang the feature too. The components being reached need no code for any of this.
+`handle.call(|host| ...)` runs a function as that instance, between its events, where it can read and set params (`host.params`, `host.set_param`). It returns `false` if the instance has stopped. `handle.command(&["send", "5"])` sends it a command, as if typed; `handle.commands` lists them. Neither waits, so a hung component can't hang the feature too. The components being reached need no code for any of this.
 
 ## Timers and sequences
 
-For something that happens as long as the component runs, list it in `events!` with how often: `Tick every 1 s`. The time can also be a `Duration`, or come from a param, as in the counter above. Then it changes when the param does. For something that happens once, shortly after it starts: `Begin after 250 ms`.
+For something that happens as long as the component runs, list it in `events!` with how often: `Tick every 1 s`. The time can also be a `Duration`, a field of the component (`Tick every Health.period`), or a param, as in the counter above. Then it changes when the param does. For something that happens once, shortly after it starts: `Begin after 250 ms`.
 
-To start and stop it yourself, `ctx.timer(|| MyEvent::Tick)` makes a timer that sends the component one of its own events: `start` repeats, `start_once` doesn't, and `reset` counts again from zero.
+To start and stop it yourself, `let timer = ctx.timer(|| MyEvent::Tick)` makes a timer that gives the component one of its own events. `ctx.start(&timer, period)` repeats, `ctx.start_once(&timer, delay)` doesn't, `ctx.reset(&timer)` counts again from zero, and `ctx.stop(&timer)` stops it.
 
 For several events in a row, play a `timetable!` with `ctx.sequence()`:
 
 ```rust
 let demo = ctx.sequence();
-demo.start(timetable! {
+ctx.play(&demo, timetable! {
     0 ms => MyEvent::Open,
     500 ms => MyEvent::Measure,
     2 s => MyEvent::Close,
 });
 ```
 
-Each arrives at its time, and the component handles other events in between. After `stop`, or `start` with another timetable, nothing more arrives from before. The [IMU](examples/demo/src/iim.rs) sets itself up this way.
+Each arrives at its time, and the component handles other events in between. After `ctx.cancel(&demo)`, or `ctx.play` with another timetable, nothing more arrives from before. The [IMU](examples/demo/src/iim.rs) sets itself up this way.
 
 ## Devices
 
@@ -194,11 +195,29 @@ A device is an ordinary component that owns the port and turns its data into mes
 
 The demo's [GNSS receiver](examples/demo/src/septentrio.rs) and [IMU](examples/demo/src/iim.rs) are examples of the second kind.
 
+## Threads
+
+The [hub](crates/keel-core/src/hub.rs) holds every component that's waiting. When something arrives for one, or its timer is due, the hub sends the component to a free thread. It comes back once it waits in `ctx.next()` with nothing left to handle.
+
+- **There are two threads for components,** or as many as you say: `System::new(Clock::os()).threads(4)`. The hub has one of its own, and so does each `Source`.
+- **A component that blocks keeps its thread from the others.** If every thread has one that's blocking, all the others wait until one is done. So have more threads than components that block at the same time, or do the waiting in a `Source`.
+- **What `run` keeps has to be `Send`,** because it can be on another thread after each event. An `Rc` doesn't compile.
+- **`ctx.next()` is all it can await.** A component that awaits anything else is stopped, with a warning in the log.
+
+## Simulation
+
+```rust
+let mut system = System::simulated();
+// Spawn the components as usual, then:
+system.run_for(Duration::from_secs(3600));
+system.shutdown();
+```
+
+The clock starts at 0 and skips to the next timer whenever no component has anything left to do. No timer is late, and everything happens in the same order each time. That's as long as components take the time from `ctx.now()`, and none uses a `Source` or a thread of its own: spawn one that acts like the device instead.
+
 ## Clock and timer limits
 
-Each component keeps its own timers, and sleeps until something arrives or the next one is due.
-
-- **Lateness doesn't build up with `start`,** but it does if you use `start_once` again each time. Periods missed entirely are skipped, not sent in a burst, and a warning in the log says how many. So measure time with `ctx.now_us()` rather than by counting events.
+- **Lateness doesn't build up with `start`,** but it does if you use `start_once` again each time. Periods missed entirely are skipped, not sent in a burst, and a warning in the log says how many. So measure time with `ctx.now()` rather than by counting events.
 - **A timer event waits until the component is free.** Then it goes ahead of what's in the inbox, but never twice in a row while something else is waiting. Work that needs microsecond timing belongs in an interrupt handler or driver.
 - **Timers are as late as the OS wakes the thread.** macOS wakes longer sleeps later: about 2 ms late for a 10 ms timer, up to 5 ms for a 50 ms sleep. Measure your own target with the demo's [performance test](examples/demo#build-and-test).
 
@@ -218,13 +237,15 @@ In the library:
 | File | Contents |
 |---|---|
 | `src/prelude.rs` | what a component normally needs |
-| `src/inbox.rs` | `Inbox`, `Address`: how things reach a component |
-| `src/system.rs` | `Component`, `Context`, `System`: instances, wiring, and shutdown |
-| `src/bus.rs` | `Port`, the thread that routes messages, and `Frame` for links |
+| `src/context.rs` | `Context`: everything a component has |
+| `src/address.rs` | `Address`: where to reach a component |
+| `src/system.rs` | `Component`, `System`: instances, wiring, and shutdown |
+| `src/hub.rs` | the hub: runs the components, and gets everything they send |
+| `src/bus.rs` | `Port`, who hears which message, and `Frame` for links |
 | `src/log.rs` | `ctx.log`, `log!`, and the stream of everything sent |
 | `src/params.rs`, `tlm.rs`, `commands.rs`, `events.rs`, `messages.rs` | the tables; `Message` is in `messages.rs` |
 | `src/handle.rs` | `Handle`: reaches another instance |
-| `src/timer.rs`, `clock.rs` | timers, where time comes from, and `Micros` |
+| `src/timer.rs`, `clock.rs` | timers, and where time comes from |
 | `src/sequence.rs` | `Sequence` and `timetable!`: events at set times |
 | `src/entry.rs` | `Severity`, `LogPacket` |
 | `src/schema.rs`, `proto_wire.rs` | field types, message descriptions, and the wire format |

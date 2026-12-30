@@ -79,13 +79,13 @@ impl Component for Console {
     type Params = ConsoleParams;
     type Tlm = ();
 
-    async fn run(self, mut rx: Inbox<Self>, ctx: Context<Self>) {
+    async fn run(self, mut ctx: Context<Self>) {
         let _terminal =
             self.prompt.map(|prompt| ctx.source(read_lines(prompt), ConsoleEvent::Stopped));
         let mut state = State::new(self.keep);
         state.add(ctx.handle(), &ctx);
 
-        while let Some(event) = rx.next().await {
+        while let Some(event) = ctx.next().await {
             match event {
                 ConsoleEvent::Instance(handle) => state.add(handle, &ctx),
                 ConsoleEvent::Params((name, params)) => {
@@ -116,7 +116,7 @@ impl Component for Console {
                 ConsoleEvent::Cmd(ConsoleCmd::Unmute { instance }) => {
                     state.muted.retain(|name| *name != instance);
                 }
-                ConsoleEvent::PrintTlm => state.print_tlm(ctx.now_us(), &ctx.params()),
+                ConsoleEvent::PrintTlm => state.print_tlm(ctx.now(), &ctx.params()),
             }
         }
     }
@@ -326,7 +326,7 @@ impl State {
         let wanted = |item: &&Message| instance.is_none_or(|name| self.involves(item, name));
         let mut items: Vec<_> = self.history.since(0).filter(wanted).collect();
         // Components send at the same time, so items can arrive slightly out of order.
-        items.sort_by_key(|item| item.at_us);
+        items.sort_by_key(|item| item.at);
         let skip = items.len().saturating_sub(count);
         items[skip..].iter().map(|item| self.text(item)).collect()
     }
@@ -372,9 +372,9 @@ impl State {
         wanted && params.print && !self.muted.iter().any(|name| *name == item.source)
     }
 
-    fn print_tlm(&self, at_us: Micros, params: &ConsoleParams) {
+    fn print_tlm(&self, at: Duration, params: &ConsoleParams) {
         for item in self.tlm.iter().filter(|item| self.prints(item, params)) {
-            self.print(&Message { at_us, ..item.clone() }, params);
+            self.print(&Message { at, ..item.clone() }, params);
         }
     }
 
@@ -400,8 +400,8 @@ impl State {
                 None => ("LOG", fields()),
             },
         };
-        let (time, source) = (item.at_us, item.source);
-        format!("{time:>9} {tag:<5} {source:<12} {text}")
+        let (time, source) = (item.at.as_secs_f64(), item.source);
+        format!("{time:>9.3} {tag:<5} {source:<12} {text}")
     }
 
     /// Names a node, so messages read `-> health` and not `-> 4`.
@@ -432,7 +432,8 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use keel_core::log::{Emitter, Log};
+    use keel_core::hub::Hub;
+    use keel_core::log::Emitter;
     use keel_core::schema::Value;
     use keel_core::tlm::Tlm;
 
@@ -452,11 +453,14 @@ mod tests {
 
     /// What a console with instances a (node 1) and b (node 2) has after `send`.
     fn after(send: impl FnOnce(&dyn Fn(&'static str) -> Emitter)) -> State {
-        let log = Log::spawn(Clock::os());
+        let hub = Hub::new(Clock::os());
+        for id in [1, 2] {
+            hub.attach(id, |_| true);
+        }
         let (tx, recorded) = mpsc::channel();
-        log.listen(move |item| tx.send(item.clone()).is_ok());
-        send(&|name| log.emitter(name, 1));
-        log.stop();
+        hub.listen(move |item| tx.send(item.clone()).is_ok());
+        send(&|name| hub.emitter(name, 1));
+        hub.stop();
         let mut state = State::new(KEEP);
         for (name, id) in [("a", 1), ("b", 2)] {
             let handle = Handle::new(name, id, |_| false);
@@ -479,7 +483,7 @@ mod tests {
             log("a").write(Severity::DIAG, "Step 1");
             let send = |from, to, bytes| {
                 let from = log(from);
-                from.send(from.now_us(), To::Node(to), Note::SCHEMA, bytes);
+                from.send(from.now(), To::Node(to), Note::SCHEMA, bytes);
             };
             send("a", 2, Note { n: 7 }.to_bytes());
             log("b").write(Severity::WARN, "Step 2");
@@ -501,7 +505,7 @@ mod tests {
         let line = |source, severity| {
             let packet = LogPacket { severity, ..LogPacket::default() };
             let (schema, payload) = (LogPacket::SCHEMA, packet.to_bytes());
-            Message { at_us: Micros(0), source, node: 1, to: To::Log, schema, payload }
+            Message { at: Duration::ZERO, source, node: 1, to: To::Log, schema, payload }
         };
         let mut params = ConsoleParams::default();
         let prints = |state: &State, params: &ConsoleParams, source, severity| {

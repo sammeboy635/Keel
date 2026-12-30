@@ -34,8 +34,8 @@ impl Component for Counter {
     type Params = CounterParams;
     type Tlm = CounterTlm;
 
-    async fn run(self, mut rx: Inbox<Self>, mut ctx: Context<Self>) {
-        while let Some(event) = rx.next().await {
+    async fn run(self, mut ctx: Context<Self>) {
+        while let Some(event) = ctx.next().await {
             match event {
                 CounterEvent::Cmd(CounterCmd::Reset) => tlm!(ctx, count = 0),
                 CounterEvent::Tick => {
@@ -63,13 +63,13 @@ impl Component for Printer {
     type Params = ();
     type Tlm = ();
 
-    async fn run(self, mut rx: Inbox<Self>, _ctx: Context<Self>) {
-        while let Some(event) = rx.next().await {
+    async fn run(self, mut ctx: Context<Self>) {
+        while let Some(event) = ctx.next().await {
             match event {
                 PrinterEvent::Recorded(message) => {
                     if let Some(line) = message.decode::<LogPacket>() {
-                        let (time, severity) = (line.timestamp_us, line.severity);
-                        println!("{time} {severity} {}: {}", line.module, line.message);
+                        let (time, severity) = (line.timestamp_us.as_secs_f64(), line.severity);
+                        println!("{time:.3} {severity} {}: {}", line.module, line.message);
                     }
                 }
             }

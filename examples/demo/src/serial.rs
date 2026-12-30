@@ -27,7 +27,7 @@ struct Open {
     /// Reads the port until it's dropped.
     _source: Source,
     /// When something last arrived, or when it began waiting for that.
-    heard_us: Micros,
+    heard: Duration,
 }
 
 /// What a `SerialLink` is doing.
@@ -72,12 +72,12 @@ impl SerialLink {
         &mut self,
         path: &str,
         baud: u32,
-        now_us: Micros,
+        now: Duration,
         start: impl FnOnce(File) -> Source,
     ) -> bool {
         let was_open = self.is_open();
         if let Some(open) = &self.open {
-            if now_us.since(open.heard_us) >= SILENCE {
+            if now.saturating_sub(open.heard) >= SILENCE {
                 self.status = Status::Silent;
             }
         } else if path.is_empty() {
@@ -86,7 +86,7 @@ impl SerialLink {
             match open(path, baud).and_then(|port| Ok((port.try_clone()?, port))) {
                 Ok((input, port)) => {
                     let _source = start(input);
-                    self.open = Some(Open { port, _source, heard_us: now_us });
+                    self.open = Some(Open { port, _source, heard: now });
                     self.status = Status::Waiting;
                 }
                 Err(error) => self.status = Status::CantOpen { port: path.to_string(), error },
@@ -101,18 +101,18 @@ impl SerialLink {
 
     /// Call this when something arrives. `false` if it's left over from a port that has been
     /// closed, and should be ignored.
-    pub fn received(&mut self, now_us: Micros) -> bool {
+    pub fn received(&mut self, now: Duration) -> bool {
         let Some(open) = &mut self.open else { return false };
-        open.heard_us = now_us;
+        open.heard = now;
         self.status = Status::Receiving;
         true
     }
 
     /// Changes the speed. If the port isn't open, the next `check` opens it with the new one.
-    pub fn set_baud(&mut self, baud: u32, now_us: Micros) -> io::Result<()> {
+    pub fn set_baud(&mut self, baud: u32, now: Duration) -> io::Result<()> {
         if let Some(open) = &mut self.open {
             configure(&open.port, baud)?;
-            open.heard_us = now_us;
+            open.heard = now;
             self.status = Status::Waiting;
         }
         Ok(())

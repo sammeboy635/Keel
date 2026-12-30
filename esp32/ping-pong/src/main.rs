@@ -3,7 +3,7 @@
 use std::thread;
 use std::time::Duration;
 
-use board::Board;
+use board::{name_threads, Board};
 use esp_idf_svc::hal::peripherals::Peripherals;
 use esp_idf_svc::sys;
 use keel_core::prelude::*;
@@ -24,12 +24,13 @@ impl Component for Printer {
     type Params = ();
     type Tlm = ();
 
-    async fn run(self, mut rx: Inbox<Self>, _ctx: Context<Self>) {
-        while let Some(event) = rx.next().await {
+    async fn run(self, mut ctx: Context<Self>) {
+        while let Some(event) = ctx.next().await {
             match event {
                 PrinterEvent::Line(line) => {
                     let LogPacket { timestamp_us, severity, module, message, .. } = line.message;
-                    println!("{timestamp_us} {severity} {module}: {message}");
+                    let time = timestamp_us.as_secs_f64();
+                    println!("{time:.3} {severity} {module}: {message}");
                 }
             }
         }
@@ -47,7 +48,11 @@ fn main() {
     sys::link_patches();
     let peripherals = Peripherals::take().expect("taken only here");
     let free_before = free_bytes();
-    let mut system = System::new(Clock::os());
+    name_threads(c"keel-hub");
+    // One more than the default, because sending the log can block one for up to 2 seconds.
+    let mut system = System::new(Clock::os()).threads(3);
+    // Those that run the components. They start with the first one.
+    name_threads(c"keel-worker");
 
     // First, so it doesn't miss anything.
     system.spawn("printer", PRINTER, Printer);

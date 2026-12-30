@@ -63,24 +63,24 @@ impl Component for Septentrio {
     type Params = SeptentrioParams;
     type Tlm = SeptentrioTlm;
 
-    async fn run(self, mut rx: Inbox<Self>, mut ctx: Context<Self>) {
+    async fn run(self, mut ctx: Context<Self>) {
         let mut link = SerialLink::new();
 
-        while let Some(event) = rx.next().await {
+        while let Some(event) = ctx.next().await {
             match event {
                 SeptentrioEvent::Block(block) => {
-                    if link.received(ctx.now_us()) {
+                    if link.received(ctx.now()) {
                         handle_block(block, &mut ctx);
                     }
                 }
                 SeptentrioEvent::Check => {
                     let SeptentrioParams { port, baud } = ctx.params();
-                    link.check(&port, baud, ctx.now_us(), |input| {
+                    link.check(&port, baud, ctx.now(), |input| {
                         ctx.source(read_blocks(input), SeptentrioEvent::Stopped)
                     });
                 }
                 SeptentrioEvent::BaudChanged => {
-                    if let Err(error) = link.set_baud(ctx.params().baud, ctx.now_us()) {
+                    if let Err(error) = link.set_baud(ctx.params().baud, ctx.now()) {
                         log!(ctx, WARN, "Can't change the baud rate: {error}");
                     }
                 }

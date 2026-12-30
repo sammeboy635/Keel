@@ -76,24 +76,24 @@ impl Component for Ticker {
     type Params = ();
     type Tlm = ();
 
-    async fn run(self, mut rx: Inbox<Self>, ctx: Context<Self>) {
+    async fn run(self, mut ctx: Context<Self>) {
         let period = self.period.as_micros();
         let mut missed = 0;
         // Each timer, and when its next event is due.
         let mut timers: Vec<_> = (0..self.timers)
             .map(|n| {
                 let timer = ctx.timer(move || BenchEvent::Tick(n));
-                let due = ctx.now_us() + self.period;
-                timer.start(self.period);
+                let due = ctx.now() + self.period;
+                ctx.start(&timer, self.period);
                 (timer, due)
             })
             .collect();
         let mut late = Vec::with_capacity(self.ticks);
 
-        while let Some(event) = rx.next().await {
+        while let Some(event) = ctx.next().await {
             let BenchEvent::Tick(n) = event else { continue };
             let (_, due) = &mut timers[n];
-            let us = ctx.now_us().since(*due).as_micros();
+            let us = ctx.now().saturating_sub(*due).as_micros();
             late.push(Duration::from_micros((us % period) as u64));
             missed += (us / period) as usize;
             *due = *due + self.period * (us / period + 1) as u32;
@@ -135,8 +135,8 @@ impl Component for Caller {
     type Params = ();
     type Tlm = ();
 
-    async fn run(self, mut rx: Inbox<Self>, ctx: Context<Self>) {
-        let ping = PingMsg { timestamp_us: ctx.now_us(), count: 0 };
+    async fn run(self, mut ctx: Context<Self>) {
+        let ping = PingMsg { timestamp_us: ctx.now(), count: 0 };
         let mut times = Vec::with_capacity(self.count);
         // When each ping on its way was sent. Pongs come back in the same order.
         let mut sent = VecDeque::with_capacity(self.in_flight);
@@ -145,7 +145,7 @@ impl Component for Caller {
             send!(ctx, self.dst, ping);
         }
 
-        while let Some(event) = rx.next().await {
+        while let Some(event) = ctx.next().await {
             let BenchEvent::Msg(message) = event else { continue };
             if message.decode::<PongMsg>().is_none() {
                 continue;
@@ -191,11 +191,11 @@ impl Component for Flood {
     type Params = ();
     type Tlm = ();
 
-    async fn run(self, mut rx: Inbox<Self>, ctx: Context<Self>) {
+    async fn run(self, mut ctx: Context<Self>) {
         for count in 0..self.count {
-            send!(ctx, self.dst, PingMsg { timestamp_us: ctx.now_us(), count });
+            send!(ctx, self.dst, PingMsg { timestamp_us: ctx.now(), count });
         }
-        while rx.next().await.is_some() {}
+        while ctx.next().await.is_some() {}
     }
 }
 
@@ -210,10 +210,10 @@ impl Component for Sink {
     type Params = ();
     type Tlm = ();
 
-    async fn run(self, mut rx: Inbox<Self>, _ctx: Context<Self>) {
+    async fn run(self, mut ctx: Context<Self>) {
         let mut received = 0;
         let mut in_order = true;
-        while let Some(event) = rx.next().await {
+        while let Some(event) = ctx.next().await {
             let BenchEvent::Msg(message) = event else { continue };
             let Some(ping) = message.decode::<PingMsg>() else { continue };
             in_order &= ping.count == received;
@@ -257,7 +257,7 @@ impl Component for Reporter {
     type Params = ();
     type Tlm = ReporterTlm;
 
-    async fn run(self, mut rx: Inbox<Self>, mut ctx: Context<Self>) {
+    async fn run(self, mut ctx: Context<Self>) {
         const COUNT: u32 = 100_000;
         let time = |name, call: &mut dyn FnMut(u32)| {
             let start = Instant::now();
@@ -268,7 +268,7 @@ impl Component for Reporter {
         time("Telemetry update with log text", &mut |n| tlm!(ctx, logged = n));
         time("Log line", &mut |n| ctx.log.write(Severity::DIAG, format!("Line {n}")));
         drop(self);
-        while rx.next().await.is_some() {}
+        while ctx.next().await.is_some() {}
     }
 }
 

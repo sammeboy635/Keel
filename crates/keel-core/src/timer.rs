@@ -1,163 +1,160 @@
 //! Timers that arrive as ordinary events, so components never sleep or poll.
 //!
-//! Each component keeps its own, and its inbox sleeps until the next one is due.
+//! Each component's `Context` keeps its own, and tells the hub when the next one is due.
 
-use std::cell::{Cell, RefCell};
-use std::rc::{Rc, Weak};
+use std::collections::VecDeque;
 use std::time::Duration;
 
-use super::clock::Clock;
 use super::entry::Severity;
 use super::log::Emitter;
+use super::sequence::{Sequence, Timetable};
 
 /// The least time between two warnings about the same timer, so that they don't flood the log.
 const WARN_EVERY: Duration = Duration::from_secs(10);
 
-/// One timer, created with `Context::timer`. Starts idle and is removed when dropped.
-///
-/// Starting it replaces whatever was set before. Once it's stopped, started again, reset, or
-/// dropped, nothing arrives from before that.
-#[must_use = "dropping a timer cancels it"]
-pub struct Timer(Rc<State>);
+/// One of a component's timers, created with `Context::timer`. Use it with that `Context`: `start`,
+/// `start_once`, `reset`, and `stop`.
+#[derive(Debug)]
+pub struct Timer(usize);
 
-struct State {
-    clock: Clock,
-    /// When it fires next; `None` while idle.
-    due: Cell<Option<Duration>>,
-    /// The latest time it was started with, and whether it repeats.
-    latest: Cell<Option<(Duration, bool)>>,
-    /// Periods missed since the last warning, and when that was.
-    missed: Cell<u128>,
-    warned: Cell<Option<Duration>>,
-}
-
-impl State {
-    /// Sets when it fires next, now that it has fired.
-    fn fired(&self, now: Duration, log: &Emitter) {
-        let (Some(due), Some((time, repeats))) = (self.due.get(), self.latest.get()) else {
-            return;
-        };
-        if repeats {
-            self.count_missed(due, time, now, log);
-            self.due.set(next_due(due, time, now));
-        } else {
-            self.due.set(None);
-        }
-    }
-
-    /// Counts the periods missed by firing at `now` instead of `due`, and warns about them.
-    fn count_missed(&self, due: Duration, period: Duration, now: Duration, log: &Emitter) {
-        let late = now.saturating_sub(due);
-        let missed = self.missed.get() + late.as_nanos() / period.as_nanos();
-        self.missed.set(missed);
-
-        let warned_recently = match self.warned.get() {
-            Some(warned) => self.clock.real(now.saturating_sub(warned)) < WARN_EVERY,
-            None => false,
-        };
-        if missed == 0 || warned_recently {
-            return;
-        }
-        log.write(Severity::WARN, format!("Too late for a {period:?} timer: {missed} missed"));
-        self.missed.set(0);
-        self.warned.set(Some(now));
-    }
-}
-
-impl Timer {
-    /// Fires repeatedly, first after one `period`. A zero period stops the timer.
-    pub fn start(&self, period: Duration) {
-        self.set(period, true);
-    }
-
-    /// Fires once, after `delay`. Zero fires right away.
-    pub fn start_once(&self, delay: Duration) {
-        self.set(delay, false);
-    }
-
-    /// Makes it idle. It can be started again later.
-    pub fn stop(&self) {
-        self.0.due.set(None);
-    }
-
-    /// Starts counting again from zero, with the time it was last started with. Also restarts
-    /// a timer that was stopped or has fired; does nothing if it was never started.
-    pub fn reset(&self) {
-        if let Some((time, repeats)) = self.0.latest.get() {
-            self.set(time, repeats);
-        }
-    }
-
-    fn set(&self, time: Duration, repeats: bool) {
-        self.0.latest.set(Some((time, repeats)));
-        if repeats && time.is_zero() {
-            return self.stop();
-        }
-        self.0.due.set(self.0.clock.now().checked_add(time));
-    }
-}
-
-/// What the component's list knows about one timer.
-struct Entry<E> {
-    /// Weak, so that the timer is gone once the component drops its `Timer`.
-    timer: Weak<State>,
-    /// Makes the event when the timer fires, which it's given.
-    make: Box<dyn Fn(&Timer) -> Option<E>>,
-}
-
-impl<E> Entry<E> {
-    /// When it fires next; `None` if it's idle or was dropped.
-    fn due(&self) -> Option<Duration> {
-        self.timer.upgrade()?.due.get()
-    }
-}
-
-/// Every timer of one instance. Shared by its inbox and context, which stay on one thread.
+/// Every timer and sequence of one instance.
 pub(super) struct Timers<E> {
+    entries: Vec<Entry<E>>,
     log: Emitter,
-    entries: RefCell<Vec<Entry<E>>>,
+}
+
+struct Entry<E> {
+    gives: Gives<E>,
+    /// When it fires next; `None` while idle.
+    due: Option<Duration>,
+    /// The latest time it was started with, and whether it repeats.
+    latest: Option<(Duration, bool)>,
+    /// Periods missed since the last warning, and when that was.
+    missed: u128,
+    warned: Option<Duration>,
+}
+
+/// What the component gets when an entry is due.
+enum Gives<E> {
+    /// What this makes.
+    Event(Box<dyn Fn() -> E + Send>),
+    /// The first of these, which are the rest of a timetable.
+    Sequence(VecDeque<(Duration, E)>),
 }
 
 impl<E> Timers<E> {
-    pub(super) fn new(log: Emitter) -> Self {
-        Self { log, entries: RefCell::default() }
+    pub fn new(log: Emitter) -> Self {
+        Self { entries: Vec::new(), log }
     }
 
-    /// Makes an idle timer.
-    pub(super) fn add(&self, make: impl Fn(&Timer) -> Option<E> + 'static) -> Timer {
-        let state = Rc::new(State {
-            clock: self.log.clock,
-            due: Cell::default(),
-            latest: Cell::default(),
-            missed: Cell::default(),
-            warned: Cell::default(),
-        });
-        let mut entries = self.entries.borrow_mut();
-        entries.retain(|entry| entry.timer.strong_count() > 0);
-        entries.push(Entry { timer: Rc::downgrade(&state), make: Box::new(make) });
-        Timer(state)
+    pub fn add(&mut self, event: impl Fn() -> E + Send + 'static) -> Timer {
+        self.add_entry(Gives::Event(Box::new(event)))
     }
 
-    /// The event of the timer that has been due the longest, if any is.
-    pub(super) fn take_due(&self) -> Option<E> {
-        let now = self.log.clock.now();
-        let entries = self.entries.borrow();
-        let is_due = |entry: &&Entry<E>| entry.due().is_some_and(|due| due <= now);
-        let entry = entries.iter().filter(is_due).min_by_key(|entry| entry.due())?;
-
-        let timer = Timer(entry.timer.upgrade()?);
-        timer.0.fired(now, &self.log);
-        (entry.make)(&timer)
+    pub fn add_sequence(&mut self) -> Sequence {
+        Sequence(self.add_entry(Gives::Sequence(VecDeque::new())))
     }
 
-    /// How long to sleep until the next one is due.
-    pub(super) fn wait(&self) -> Duration {
-        let entries = self.entries.borrow();
-        let clock = self.log.clock;
-        match entries.iter().filter_map(Entry::due).min() {
-            Some(due) => clock.real(due.saturating_sub(clock.now())),
-            None => Duration::MAX,
+    fn add_entry(&mut self, gives: Gives<E>) -> Timer {
+        self.entries.push(Entry { gives, due: None, latest: None, missed: 0, warned: None });
+        Timer(self.entries.len() - 1)
+    }
+
+    pub fn start(&mut self, timer: &Timer, period: Duration) {
+        self.set(timer, period, true);
+    }
+
+    pub fn start_once(&mut self, timer: &Timer, delay: Duration) {
+        self.set(timer, delay, false);
+    }
+
+    pub fn reset(&mut self, timer: &Timer) {
+        if let Some((time, repeats)) = self.entries[timer.0].latest {
+            self.set(timer, time, repeats);
         }
+    }
+
+    pub fn stop(&mut self, timer: &Timer) {
+        self.entries[timer.0].due = None;
+    }
+
+    fn set(&mut self, timer: &Timer, time: Duration, repeats: bool) {
+        let now = self.log.time.now();
+        let stops = repeats && time.is_zero();
+        let entry = &mut self.entries[timer.0];
+        entry.latest = Some((time, repeats));
+        entry.due = if stops { None } else { now.checked_add(time) };
+    }
+
+    pub fn play(&mut self, sequence: &Sequence, timetable: Timetable<E>) {
+        let now = self.log.time.now();
+        let entry = &mut self.entries[sequence.0 .0];
+        entry.due = timetable.0.front().and_then(|(at, _)| now.checked_add(*at));
+        entry.gives = Gives::Sequence(timetable.0);
+    }
+
+    pub fn cancel(&mut self, sequence: &Sequence) {
+        let entry = &mut self.entries[sequence.0 .0];
+        entry.due = None;
+        entry.gives = Gives::Sequence(VecDeque::new());
+    }
+
+    pub fn is_playing(&self, sequence: &Sequence) -> bool {
+        match &self.entries[sequence.0 .0].gives {
+            Gives::Sequence(left) => !left.is_empty(),
+            Gives::Event(_) => false,
+        }
+    }
+
+    /// When the next one is due.
+    pub fn next_due(&self) -> Option<Duration> {
+        self.entries.iter().filter_map(|entry| entry.due).min()
+    }
+
+    /// The event of the one that has been due the longest, if any is.
+    pub fn take_due(&mut self) -> Option<E> {
+        let now = self.log.time.now();
+        let is_due = |entry: &&mut Entry<E>| entry.due.is_some_and(|due| due <= now);
+        let entry = self.entries.iter_mut().filter(is_due).min_by_key(|entry| entry.due)?;
+        entry.fire(now, &self.log)
+    }
+}
+
+impl<E> Entry<E> {
+    /// Gives its event, and sets when it fires next.
+    fn fire(&mut self, now: Duration, log: &Emitter) -> Option<E> {
+        let due = self.due.take()?;
+        match &mut self.gives {
+            Gives::Event(make) => {
+                let event = make();
+                if let Some((period, true)) = self.latest {
+                    self.due = next_due(due, period, now);
+                    self.count_missed(now.saturating_sub(due), period, now, log);
+                }
+                Some(event)
+            }
+            Gives::Sequence(left) => {
+                let (at, event) = left.pop_front()?;
+                self.due = left.front().and_then(|(next, _)| now.checked_add(next.saturating_sub(at)));
+                Some(event)
+            }
+        }
+    }
+
+    /// Counts the periods missed by firing this `late`, and warns about them.
+    fn count_missed(&mut self, late: Duration, period: Duration, now: Duration, log: &Emitter) {
+        self.missed += late.as_nanos() / period.as_nanos();
+
+        let warned_recently = match self.warned {
+            Some(warned) => log.time.real(now.saturating_sub(warned)) < WARN_EVERY,
+            None => false,
+        };
+        if self.missed == 0 || warned_recently {
+            return;
+        }
+        log.write(Severity::WARN, format!("Too late for a {period:?} timer: {} missed", self.missed));
+        self.missed = 0;
+        self.warned = Some(now);
     }
 }
 
@@ -171,7 +168,8 @@ fn next_due(due: Duration, period: Duration, now: Duration) -> Option<Duration> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::log::Log;
+    use crate::clock::Clock;
+    use crate::hub::Hub;
 
     const MS: Duration = Duration::from_millis(1);
 
@@ -186,28 +184,26 @@ mod tests {
     #[test]
     fn independent_timers_share_one_inbox() {
         let clock = Clock::os();
-        let timers = Timers::new(Log::spawn(clock).emitter("test", 1));
-        let timer = |name: &'static str| timers.add(move |_| Some(name));
-        let (fast, slow, once) = (timer("fast"), timer("slow"), timer("once"));
-        let (idle, stopped, dropped) = (timer("idle"), timer("stopped"), timer("dropped"));
+        let hub = Hub::new(clock);
+        let mut timers = Timers::new(hub.emitter("test", 1));
+        let [fast, slow, once, idle, stopped] =
+            ["fast", "slow", "once", "idle", "stopped"].map(|name| timers.add(move || name));
 
-        fast.start(20 * MS);
-        slow.start(90 * MS);
-        once.start_once(30 * MS);
-        idle.start(Duration::ZERO);
-        idle.reset();
-        idle.start_once(Duration::MAX);
-        stopped.start(20 * MS);
-        stopped.stop();
-        dropped.start(20 * MS);
-        drop(dropped);
+        timers.start(&fast, 20 * MS);
+        timers.start(&slow, 90 * MS);
+        timers.start_once(&once, 30 * MS);
+        timers.start(&idle, Duration::ZERO);
+        timers.reset(&idle);
+        timers.start_once(&idle, Duration::MAX);
+        timers.start(&stopped, 20 * MS);
+        timers.stop(&stopped);
 
         let end = clock.now() + 200 * MS;
         let mut fired = Vec::new();
         while clock.now() < end {
             match timers.take_due() {
                 Some(name) => fired.push(name),
-                None => std::thread::sleep(timers.wait().min(10 * MS)),
+                None => std::thread::sleep(MS),
             }
         }
 
@@ -219,10 +215,6 @@ mod tests {
             "{fired:?}"
         );
         assert_eq!(count("once"), 1);
-        assert_eq!(
-            count("idle") + count("stopped") + count("dropped"),
-            0,
-            "{fired:?}"
-        );
+        assert_eq!(count("idle") + count("stopped"), 0, "{fired:?}");
     }
 }

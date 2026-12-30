@@ -10,7 +10,7 @@ use super::log::{log, Emitter};
 use super::params::{unknown, ParamChange, ParamTable};
 use super::schema::Value;
 
-/// Something to run on an instance's own thread.
+/// Something to run as an instance, between its events.
 pub type Call = Box<dyn FnOnce(&mut Host) + Send>;
 
 /// Parses a command's arguments and sends it; `Ok(false)` if the instance has stopped.
@@ -73,7 +73,7 @@ impl Handle {
         }
     }
 
-    /// Runs `f` on the instance's own thread, between its events. Doesn't wait for it;
+    /// Runs `f` as the instance, between its events. Doesn't wait for it;
     /// `false` if the instance has stopped.
     ///
     /// To get an answer, have `f` send it on a channel. A component shouldn't block on that:

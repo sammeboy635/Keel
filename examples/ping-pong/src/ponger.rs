@@ -36,8 +36,8 @@ impl Component for Ponger {
     type Params = PongerParams;
     type Tlm = PongerTlm;
 
-    async fn run(self, mut rx: Inbox<Self>, mut ctx: Context<Self>) {
-        while let Some(event) = rx.next().await {
+    async fn run(self, mut ctx: Context<Self>) {
+        while let Some(event) = ctx.next().await {
             match event {
                 PongerEvent::Cmd(PongerCmd::Start) => {
                     tlm!(ctx, active = true);
@@ -51,7 +51,7 @@ impl Component for Ponger {
                         continue;
                     }
                     let pong = PongMsg {
-                        timestamp_us: ctx.now_us(),
+                        timestamp_us: ctx.now(),
                         count: ping.count.wrapping_add(ctx.params().step),
                     };
                     if send!(ctx, ping.src, pong) {

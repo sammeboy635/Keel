@@ -28,8 +28,8 @@ impl Component for Navigator {
     type Params = NavigatorParams;
     type Tlm = ();
 
-    async fn run(self, mut rx: Inbox<Self>, ctx: Context<Self>) {
-        while let Some(event) = rx.next().await {
+    async fn run(self, mut ctx: Context<Self>) {
+        while let Some(event) = ctx.next().await {
             match event {
                 NavigatorEvent::Position(at) => {
                     log!(ctx, HI, "At {}, {} says {}", at.latitude_deg, at.longitude_deg, at.source);

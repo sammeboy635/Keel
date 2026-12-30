@@ -1,10 +1,15 @@
-//! The chip's own memory and CPU use, as telemetry.
+//! The chip's own memory and CPU use, as telemetry, and a list of its threads.
+
+mod threads;
 
 use std::ffi::c_void;
 use std::ptr;
 
 use esp_idf_svc::sys;
 use keel_core::prelude::*;
+
+pub use threads::name_threads;
+use threads::{Thread, HEADER};
 
 const CORES: usize = 2;
 /// The memory inside the chip, where every stack is. Counted apart from PSRAM, which would hide it
@@ -28,8 +33,15 @@ telemetry! {
     }
 }
 
+commands! {
+    pub enum BoardCmd {
+        1 Threads => "List every thread, with its stack in bytes and its share of a core",
+    }
+}
+
 events! {
     pub enum BoardEvent {
+        Cmd(BoardCmd),
         Measure every BoardParams.interval_ms ms,
         IntervalChanged on BoardParams.interval_ms,
     }
@@ -43,9 +55,9 @@ impl Component for Board {
     type Params = BoardParams;
     type Tlm = BoardTlm;
 
-    async fn run(self, mut rx: Inbox<Self>, mut ctx: Context<Self>) {
+    async fn run(self, mut ctx: Context<Self>) {
         let mut last = Idle::now();
-        while let Some(event) = rx.next().await {
+        while let Some(event) = ctx.next().await {
             match event {
                 BoardEvent::Measure => {
                     let now = Idle::now();
@@ -69,6 +81,12 @@ impl Component for Board {
                         core0_percent = core0,
                         core1_percent = core1,
                     );
+                }
+                BoardEvent::Cmd(BoardCmd::Threads) => {
+                    log!(ctx, HI, "{HEADER}");
+                    for thread in Thread::all() {
+                        log!(ctx, HI, "{thread}");
+                    }
                 }
                 // Otherwise the first measurement after being off would include all of that time.
                 BoardEvent::IntervalChanged => last = Idle::now(),

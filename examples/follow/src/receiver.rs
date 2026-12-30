@@ -28,12 +28,12 @@ impl Component for Receiver {
     type Params = ReceiverParams;
     type Tlm = ();
 
-    async fn run(self, mut rx: Inbox<Self>, ctx: Context<Self>) {
+    async fn run(self, mut ctx: Context<Self>) {
         let position = GnssPosition {
             latitude_deg: self.latitude_deg,
             longitude_deg: self.longitude_deg,
         };
-        while let Some(event) = rx.next().await {
+        while let Some(event) = ctx.next().await {
             match event {
                 ReceiverEvent::Measure => {
                     log!(ctx, LO, "Sent a position");

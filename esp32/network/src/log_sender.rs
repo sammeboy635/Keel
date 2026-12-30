@@ -47,18 +47,19 @@ impl Component for LogSender {
     type Params = ();
     type Tlm = ();
 
-    async fn run(self, mut rx: Inbox<Self>, ctx: Context<Self>) {
+    async fn run(self, mut ctx: Context<Self>) {
         let mut listening = None;
         let mut reader: Option<Reader> = None;
         let mut kept: VecDeque<(u32, String)> = VecDeque::new();
         let mut count = 0;
-        while let Some(event) = rx.next().await {
+        while let Some(event) = ctx.next().await {
             // A reader that can't be reached is dropped without a word: a log line about it would
             // come back here.
             match event {
                 LogSenderEvent::Line(line) => {
                     let LogPacket { timestamp_us, severity, module, message, .. } = line.message;
-                    let text = format!("{timestamp_us} {severity} {module}: {message}");
+                    let time = timestamp_us.as_secs_f64();
+                    let text = format!("{time:.3} {severity} {module}: {message}");
                     count += 1;
                     reader = reader.and_then(|mut r| r.send(count, &text).is_ok().then_some(r));
                     if kept.len() == KEPT {
@@ -76,7 +77,10 @@ impl Component for LogSender {
                     }
                 }
                 LogSenderEvent::Online(_) if listening.is_none() => match self.listen() {
-                    Ok(accept) => listening = Some(ctx.source(accept, LogSenderEvent::Stopped)),
+                    Ok(accept) => {
+                        board::name_threads(c"log_readers");
+                        listening = Some(ctx.source(accept, LogSenderEvent::Stopped));
+                    }
                     Err(error) => log!(ctx, WARN, "Can't listen: {error}"),
                 },
                 LogSenderEvent::Online(_) => {}

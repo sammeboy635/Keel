@@ -47,7 +47,7 @@ pub struct Pinger {
 impl Pinger {
     fn send_ping(&self, ctx: &mut Context<Self>, count: u32) {
         let msg = PingMsg {
-            timestamp_us: ctx.now_us(),
+            timestamp_us: ctx.now(),
             count,
         };
         if send!(ctx, self.ponger, msg) {
@@ -61,18 +61,19 @@ impl Component for Pinger {
     type Params = PingerParams;
     type Tlm = PingerTlm;
 
-    async fn run(self, mut rx: Inbox<Self>, mut ctx: Context<Self>) {
+    async fn run(self, mut ctx: Context<Self>) {
         let timer = ctx.timer(|| PingerEvent::Tick);
         let mut next_count = 0u32;
 
-        while let Some(event) = rx.next().await {
+        while let Some(event) = ctx.next().await {
             match event {
                 PingerEvent::Cmd(PingerCmd::Start) => {
-                    timer.start(Duration::from_millis(ctx.params().interval_ms.into()));
+                    let interval = Duration::from_millis(ctx.params().interval_ms.into());
+                    ctx.start(&timer, interval);
                     tlm!(ctx, sent_this_run = 0, running = true);
                 }
                 PingerEvent::Cmd(PingerCmd::Stop) => {
-                    timer.stop();
+                    ctx.stop(&timer);
                     tlm!(ctx, running = false);
                 }
                 PingerEvent::Cmd(PingerCmd::Send { count }) => {
@@ -80,7 +81,8 @@ impl Component for Pinger {
                 }
                 PingerEvent::IntervalChanged => {
                     if ctx.tlm.running {
-                        timer.start(Duration::from_millis(ctx.params().interval_ms.into()));
+                        let interval = Duration::from_millis(ctx.params().interval_ms.into());
+                        ctx.start(&timer, interval);
                     }
                 }
                 PingerEvent::Pong(pong) => {
@@ -91,7 +93,7 @@ impl Component for Pinger {
                     self.send_ping(&mut ctx, next_count);
                     tlm!(ctx, sent_this_run += 1);
                     if ctx.params().max_pings > 0 && ctx.tlm.sent_this_run >= ctx.params().max_pings {
-                        timer.stop();
+                        ctx.stop(&timer);
                         tlm!(ctx, limit_stops += 1, running = false);
                     }
                 }

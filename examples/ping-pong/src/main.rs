@@ -21,12 +21,13 @@ impl Component for Printer {
     type Params = ();
     type Tlm = ();
 
-    async fn run(self, mut rx: Inbox<Self>, _ctx: Context<Self>) {
-        while let Some(event) = rx.next().await {
+    async fn run(self, mut ctx: Context<Self>) {
+        while let Some(event) = ctx.next().await {
             match event {
                 PrinterEvent::Line(line) => {
                     let LogPacket { timestamp_us, severity, module, message, .. } = line.message;
-                    println!("{timestamp_us} {severity} {module}: {message}");
+                    let time = timestamp_us.as_secs_f64();
+                    println!("{time:.3} {severity} {module}: {message}");
                 }
             }
         }
