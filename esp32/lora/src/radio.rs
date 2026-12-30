@@ -57,6 +57,7 @@ mod command {
     pub const STANDBY: u8 = 0x80;
     pub const RECEIVE: u8 = 0x82;
     pub const SEND: u8 = 0x83;
+    pub const SLEEP: u8 = 0x84;
     pub const SET_FREQUENCY: u8 = 0x86;
     pub const CALIBRATE: u8 = 0x89;
     pub const SET_PACKET_TYPE: u8 = 0x8A;
@@ -97,8 +98,6 @@ pub enum Error {
     NotFound,
     /// It started with these faults, one bit each.
     Faults(u16),
-    /// It can't use this bandwidth, in kHz.
-    Bandwidth(u32),
 }
 
 impl fmt::Display for Error {
@@ -108,7 +107,6 @@ impl fmt::Display for Error {
             Self::Stuck => write!(f, "the radio stopped answering"),
             Self::NotFound => write!(f, "found no SX1262"),
             Self::Faults(bits) => write!(f, "the radio reports faults: {bits:#05x}"),
-            Self::Bandwidth(khz) => write!(f, "bandwidth is {khz} kHz, not 125, 250 or 500"),
         }
     }
 }
@@ -145,6 +143,7 @@ pub struct Settings {
     pub power_dbm: i8,
 }
 
+/// How wide the signal is. Wider is faster, but reaches less far.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Bandwidth {
     Khz125,
@@ -153,15 +152,6 @@ pub enum Bandwidth {
 }
 
 impl Bandwidth {
-    pub fn from_khz(khz: u32) -> Result<Self> {
-        match khz {
-            125 => Ok(Self::Khz125),
-            250 => Ok(Self::Khz250),
-            500 => Ok(Self::Khz500),
-            _ => Err(Error::Bandwidth(khz)),
-        }
-    }
-
     fn khz(self) -> u32 {
         match self {
             Self::Khz125 => 125,
@@ -235,10 +225,8 @@ impl Radio {
 
     /// Resets the chip and sets it up from nothing. Then it's ready to `listen` or `send`.
     pub fn start(&mut self, settings: &Settings) -> Result<()> {
-        self.reset.set_low()?;
-        thread::sleep(Duration::from_millis(1));
-        self.reset.set_high()?;
-        thread::sleep(Duration::from_millis(5));
+        self.reset()?;
+        self.amplifier.turn_on()?;
 
         self.write_register(register::SYNC_WORD, &SYNC_WORD)?;
         if self.read_register::<2>(register::SYNC_WORD)? != SYNC_WORD {
@@ -277,6 +265,15 @@ impl Radio {
             0 => Ok(()),
             faults => Err(Error::Faults(faults)),
         }
+    }
+
+    /// Stops whatever it's doing, at once. Until the next `start`, it uses next to no power.
+    pub fn turn_off(&mut self) -> Result<()> {
+        self.amplifier.turn_off()?;
+        // Works whatever state it's in, even asleep.
+        self.reset()?;
+        // Without keeping its settings.
+        self.command(command::SLEEP, &[0])
     }
 
     /// Stops whatever it's doing. Then it's ready to `listen` or `send` with these settings.
@@ -382,6 +379,14 @@ impl Radio {
             rssi_dbm: -f64::from(rssi) / 2.0,
             snr_db: f64::from(i8::from_be_bytes([snr])) / 4.0,
         })
+    }
+
+    fn reset(&mut self) -> Result<()> {
+        self.reset.set_low()?;
+        thread::sleep(Duration::from_millis(1));
+        self.reset.set_high()?;
+        thread::sleep(Duration::from_millis(5));
+        Ok(())
     }
 
     /// Idle, with its clock running.

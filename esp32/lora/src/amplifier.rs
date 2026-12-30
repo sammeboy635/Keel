@@ -68,13 +68,14 @@ impl fmt::Display for Kind {
     }
 }
 
-/// It's on for as long as this exists.
+/// It starts off.
 pub struct Amplifier {
     pub kind: Kind,
     /// High to amplify what's sent, low to amplify what's received.
     transmit: PinDriver<'static, Output>,
+    enable: PinDriver<'static, Output>,
+    /// Stays on, because without `enable` it uses next to nothing.
     _power: PinDriver<'static, Output>,
-    _enable: PinDriver<'static, Output>,
 }
 
 impl Amplifier {
@@ -93,8 +94,18 @@ impl Amplifier {
         };
         transmit.set_low()?;
         let mut enable = enable.try_into_output()?;
-        enable.set_high()?;
-        Ok(Self { kind, transmit, _power: power, _enable: enable })
+        enable.set_low()?;
+        Ok(Self { kind, transmit, enable, _power: power })
+    }
+
+    pub fn turn_on(&mut self) -> Result<(), EspError> {
+        self.transmit.set_low()?;
+        self.enable.set_high()
+    }
+
+    pub fn turn_off(&mut self) -> Result<(), EspError> {
+        self.transmit.set_low()?;
+        self.enable.set_low()
     }
 
     pub fn transmit(&mut self) -> Result<(), EspError> {

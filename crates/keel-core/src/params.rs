@@ -92,6 +92,26 @@ pub fn new_value<T: ParamType>(
     }
 }
 
+/// Describes for the operator which names a param can be.
+pub fn choices_text<T>(choices: &[(&str, T)]) -> String {
+    let names: Vec<_> = choices.iter().map(|(name, _)| *name).collect();
+    names.join(", ")
+}
+
+/// Reads the new value of a param that lists its choices: the one named `raw`, in capitals or not,
+/// or `default` without a name.
+pub fn new_choice<T: Clone>(
+    raw: Option<&str>,
+    default: T,
+    choices: &[(&str, T)],
+) -> Result<T, Rejected> {
+    let Some(raw) = raw else { return Ok(default) };
+    match choices.iter().find(|(name, _)| raw.eq_ignore_ascii_case(name)) {
+        Some((_, choice)) => Ok(choice.clone()),
+        None => Err(Rejected(format!("{raw} isn't one of: {}", choices_text(choices)))),
+    }
+}
+
 /// The error for a param that doesn't exist.
 pub fn unknown(name: &str) -> Rejected {
     Rejected(format!("Unknown parameter: {name}"))
@@ -151,12 +171,64 @@ impl ParamTable for () {
 /// Each name is also a constant, such as `PingerParams::interval_ms`. `events!` uses them for `on`.
 ///
 /// Types can be `u32`, `bool`, `Severity`, or `String`, which holds one word and has no range.
+///
+/// It can also be any enum with `Debug` and `Clone`, your own or a library's. Then list the variants
+/// that it can be set to, instead of a range:
+///
+/// ```
+/// use keel_core::prelude::*;
+///
+/// #[derive(Debug, Clone)]
+/// pub enum Bandwidth {
+///     Khz125,
+///     Khz250,
+///     Khz500,
+/// }
+///
+/// params! {
+///     pub struct RadioParams {
+///         bandwidth: Bandwidth [Khz125, Khz250, Khz500] = Bandwidth::Khz125 => "How wide the signal is",
+///     }
+/// }
+/// ```
+///
+/// An operator types the variant's name, in capitals or not: `param set radio.bandwidth khz250`. So
+/// the names are part of the ground interface too. A default that isn't listed is a compile error.
 #[macro_export]
 macro_rules! params {
     (@range $ty:ty) => { <$ty as $crate::params::ParamType>::FULL };
     (@range $ty:ty, $range:expr) => { Some($range) };
+    // Each of these is for a param that lists its choices, or for one that doesn't.
+    (@choices $ty:ty [$( $choice:ident ),+]) => {
+        &[$( (stringify!($choice), <$ty>::$choice) ),+]
+    };
+    (@value [$( $choice:ident ),+] $value:expr) => {
+        $crate::schema::Value::Text(format!("{:?}", $value))
+    };
+    (@value $value:expr) => { $value.into() };
+    (@allowed [$( $choice:ident ),+] $ty:ty) => {
+        $crate::params::choices_text($crate::params!(@choices $ty [$( $choice ),+]))
+    };
+    (@allowed $ty:ty $( , $range:expr )?) => {
+        $crate::params::range_text::<$ty>($crate::params!(@range $ty $(, $range)?))
+    };
+    (@new [$( $choice:ident ),+] $raw:ident, $default:expr, $ty:ty) => {
+        $crate::params::new_choice::<$ty>(
+            $raw,
+            $default,
+            $crate::params!(@choices $ty [$( $choice ),+]),
+        )
+    };
+    (@new $raw:ident, $default:expr, $ty:ty $( , $range:expr )?) => {
+        $crate::params::new_value::<$ty>(
+            $raw,
+            $default,
+            $crate::params!(@range $ty $(, $range)?),
+        )
+    };
     ($vis:vis struct $name:ident { $(
-        $field:ident : $ty:ty = $default:expr $( , $range:expr )? => $doc:literal
+        $field:ident : $ty:ty $( [ $( $choice:ident ),+ $(,)? ] )?
+            = $default:expr $( , $range:expr )? => $doc:literal
     ),* $(,)? }) => {
         #[derive(Debug, Clone)]
         $vis struct $name {
@@ -188,15 +260,22 @@ macro_rules! params {
             };
         )? )*
 
+        $( $(
+            const _: () = assert!(
+                matches!($default, $( <$ty>::$choice )|+),
+                concat!("default of ", stringify!($field), " isn't one of its choices"),
+            );
+        )? )*
+
         impl $crate::params::ParamTable for $name {
             fn list(&self) -> Vec<$crate::params::ParamInfo> {
                 let default = Self::default();
                 vec![$(
                     $crate::params::ParamInfo {
                         name: stringify!($field),
-                        value: self.$field.clone().into(),
-                        default: default.$field.into(),
-                        range: $crate::params::range_text::<$ty>($crate::params!(@range $ty $(, $range)?)),
+                        value: $crate::params!(@value $( [$( $choice ),+] )? self.$field.clone()),
+                        default: $crate::params!(@value $( [$( $choice ),+] )? default.$field),
+                        range: $crate::params!(@allowed $( [$( $choice ),+] )? $ty $(, $range)?),
                         doc: $doc,
                     },
                 )*]
@@ -206,8 +285,9 @@ macro_rules! params {
                 match name {
                     $(
                         stringify!($field) => {
-                            let range = $crate::params!(@range $ty $(, $range)?);
-                            self.$field = $crate::params::new_value::<$ty>(raw, $default, range)?;
+                            self.$field = $crate::params!(
+                                @new $( [$( $choice ),+] )? raw, $default, $ty $(, $range)?
+                            )?;
                         }
                     )*
                     _ => return Ok(false),

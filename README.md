@@ -115,7 +115,7 @@ cargo run -p keel-demo    # then open http://127.0.0.1:8080
 
 | Declare | To get |
 |---|---|
-| `params!` | settings with a default and a range that can be changed while running |
+| `params!` | settings with a default, and a range or a list of choices, that can be changed while running |
 | `telemetry!` | the component's current state, readable from anywhere; a value can also write a log line when it changes |
 | `commands!` | what an operator can tell it to do, with parsing and help |
 | `events!` | everything its loop reacts to |
@@ -203,6 +203,7 @@ The [hub](crates/keel-core/src/hub.rs) holds every component that's waiting. Whe
 - **A component that blocks keeps its thread from the others.** If every thread has one that's blocking, all the others wait until one is done. So have more threads than components that block at the same time, or do the waiting in a `Source`.
 - **What `run` keeps has to be `Send`,** because it can be on another thread after each event. An `Rc` doesn't compile.
 - **`ctx.next()` is all it can await.** A component that awaits anything else is stopped, with a warning in the log.
+- **There's no sleep that frees the thread.** `thread::sleep` keeps it from the others, and makes a simulation wait too. That's fine for a few milliseconds now and then, such as while a chip resets. For longer, use a timer, or a `timetable!` for several steps.
 
 ## Simulation
 

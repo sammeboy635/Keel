@@ -11,4 +11,4 @@ mod radio;
 
 pub use amplifier::AmplifierPins;
 pub use lora::{Lora, LoraCmd, LoraEvent, LoraParams, LoraReceived, LoraSend, LoraTlm};
-pub use radio::{HeltecV4, MAX_PACKET};
+pub use radio::{Bandwidth, HeltecV4, MAX_PACKET};
