@@ -3,7 +3,8 @@
 //!
 //! ```ignore
 //! let peripherals = Peripherals::take().unwrap();
-//! network::spawn(&mut system, peripherals.modem);
+//! let settings = EspDefaultNvsPartition::take().unwrap();
+//! network::spawn(&mut system, peripherals.modem, settings);
 //! // Spawn the rest.
 //! network::run(system);
 //! ```
@@ -19,6 +20,7 @@ mod wifi;
 
 use esp_idf_svc::hal::modem::Modem;
 use esp_idf_svc::hal::reset;
+use esp_idf_svc::nvs::EspDefaultNvsPartition;
 use esp_idf_svc::sys;
 use keel_console::Console;
 use keel_core::prelude::*;
@@ -38,7 +40,7 @@ const CONSOLE_SERVER: NodeId = 104;
 
 /// Starts `console`, `console_server`, `log_sender`, `updater` and `wifi`, or none of them if the
 /// program was built without `esp32/secrets.txt`.
-pub fn spawn(system: &mut System, modem: Modem<'static>) {
+pub fn spawn(system: &mut System, modem: Modem<'static>, settings: EspDefaultNvsPartition) {
     let secrets = (option_env!("WIFI_NAME"), option_env!("WIFI_PASSWORD"), option_env!("UPDATE_KEY"));
     let (Some(name), Some(password), Some(key)) = secrets else {
         println!("Built without secrets.txt, so it can only be updated over USB");
@@ -52,7 +54,7 @@ pub fn spawn(system: &mut System, modem: Modem<'static>) {
     system.spawn("log_sender", LOG_SENDER, LogSender { key });
     system.spawn("updater", UPDATER, Updater { key });
     system.spawn("console_server", CONSOLE_SERVER, ConsoleServer { key, console });
-    system.spawn("wifi", WIFI, Wifi { modem, name, password });
+    system.spawn("wifi", WIFI, Wifi { modem, settings, name, password });
 }
 
 /// Runs until a component calls `Context::quit`, as the updater does after an update. Then stops

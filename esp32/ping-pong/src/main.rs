@@ -6,10 +6,13 @@ use std::time::Duration;
 use board::{name_threads, Board};
 use display::{Display, ScreenPins};
 use esp_idf_svc::hal::peripherals::Peripherals;
+use esp_idf_svc::nvs::EspDefaultNvsPartition;
 use esp_idf_svc::sys;
+use flash::Flash;
 use keel_core::prelude::*;
 use keel_ping_pong::pinger::{Pinger, PingerCmd, PingerEvent};
 use keel_ping_pong::ponger::{Ponger, PongerCmd, PongerEvent};
+use keel_saver::Saver;
 use lora::{AmplifierPins, HeltecV4, Lora, LoraPing};
 
 events! {
@@ -47,11 +50,14 @@ const BOARD: NodeId = 4;
 const LORA: NodeId = 5;
 const LORA_PING: NodeId = 6;
 const DISPLAY: NodeId = 7;
+const SAVER: NodeId = 8;
 
 fn main() {
     // Must come first, or parts of ESP-IDF that Rust needs can be left out.
     sys::link_patches();
     let peripherals = Peripherals::take().expect("taken only here");
+    // The part of the flash for settings. Params are kept there, and what Wi-Fi remembers.
+    let settings = EspDefaultNvsPartition::take().expect("taken only here");
     let free_before = free_bytes();
     name_threads(c"keel-hub");
     // One more than the default, because sending the log can block one for up to 2 seconds.
@@ -61,6 +67,7 @@ fn main() {
 
     // First, so it doesn't miss anything.
     system.spawn("printer", PRINTER, Printer);
+    system.spawn("saver", SAVER, Saver { store: Flash { partition: settings.clone() } });
     let pins = peripherals.pins;
     let screen = ScreenPins {
         i2c: peripherals.i2c0,
@@ -79,7 +86,7 @@ fn main() {
         "lora_ping.rssi_here_dbm",
     ];
     system.spawn("display", DISPLAY, Display { pins: screen, lines });
-    network::spawn(&mut system, peripherals.modem);
+    network::spawn(&mut system, peripherals.modem, settings);
     system.spawn("board", BOARD, Board);
     let radio = HeltecV4 {
         spi: peripherals.spi2,

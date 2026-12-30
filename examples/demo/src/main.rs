@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::time::Duration;
 
 use keel_console::Console;
@@ -19,7 +20,7 @@ fn main() {
     system.spawn("web", 6, Web { port: 8080, pages: PAGES, console });
     // ID 0 can't send, and it only listens.
     system.spawn("recorder", 0, Recorder { dir: "recordings".into() });
-    system.spawn("saver", 5, Saver { path: "params.txt".into() });
+    system.spawn("saver", 5, Saver { store: PathBuf::from("params.txt") });
     system.spawn("health", 4, Health { period: Duration::from_secs(1) });
     // Each does nothing until its port is set: `param set gnss.port /dev/cu.usbmodem1`.
     system.spawn("gnss", 8, Septentrio);

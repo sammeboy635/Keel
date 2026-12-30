@@ -91,7 +91,7 @@ fn ponger_starts(enabled: bool, during: impl Fn(&dyn Fn(&str))) -> Vec<usize> {
     let mut system = System::new(Clock::os());
     let operator = Operator::spawn(&mut system);
     system.spawn("recorder", 0, Recorder { dir: dir.join("files") });
-    system.spawn("saver", 2, Saver { path: params });
+    system.spawn("saver", 2, Saver { store: params });
     system.spawn("ponger", 1, Ponger);
     during(&|line| {
         operator.run(line);

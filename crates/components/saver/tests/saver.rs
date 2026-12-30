@@ -20,7 +20,7 @@ fn start(path: &Path) -> (System, Operator) {
     let mut system = System::new(Clock::os());
     let operator = Operator::spawn(&mut system);
     system.spawn("pinger", 2, Pinger { ponger: 1 });
-    system.spawn("saver", 3, Saver { path: path.into() });
+    system.spawn("saver", 3, Saver { store: path.to_path_buf() });
     system.spawn("ponger", 1, Ponger);
     (system, operator)
 }

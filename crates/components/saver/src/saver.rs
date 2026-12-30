@@ -1,14 +1,14 @@
 use std::collections::BTreeMap;
-use std::fs::{self, File};
-use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::io;
 
 use keel_core::params::ParamChange;
 use keel_core::prelude::*;
 
+use crate::store::Store;
+
 telemetry! {
     pub struct SaverTlm {
-        saved: u32 => "Param values in the file",
+        saved: u32 => "Param values that are saved",
     }
 }
 
@@ -28,28 +28,28 @@ events! {
     }
 }
 
-/// Keeps params across restarts, in a text file with a line such as
-/// `imu.baud = 115200` for each one that was ever set.
+/// Keeps params across restarts, as text with a line such as `imu.baud = 115200` for each one that was
+/// ever set. With `store: PathBuf::from("params.txt")`, that's where the text goes.
 ///
 /// The log's on/off switches aren't saved, so a restart always brings the console back.
-pub struct Saver {
-    pub path: PathBuf,
+pub struct Saver<S> {
+    pub store: S,
 }
 
 /// Values by `<instance>.<param>`.
 type Values = BTreeMap<String, String>;
 
-impl Component for Saver {
+impl<S: Store> Component for Saver<S> {
     type Event = SaverEvent;
     type Params = ();
     type Tlm = SaverTlm;
 
     async fn run(self, mut ctx: Context<Self>) {
-        let mut values = match load(&self.path) {
+        let mut values = match self.store.load().and_then(|text| read(&text)) {
             Ok(values) => values,
             Err(error) => {
-                // Stops here, because saving would replace a file that may still be good.
-                return log!(ctx, WARN, "Can't read {}, so not saving: {error}", self.path.display());
+                // Stops here, because saving would replace values that may still be good.
+                return log!(ctx, WARN, "Can't read the saved params, so not saving: {error}");
             }
         };
         tlm!(ctx, saved = values.len() as u32);
@@ -68,7 +68,7 @@ impl Component for Saver {
                     }
                     let path = format!("{}.{}", change.source, change.name);
                     let value = change.message.value;
-                    // Restored values come back here too, and are already in the file.
+                    // Restored values come back here too, and are already saved.
                     if values.get(&path) == Some(&value) {
                         continue;
                     }
@@ -76,11 +76,9 @@ impl Component for Saver {
                 }
                 SaverEvent::Cmd(SaverCmd::Clear) => values.clear(),
             }
-            match save(&self.path, &values) {
+            match self.store.save(&write(&values)) {
                 Ok(()) => tlm!(ctx, saved = values.len() as u32),
-                Err(error) => {
-                    log!(ctx, WARN, "Can't save to {}: {error}", self.path.display());
-                }
+                Err(error) => log!(ctx, WARN, "Can't save params: {error}"),
             }
         }
     }
@@ -104,11 +102,8 @@ fn restore(handle: &Handle, values: &Values) {
     }
 }
 
-fn load(path: &Path) -> io::Result<Values> {
-    let text = match fs::read_to_string(path) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
-        result => result?,
-    };
+/// Reads the lines that `write` makes.
+fn read(text: &str) -> io::Result<Values> {
     let lines = text.lines().filter(|line| !line.trim().is_empty());
     lines
         .map(|line| {
@@ -120,13 +115,6 @@ fn load(path: &Path) -> io::Result<Values> {
         .collect()
 }
 
-/// Writes a new file and then swaps it in, so a power loss leaves either the old or the new.
-fn save(path: &Path, values: &Values) -> io::Result<()> {
-    let new = path.with_extension("new");
-    let mut file = File::create(&new)?;
-    for (path, value) in values {
-        writeln!(file, "{path} = {value}")?;
-    }
-    file.sync_all()?;
-    fs::rename(new, path)
+fn write(values: &Values) -> String {
+    values.iter().map(|(path, value)| format!("{path} = {value}\n")).collect()
 }

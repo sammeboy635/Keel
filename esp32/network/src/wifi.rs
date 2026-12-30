@@ -27,14 +27,21 @@ events! {
 /// Joins a network and stays on it. Tells everyone each time it's back, with a `WifiUp`.
 pub struct Wifi {
     pub modem: Modem<'static>,
+    /// Where the radio's calibration is kept.
+    pub settings: EspDefaultNvsPartition,
     pub name: &'static str,
     /// Empty for an open network.
     pub password: &'static str,
 }
 
-fn start(modem: Modem<'static>, name: &str, password: &str) -> Result<EspWifi<'static>, EspError> {
+fn start(
+    modem: Modem<'static>,
+    settings: EspDefaultNvsPartition,
+    name: &str,
+    password: &str,
+) -> Result<EspWifi<'static>, EspError> {
     let events = EspSystemEventLoop::take()?;
-    let mut wifi = EspWifi::new(modem, events, Some(EspDefaultNvsPartition::take()?))?;
+    let mut wifi = EspWifi::new(modem, events, Some(settings))?;
     let auth_method = if password.is_empty() { AuthMethod::None } else { AuthMethod::WPA2Personal };
     // Names over 32 bytes and passwords over 64 don't exist, so they're left out and won't connect.
     let ssid = name.try_into().unwrap_or_default();
@@ -52,7 +59,7 @@ impl Component for Wifi {
     type Tlm = WifiTlm;
 
     async fn run(self, mut ctx: Context<Self>) {
-        let mut wifi = match start(self.modem, self.name, self.password) {
+        let mut wifi = match start(self.modem, self.settings, self.name, self.password) {
             Ok(wifi) => wifi,
             Err(error) => return log!(ctx, WARN, "Can't start: {error}"),
         };

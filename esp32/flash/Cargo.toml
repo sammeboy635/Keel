@@ -1,0 +1,16 @@
+[package]
+name = "flash"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+description = "Lets keel's saver keep params in the flash of an ESP32"
+license-file = "../../LICENSE"
+publish = false
+
+[dependencies]
+esp-idf-svc.workspace = true
+keel-saver.workspace = true
+libc.workspace = true
+
+[build-dependencies]
+embuild.workspace = true
