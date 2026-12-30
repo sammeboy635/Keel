@@ -197,7 +197,7 @@ The demo's [GNSS receiver](examples/demo/src/septentrio.rs) and [IMU](examples/d
 
 ## Threads
 
-The [hub](crates/keel-core/src/hub.rs) holds every component that's waiting. When something arrives for one, or its timer is due, the hub sends the component to a free thread. It comes back once it waits in `ctx.next()` with nothing left to handle.
+The [hub](crates/keel-core/src/hub.rs) holds every component that's waiting. When something arrives for one, or its timer is due, the hub sends the component to a free thread. It comes back once it waits in `ctx.next()` with nothing left to handle. [`docs/architecture.md`](docs/architecture.md) shows this in charts.
 
 - **There are two threads for components,** or as many as you say: `System::new(Clock::os()).threads(4)`. The hub has one of its own, and so does each `Source`.
 - **A component that blocks keeps its thread from the others.** If every thread has one that's blocking, all the others wait until one is done. So have more threads than components that block at the same time, or do the waiting in a `Source`.
@@ -251,7 +251,7 @@ In the library:
 | `src/schema.rs`, `proto_wire.rs` | field types, message descriptions, and the wire format |
 | `src/error.rs` | `Malformed` (bad bytes) and `Rejected` (a refused command or param) |
 
-[`docs/ideas.md`](docs/ideas.md) has things it could do but doesn't yet.
+[`docs/architecture.md`](docs/architecture.md) has charts of how these work together. [`docs/ideas.md`](docs/ideas.md) has things it could do but doesn't yet.
 
 ## Test
 
