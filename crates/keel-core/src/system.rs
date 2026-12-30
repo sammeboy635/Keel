@@ -19,7 +19,7 @@ use super::error::Rejected;
 use super::events::{Events, FromNode, Subscriptions};
 use super::handle::Handle;
 use super::hub::{Advance, Hub};
-use super::messages::Message;
+use super::messages::Msg;
 use super::params::{ParamTable, Params};
 use super::tlm::TlmTable;
 use super::when::When;
@@ -293,11 +293,11 @@ impl System {
         found.handle.command(words)
     }
 
-    /// Everything that anyone sends from now on, as `Recorded` gives it to a component. After `run_for`,
+    /// Everything that anyone sends from now on, as `from log` gives it to a component. After `run_for`,
     /// `try_iter` gives all that was sent until then.
     ///
     /// Messages are kept until they're read. Dropping the `Receiver` ends this.
-    pub fn tap(&self) -> Receiver<Message> {
+    pub fn tap(&self) -> Receiver<Msg> {
         let (tx, messages) = mpsc::channel();
         self.hub.listen(move |message| tx.send(message.clone()).is_ok());
         messages

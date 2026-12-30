@@ -1,10 +1,10 @@
 //! The log: one stream of everything that components send.
 //!
 //! Log lines, telemetry, param changes, and bus messages are all the same thing here: a
-//! `Message`. Only its `To` and its schema tell them apart.
+//! `Msg`. Only its `To` and its schema tell them apart.
 //!
-//! It keeps and prints nothing itself. It passes everything on to the components that list
-//! `Recorded` in their events, such as the console and the recorder, or one type `from log`.
+//! It keeps and prints nothing itself. It passes everything on to the components that
+//! list something `from log`: one type, or any `Msg`, as the console and the recorder do.
 
 use std::sync::mpsc::Sender;
 use std::time::Duration;
@@ -13,8 +13,7 @@ use super::bus::NodeId;
 use super::clock::Time;
 use super::entry::{LogPacket, Severity};
 use super::hub::HubMsg;
-use super::messages::{Message, ProtoMessage, To};
-use super::schema::Schema;
+use super::messages::{Contents, Msg, Packed, To};
 
 /// One instance's handle to the log, stamped with its name and the mission time.
 #[derive(Clone)]
@@ -42,8 +41,8 @@ impl Emitter {
 
     /// Sends a message from this instance to the hub, which everything goes through. `false` if the
     /// system has shut down.
-    pub fn send(&self, at: Duration, to: To, schema: Schema, payload: Vec<u8>) -> bool {
-        let message = Message { at, source: self.source, node: self.node, to, schema, payload };
+    pub fn send(&self, at: Duration, to: To, contents: Packed) -> bool {
+        let message = Msg { at, source: self.source, src: self.node, to, contents };
         self.tell(HubMsg::Message(message))
     }
 
@@ -66,8 +65,7 @@ impl Emitter {
             severity,
             message,
         };
-        let bytes = packet.to_bytes();
-        self.send(packet.timestamp_us, To::Log, LogPacket::SCHEMA, bytes);
+        self.send(packet.timestamp_us, To::Log, packet.pack());
     }
 }
 

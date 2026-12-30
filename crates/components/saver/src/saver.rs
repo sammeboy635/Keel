@@ -24,7 +24,7 @@ events! {
         /// A component started: give it back its saved values.
         Instance(Handle),
         /// Someone's param was set.
-        Changed(ParamChange) from bus,
+        Changed(Msg<ParamChange>) from bus,
     }
 }
 
@@ -67,7 +67,7 @@ impl<S: Store> Component for Saver<S> {
                         continue;
                     }
                     let path = format!("{}.{}", change.source, change.name);
-                    let value = change.message.value;
+                    let value = change.contents.value;
                     // Restored values come back here too, and are already saved.
                     if values.get(&path) == Some(&value) {
                         continue;

@@ -18,7 +18,7 @@ commands! {
 events! {
     enum WorkerEvent {
         Cmd(WorkerCmd),
-        Recorded(Message),
+        Recorded(Msg) from log,
         Tick,
     }
 }
@@ -355,8 +355,8 @@ params! {
 
 events! {
     enum FollowerEvent {
-        Chosen(Note) from FollowerParams.node,
-        Fixed(Note) from Follower.fixed,
+        Chosen(Msg<Note>) from FollowerParams.node,
+        Fixed(Msg<Note>) from Follower.fixed,
         Switched on FollowerParams.node,
     }
 }
@@ -475,8 +475,8 @@ fn every_follows_its_param() {
 
 events! {
     enum AuditorEvent {
-        Line(LogPacket) from log,
-        Sent(Note) from log,
+        Line(Msg<LogPacket>) from log,
+        Sent(Msg<Note>) from log,
     }
 }
 
@@ -491,7 +491,7 @@ impl Component for Auditor {
     async fn run(self, mut ctx: Context<Self>) {
         while let Some(event) = ctx.next().await {
             let _ = self.0.send(match event {
-                AuditorEvent::Line(line) => format!("{} logged {}", line.source, line.message.message),
+                AuditorEvent::Line(line) => format!("{} logged {}", line.source, line.message),
                 AuditorEvent::Sent(note) => format!("{} sent {}", note.source, note.n),
             });
         }

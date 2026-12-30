@@ -7,7 +7,7 @@
 use std::ops::Deref;
 
 use super::log::Emitter;
-use super::messages::To;
+use super::messages::{Packed, To};
 use super::schema::Schema;
 
 /// A component's telemetry. Implemented by `telemetry!`.
@@ -72,9 +72,8 @@ impl<T: TlmTable> Tlm<T> {
 
     fn send(&self) {
         if !T::SCHEMA.fields.is_empty() {
-            let now = self.log.now();
-            self.log
-                .send(now, To::Tlm, T::SCHEMA, self.sent.clone());
+            let contents = Packed { schema: T::SCHEMA, payload: self.sent.clone() };
+            self.log.send(self.log.now(), To::Tlm, contents);
         }
     }
 }

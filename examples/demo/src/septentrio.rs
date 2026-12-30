@@ -32,9 +32,9 @@ events! {
     pub enum SeptentrioEvent {
         Cmd(SeptentrioCmd),
         /// The receiver sent something.
-        Received(StreamBytes) from Septentrio.port,
+        Received(Msg<StreamBytes>) from Septentrio.port,
         /// The port opened or closed.
-        Port(StreamStatus) from Septentrio.port,
+        Port(Msg<StreamStatus>) from Septentrio.port,
         /// Time to see whether any blocks came since the last time.
         CheckSilence every 5 s,
     }

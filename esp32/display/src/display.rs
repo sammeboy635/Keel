@@ -28,7 +28,7 @@ events! {
     pub enum DisplayEvent {
         Cmd(DisplayCmd),
         /// Includes the telemetry of every component.
-        Recorded(Message),
+        Recorded(Msg) from log,
         Switched on DisplayParams.enabled,
         /// As often as anyone can read. Only the lines that changed are sent to the screen.
         Draw every 200 ms,
@@ -92,7 +92,7 @@ struct Page {
     /// The text that's on the screen now.
     shown: [String; LINES],
     /// The last telemetry from each instance.
-    latest: Vec<Message>,
+    latest: Vec<Msg>,
 }
 
 impl Page {
@@ -121,7 +121,7 @@ impl Page {
         }
     }
 
-    fn keep(&mut self, item: Message) {
+    fn keep(&mut self, item: Msg) {
         if item.to != To::Tlm {
             return;
         }
@@ -161,10 +161,9 @@ impl Page {
     }
 
     fn value(&self, instance: &str, name: &str) -> Option<Value> {
-        let Message { schema, payload, .. } =
-            self.latest.iter().find(|item| item.source == instance)?;
-        let index = schema.fields.iter().position(|field| field.name == name)?;
-        schema.decode(payload).ok()?.into_iter().nth(index)
+        let latest = self.latest.iter().find(|item| item.source == instance)?;
+        let index = latest.schema.fields.iter().position(|field| field.name == name)?;
+        latest.schema.decode(&latest.payload).ok()?.into_iter().nth(index)
     }
 }
 

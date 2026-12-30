@@ -35,7 +35,7 @@ events! {
     pub enum WebEvent {
         Cmd(WebCmd),
         Instance(Handle),
-        Recorded(Message),
+        Recorded(Msg) from log,
         /// An instance's params, when it starts and whenever one is set.
         Params((&'static str, Vec<ParamInfo>)),
         /// A browser wants updates.
@@ -164,7 +164,7 @@ fn serve(
 struct Feed {
     instances: Vec<Instance>,
     /// The last telemetry from each instance, and whether it's new.
-    tlm: Vec<(Message, bool)>,
+    tlm: Vec<(Msg, bool)>,
     /// Log lines and bus messages, for browsers that connect later too.
     log: History,
     /// How many of those were already sent.
@@ -192,7 +192,7 @@ impl Feed {
         self.instances.iter_mut().find(|i| i.handle.name == name)
     }
 
-    fn add(&mut self, item: Message) {
+    fn add(&mut self, item: Msg) {
         match item.to {
             To::Tlm => match self.tlm.iter_mut().find(|(t, _)| t.source == item.source) {
                 Some(old) => *old = (item, true),
@@ -239,7 +239,7 @@ impl Feed {
     }
 
     /// Bus messages have the severity `MSG`.
-    fn line_json(&self, item: &Message) -> Option<String> {
+    fn line_json(&self, item: &Msg) -> Option<String> {
         let (severity, text) = match item.to {
             To::Node(id) => {
                 let (to, name) = (self.node(id), item.schema.name);
@@ -289,7 +289,7 @@ fn command_json(command: &CommandMeta) -> String {
     format!(r#"{{"name":{name},"doc":{doc},"args":{args}}}"#)
 }
 
-fn tlm_json(item: &Message) -> Option<String> {
+fn tlm_json(item: &Msg) -> Option<String> {
     let values = item.schema.decode(&item.payload).ok()?;
     let fields = item.schema.fields.iter().zip(values);
     let fields = list(fields.map(|(field, value)| {
@@ -328,16 +328,16 @@ fn quote(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use keel_core::messages::Packed;
 
     #[test]
     fn times_are_sent_in_microseconds() {
-        let item = |to| Message {
+        let item = |to| Msg {
             at: Duration::from_millis(1_500),
             source: "a",
-            node: 1,
+            src: 1,
             to,
-            schema: LogPacket::SCHEMA,
-            payload: Vec::new(),
+            contents: Packed { schema: LogPacket::SCHEMA, payload: Vec::new() },
         };
         let line = Feed::new().line_json(&item(To::Node(1))).unwrap();
         assert!(line.contains(r#""at_us":1500000,"#), "{line}");

@@ -12,9 +12,9 @@ params! {
 events! {
     pub enum NavigatorEvent {
         /// The receiver in use knows where we are. The other one's positions never get here.
-        Position(GnssPosition) from NavigatorParams.gnss,
+        Position(Msg<GnssPosition>) from NavigatorParams.gnss,
         /// Someone set one of its params.
-        ReceiverChanged(ParamChange) from NavigatorParams.gnss,
+        ReceiverChanged(Msg<ParamChange>) from NavigatorParams.gnss,
         /// We were told to use another one.
         Switched on NavigatorParams.gnss,
     }

@@ -9,7 +9,7 @@ use keel_ping_pong::ponger::{Ponger, PongerCmd, PongerEvent};
 
 events! {
     enum PrinterEvent {
-        Line(LogPacket) from log,
+        Line(Msg<LogPacket>) from log,
     }
 }
 
@@ -25,7 +25,7 @@ impl Component for Printer {
         while let Some(event) = ctx.next().await {
             match event {
                 PrinterEvent::Line(line) => {
-                    let LogPacket { timestamp_us, severity, module, message, .. } = line.message;
+                    let LogPacket { timestamp_us, severity, module, message, .. } = line.contents;
                     let time = timestamp_us.as_secs_f64();
                     println!("{time:.3} {severity} {module}: {message}");
                 }

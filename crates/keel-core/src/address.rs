@@ -3,10 +3,10 @@
 use std::sync::mpsc::Sender;
 
 use super::bus::NodeId;
-use super::events::Events;
+use super::events::{Events, Reader};
 use super::handle::{Call, Handle};
 use super::hub::Seat;
-use super::messages::Message;
+use super::messages::Msg;
 
 /// What arrives for a component.
 pub(super) enum Mail<E> {
@@ -41,8 +41,8 @@ impl<E> Address<E> {
     /// messages it wants.
     pub(super) fn listener(
         &self,
-        events: Vec<fn(&Message) -> Option<E>>,
-    ) -> impl Fn(&Message) -> bool + Send + 'static
+        events: Vec<Reader<E>>,
+    ) -> impl Fn(&Msg) -> bool + Send + 'static
     where
         E: Send + 'static,
     {

@@ -11,7 +11,7 @@ use keel_core::prelude::*;
 pub struct History {
     limit: usize,
     /// Each with its number, counting from 0.
-    items: VecDeque<(u64, Message)>,
+    items: VecDeque<(u64, Msg)>,
     messages: usize,
     added: u64,
 }
@@ -22,7 +22,7 @@ impl History {
         Self { limit, items: VecDeque::new(), messages: 0, added: 0 }
     }
 
-    pub fn add(&mut self, item: Message) {
+    pub fn add(&mut self, item: Msg) {
         if self.limit == 0 {
             self.added += 1;
             return;
@@ -54,13 +54,13 @@ impl History {
     }
 
     /// What's still kept, from number `first` on.
-    pub fn since(&self, first: u64) -> impl Iterator<Item = &Message> {
+    pub fn since(&self, first: u64) -> impl Iterator<Item = &Msg> {
         let start = self.items.partition_point(|(number, _)| *number < first);
         self.items.iter().skip(start).map(|(_, item)| item)
     }
 }
 
-fn is_message(item: &Message) -> bool {
+fn is_message(item: &Msg) -> bool {
     matches!(item.to, To::Node(_))
 }
 
@@ -68,12 +68,15 @@ fn is_message(item: &Message) -> bool {
 mod tests {
     use std::time::Duration;
 
+    use keel_core::messages::Packed;
+
     use super::*;
 
     const LIMIT: usize = 100;
 
-    fn item(to: To) -> Message {
-        Message { at: Duration::ZERO, source: "a", node: 1, to, schema: LogPacket::SCHEMA, payload: Vec::new() }
+    fn item(to: To) -> Msg {
+        let contents = Packed { schema: LogPacket::SCHEMA, payload: Vec::new() };
+        Msg { at: Duration::ZERO, source: "a", src: 1, to, contents }
     }
 
     #[test]

@@ -4,7 +4,7 @@ use crate::receiver::GnssPosition;
 
 events! {
     pub enum MonitorEvent {
-        Position(GnssPosition) from Monitor.receiver,
+        Position(Msg<GnssPosition>) from Monitor.receiver,
     }
 }
 

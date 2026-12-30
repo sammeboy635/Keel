@@ -52,9 +52,9 @@ commands! {
 events! {
     pub enum LoraPingEvent {
         Cmd(LoraPingCmd),
-        Heard(LoraReceived) from bus,
+        Heard(Msg<LoraReceived>) from bus,
         /// The radio sent something, or couldn't.
-        Sent(LoraSent) from bus,
+        Sent(Msg<LoraSent>) from bus,
         /// Time for the next ping.
         SendPing,
         /// The last ping wasn't answered in time.
@@ -112,7 +112,7 @@ impl Component for LoraPing {
                     sent_at = Some(ctx.now());
                 }
                 LoraPingEvent::Sent(sent) => {
-                    let LoraSent { number, ok, air_time_us } = sent.message;
+                    let LoraSent { number, ok, air_time_us } = sent.contents;
                     if number != ctx.tlm.sent || sent_at.is_none() {
                         // An answer, or a ping from before a stop.
                     } else if ok {
@@ -133,7 +133,7 @@ impl Component for LoraPing {
                 }
 
                 LoraPingEvent::Heard(heard) => {
-                    let LoraReceived { data, rssi_dbm, .. } = heard.message;
+                    let LoraReceived { data, rssi_dbm, .. } = heard.contents;
                     let Some(packet) = unpacked(&data) else { continue };
                     if !packet.is_answer {
                         tlm!(ctx, heard += 1);

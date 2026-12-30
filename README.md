@@ -140,14 +140,14 @@ What a component lists in `events!` decides what it's sent:
 | Event | Arrives when |
 |---|---|
 | `Cmd(MyCmd)` | an operator sends a command |
-| `Ping(PingMsg) from bus` | another node sends that message to it, or to everyone (any name) |
-| `Received(StreamBytes) to self` | another node sends that message to it, not to everyone (any name) |
-| `Position(GnssPosition) from MyParams.gnss` | the node with the ID in that param, or field of the component, sends that message (any name) |
-| `Msg(Message)` | another node sends it any message |
+| `Ping(Msg<PingMsg>) from bus` | another node sends that message to it, or to everyone (any name) |
+| `Received(Msg<StreamBytes>) to self` | another node sends that message to it, not to everyone (any name) |
+| `Position(Msg<GnssPosition>) from MyParams.gnss` | the node with the ID in that param, or field of the component, sends that message (any name) |
+| `Heard(Msg) from bus` | another node sends it any message, or a param is set (any name) |
 | `PortChanged on MyParams.port` | that param was set (any name) |
-| `Changed(ParamChange) from bus` | a param of any component is set (any name) |
-| `Line(LogPacket) from log` | any component sends that message, to anyone (any name) |
-| `Recorded(Message)` | any component sends anything |
+| `Changed(Msg<ParamChange>) from bus` | a param of any component is set (any name) |
+| `Line(Msg<LogPacket>) from log` | any component sends that message, to anyone (any name) |
+| `Recorded(Msg) from log` | any component sends anything (any name) |
 | `Instance(Handle)` | another instance exists, once for each |
 | `Tick every 1 s` | that much time has passed, again and again (any name) |
 | `Begin after 250 ms` | that much time has passed since it started, once (any name) |
@@ -155,9 +155,9 @@ What a component lists in `events!` decides what it's sent:
 
 ## The bus
 
-Instances send each other messages by node ID with `send!(ctx, id, message)`. Sending to 0 (`ALL_NODES`) reaches every other node. List a message in `events!` to receive it: `Ping(PingMsg) from bus` arrives with its fields and who sent it, `ping.count` and `ping.src`. An ID is only an address: what a component hears is up to its `events!`. No component can have ID 0.
+Instances send each other messages by node ID with `send!(ctx, id, message)`. Sending to 0 (`ALL_NODES`) reaches every other node. List a message in `events!` to receive it: `Ping(Msg<PingMsg>) from bus` arrives with its fields and who sent it, `ping.count` and `ping.src`. An ID is only an address: what a component hears is up to its `events!`. No component can have ID 0.
 
-Everything a component sends is a `Message`, whether it goes to another component, the log, or telemetry: who sent it and when, where it's going, and its contents as proto3. `message.decode::<PingMsg>()` reads the contents, or gives `None` if it's something else.
+Everything a component sends is a `Msg`, whether it goes to another component, the log, or telemetry: who sent it and when, where it's going, and its contents. It travels packed, as proto3. A `Msg<PingMsg>` has been opened, so you can read its fields. A plain `Msg` can be of any type and is still packed: `message.decode::<PingMsg>()` reads the contents, or gives `None` if it's something else.
 
 [`docs/sending.md`](docs/sending.md) has charts of how it all travels.
 
@@ -169,8 +169,8 @@ A feature is an ordinary component. What it lists in `events!` decides what it c
 
 | Event | Gives it | Example |
 |---|---|---|
-| `Recorded(Message)` | everything any component sends | [recorder](crates/components/recorder/src/recorder.rs), [console](crates/components/console/src/console.rs), [web](examples/demo/src/web.rs) |
-| `Changed(ParamChange) from bus` | every param change, in any component | [saver](crates/components/saver/src/saver.rs) |
+| `Recorded(Msg) from log` | everything any component sends | [recorder](crates/components/recorder/src/recorder.rs), [console](crates/components/console/src/console.rs), [web](examples/demo/src/web.rs) |
+| `Changed(Msg<ParamChange>) from bus` | every param change, in any component | [saver](crates/components/saver/src/saver.rs) |
 | `Instance(Handle)` | a handle to every other instance | [health](crates/components/health/src/health.rs), [saver](crates/components/saver/src/saver.rs), [console](crates/components/console/src/console.rs), [web](examples/demo/src/web.rs) |
 
 `handle.call(|host| ...)` runs a function as that instance, between its events, where it can read and set params (`host.params`, `host.set_param`). It returns `false` if the instance has stopped. `handle.command(&["send", "5"])` sends it a command, as if typed; `handle.commands` lists them. Neither waits, so a hung component can't hang the feature too. The components being reached need no code for any of this.
@@ -265,7 +265,7 @@ In the library:
 | `src/hub.rs` | the hub: runs the components, and gets everything they send |
 | `src/bus.rs` | `Port`, who hears which message, and `Frame` for links |
 | `src/log.rs` | `ctx.log`, `log!`, and the stream of everything sent |
-| `src/params.rs`, `tlm.rs`, `commands.rs`, `events.rs`, `messages.rs` | the tables; `Message` is in `messages.rs` |
+| `src/params.rs`, `tlm.rs`, `commands.rs`, `events.rs`, `messages.rs` | the tables; `Msg` is in `messages.rs` |
 | `src/handle.rs` | `Handle`: reaches another instance |
 | `src/timer.rs`, `clock.rs` | timers, and where time comes from |
 | `src/sequence.rs` | `Sequence` and `timetable!`: events at set times |

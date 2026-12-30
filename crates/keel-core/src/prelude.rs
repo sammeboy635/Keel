@@ -17,11 +17,11 @@ pub use super::bus::send;
 pub use super::log::log;
 pub use super::tlm::tlm;
 
-// The tables, and the trait that gives messages `encode` and `decode`.
+// The tables, and what `messages!` ones arrive in.
 pub use super::bus::nodes;
 pub use super::commands::commands;
 pub use super::events::events;
-pub use super::messages::{messages, Message, ProtoMessage, To};
+pub use super::messages::{messages, Msg, To};
 pub use super::params::params;
 pub use super::schema::field_type;
 pub use super::sequence::timetable;

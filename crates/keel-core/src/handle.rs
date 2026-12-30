@@ -6,7 +6,7 @@ use super::bus::NodeId;
 use super::commands::{CommandMeta, CommandTable};
 use super::error::Rejected;
 use super::log::{log, Emitter};
-use super::messages::{ProtoMessage, To};
+use super::messages::{Contents, To};
 use super::params::{unknown, ParamChange, ParamTable};
 use super::schema::Value;
 
@@ -105,7 +105,7 @@ impl Host<'_> {
 
         let change = ParamChange { name: name.to_string(), value: param.value.to_string() };
         // Unlike `Port::send`, this works after the bus has closed.
-        self.log.send(self.log.now(), To::Param, ParamChange::SCHEMA, change.to_bytes());
+        self.log.send(self.log.now(), To::Param, change.pack());
 
         self.set.push(param.name);
         Ok(param.value)

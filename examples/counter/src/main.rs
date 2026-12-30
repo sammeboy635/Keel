@@ -51,7 +51,7 @@ impl Component for Counter {
 
 events! {
     enum PrinterEvent {
-        Recorded(Message),
+        Recorded(Msg) from log,
     }
 }
 

@@ -59,7 +59,7 @@
 //!
 //! events! {
 //!     enum PrinterEvent {
-//!         Recorded(Message),
+//!         Recorded(Msg) from log,
 //!     }
 //! }
 //!

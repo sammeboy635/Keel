@@ -21,7 +21,7 @@ events! {
         /// Required, but nothing sends one.
         #[allow(dead_code)]
         Cmd(PingerCmd),
-        Msg(Message),
+        Msg(Msg) from bus,
         /// The number of the timer that fired.
         Tick(usize),
     }

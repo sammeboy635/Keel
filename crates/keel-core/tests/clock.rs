@@ -2,8 +2,6 @@
 
 use std::time::Duration;
 
-use keel_core::prelude::*;
-
 mod plain {
     keel_core::messages::messages! { 1 Sent { 1 at: u64 } }
 }

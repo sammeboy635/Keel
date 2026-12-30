@@ -39,7 +39,7 @@ events! {
         Cmd(UdpCmd),
         SettingsChanged on UdpParams.{listen, ip, port},
         /// Someone sent this port bytes for its device.
-        Write(StreamBytes) to self,
+        Write(Msg<StreamBytes>) to self,
         /// A datagram arrived.
         Read(Vec<u8>),
         /// Receiving failed.

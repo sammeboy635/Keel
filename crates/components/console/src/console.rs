@@ -47,7 +47,7 @@ events! {
     pub enum ConsoleEvent {
         Cmd(ConsoleCmd),
         Instance(Handle),
-        Recorded(Message),
+        Recorded(Msg) from log,
         /// An instance's params, when it starts and whenever one is set.
         Params((&'static str, Vec<ParamInfo>)),
         /// Someone typed a line; see `run`.
@@ -192,7 +192,7 @@ struct State {
     /// Log lines and messages, printed or not.
     history: History,
     /// The last telemetry from each instance.
-    tlm: Vec<Message>,
+    tlm: Vec<Msg>,
     muted: Vec<String>,
 }
 
@@ -323,7 +323,7 @@ impl State {
     /// The last `count` lines and messages in time order, printed or not. With an
     /// `instance`, only its lines and the messages it sent or received.
     fn show(&self, instance: Option<&str>, count: usize) -> Vec<String> {
-        let wanted = |item: &&Message| instance.is_none_or(|name| self.involves(item, name));
+        let wanted = |item: &&Msg| instance.is_none_or(|name| self.involves(item, name));
         let mut items: Vec<_> = self.history.since(0).filter(wanted).collect();
         // Components send at the same time, so items can arrive slightly out of order.
         items.sort_by_key(|item| item.at);
@@ -331,7 +331,7 @@ impl State {
         items[skip..].iter().map(|item| self.text(item)).collect()
     }
 
-    fn involves(&self, item: &Message, name: &str) -> bool {
+    fn involves(&self, item: &Msg, name: &str) -> bool {
         let received = match item.to {
             // A broadcast reached every node.
             To::Node(ALL_NODES) => self.find(name).is_some(),
@@ -344,7 +344,7 @@ impl State {
 
 /// Printing.
 impl State {
-    fn record(&mut self, item: Message, params: &ConsoleParams) {
+    fn record(&mut self, item: Msg, params: &ConsoleParams) {
         match item.to {
             To::Node(_) | To::Log => {}
             To::Tlm => {
@@ -363,7 +363,7 @@ impl State {
         self.history.add(item);
     }
 
-    fn prints(&self, item: &Message, params: &ConsoleParams) -> bool {
+    fn prints(&self, item: &Msg, params: &ConsoleParams) -> bool {
         let wanted = match item.to {
             To::Node(_) => params.messages,
             To::Log => item.decode::<LogPacket>().is_some_and(|p| p.severity >= params.level),
@@ -374,11 +374,11 @@ impl State {
 
     fn print_tlm(&self, at: Duration, params: &ConsoleParams) {
         for item in self.tlm.iter().filter(|item| self.prints(item, params)) {
-            self.print(&Message { at, ..item.clone() }, params);
+            self.print(&Msg { at, ..item.clone() }, params);
         }
     }
 
-    fn print(&self, item: &Message, params: &ConsoleParams) {
+    fn print(&self, item: &Msg, params: &ConsoleParams) {
         println!("{}", self.text(item));
         if params.wire {
             let (size, bytes) = (item.payload.len(), hex(&item.payload));
@@ -386,7 +386,7 @@ impl State {
         }
     }
 
-    fn text(&self, item: &Message) -> String {
+    fn text(&self, item: &Msg) -> String {
         let fields = || item.schema.format(&item.payload);
         let (tag, text) = match item.to {
             To::Node(dst) => {
@@ -434,6 +434,7 @@ mod tests {
     use super::*;
     use keel_core::hub::Hub;
     use keel_core::log::Emitter;
+    use keel_core::messages::Packed;
     use keel_core::schema::Value;
     use keel_core::tlm::Tlm;
 
@@ -481,9 +482,9 @@ mod tests {
     fn shows_what_was_not_printed() {
         let state = after(|log| {
             log("a").write(Severity::DIAG, "Step 1");
-            let send = |from, to, bytes| {
+            let send = |from, to, payload| {
                 let from = log(from);
-                from.send(from.now(), To::Node(to), Note::SCHEMA, bytes);
+                from.send(from.now(), To::Node(to), Packed { schema: Note::SCHEMA, payload });
             };
             send("a", 2, Note { n: 7 }.to_bytes());
             log("b").write(Severity::WARN, "Step 2");
@@ -504,8 +505,8 @@ mod tests {
         let mut state = after(|_| {});
         let line = |source, severity| {
             let packet = LogPacket { severity, ..LogPacket::default() };
-            let (schema, payload) = (LogPacket::SCHEMA, packet.to_bytes());
-            Message { at: Duration::ZERO, source, node: 1, to: To::Log, schema, payload }
+            let contents = Packed { schema: LogPacket::SCHEMA, payload: packet.to_bytes() };
+            Msg { at: Duration::ZERO, source, src: 1, to: To::Log, contents }
         };
         let mut params = ConsoleParams::default();
         let prints = |state: &State, params: &ConsoleParams, source, severity| {
@@ -558,7 +559,7 @@ mod tests {
 
         let sources: Vec<_> = state.tlm.iter().map(|item| item.source).collect();
         assert_eq!(sources, ["a", "b"]);
-        let Message { schema, payload, .. } = &state.tlm[0];
+        let Packed { schema, payload } = &state.tlm[0].contents;
         // n is 0, so it isn't sent.
         assert_eq!(payload[..], [0x08, 1, 0x19, 0, 0, 0, 0, 0, 0, 0x04, 0x40]);
         let values = [Value::Bool(true), Value::Uint(0), Value::Float(2.5)];

@@ -59,7 +59,7 @@ commands! {
 events! {
     pub enum LoraEvent {
         Cmd(LoraCmd),
-        Send(LoraSend) from bus,
+        Send(Msg<LoraSend>) from bus,
         Switched on LoraParams.enabled,
         SettingsChanged on LoraParams.{frequency_khz, bandwidth, spreading_factor, power_dbm},
         /// The radio keeps a packet until it's read, so it needs no thread that waits for one.
@@ -96,7 +96,7 @@ impl Component for Lora {
                     link.queue(text.into_bytes(), origin, &mut ctx);
                 }
                 LoraEvent::Send(send) => {
-                    let LoraSend { data, number } = send.message;
+                    let LoraSend { data, number } = send.contents;
                     link.queue(data, Origin { node: send.src, number }, &mut ctx);
                 }
                 LoraEvent::Switched => link.switch(&mut ctx),

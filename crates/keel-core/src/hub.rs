@@ -22,7 +22,7 @@ use super::channel::Listener;
 use super::clock::{Clock, Time};
 use super::entry::Severity;
 use super::log::Emitter;
-use super::messages::Message;
+use super::messages::Msg;
 use super::system::BUS;
 
 /// How many threads run components, unless `System::threads` says otherwise.
@@ -37,7 +37,7 @@ type Worker = Sender<(usize, Paused)>;
 /// Everything that the hub's thread reacts to.
 pub(super) enum HubMsg {
     /// What a component sent, to a node or only to be recorded.
-    Message(Message),
+    Message(Msg),
     /// A node that hears what's sent to it.
     Attach(Attached),
     /// One of a node's events hears from another sender now.
@@ -142,12 +142,12 @@ impl Hub {
     }
 
     /// Calls `deliver` with everything that anyone sends from now on, until it returns `false`.
-    pub fn listen(&self, deliver: impl Fn(&Message) -> bool + Send + 'static) {
+    pub fn listen(&self, deliver: impl Fn(&Msg) -> bool + Send + 'static) {
         self.send(HubMsg::Listen(Box::new(deliver)));
     }
 
     /// Calls `deliver` with every message that node `id` should hear.
-    pub fn attach(&self, id: NodeId, deliver: impl Fn(&Message) -> bool + Send + 'static) {
+    pub fn attach(&self, id: NodeId, deliver: impl Fn(&Msg) -> bool + Send + 'static) {
         self.send(HubMsg::Attach(Attached { id, from: None, deliver: Box::new(deliver) }));
     }
 
@@ -156,7 +156,7 @@ impl Hub {
         &self,
         id: NodeId,
         from: Following,
-        deliver: impl Fn(&Message) -> bool + Send + 'static,
+        deliver: impl Fn(&Msg) -> bool + Send + 'static,
     ) {
         self.send(HubMsg::Attach(Attached { id, from: Some(from), deliver: Box::new(deliver) }));
     }

@@ -35,7 +35,7 @@ events! {
         PathChanged on SerialParams.path,
         BaudChanged on SerialParams.baud,
         /// Someone sent this port bytes for its device.
-        Write(StreamBytes) to self,
+        Write(Msg<StreamBytes>) to self,
         /// The device sent these bytes.
         Read(Vec<u8>),
         /// Reading failed, for example because the device was unplugged.

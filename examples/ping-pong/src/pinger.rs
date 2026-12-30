@@ -33,7 +33,7 @@ events! {
     pub enum PingerEvent {
         Cmd(PingerCmd),
         IntervalChanged on PingerParams.interval_ms,
-        Pong(PongMsg) from bus,
+        Pong(Msg<PongMsg>) from bus,
         /// Time to send the next automatic ping.
         Tick,
     }
