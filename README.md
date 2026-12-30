@@ -215,6 +215,17 @@ system.shutdown();
 
 The clock starts at 0 and skips to the next timer whenever no component has anything left to do. No timer is late, and everything happens in the same order each time. That's as long as components take the time from `ctx.now()`, and none uses a `Source` or a thread of its own: spawn one that acts like the device instead.
 
+To drive it from outside, such as in a test, send commands and read what everyone sent:
+
+```rust
+let messages = system.tap();
+system.command("pinger", &["send", "5"])?;
+system.run_for(Duration::from_secs(1));
+let lines = messages.try_iter().filter_map(|message| message.decode::<LogPacket>());
+```
+
+Both work without a simulation too, but then nothing says when the command is done.
+
 ## Clock and timer limits
 
 - **Lateness doesn't build up with `start`,** but it does if you use `start_once` again each time. Periods missed entirely are skipped, not sent in a burst, and a warning in the log says how many. So measure time with `ctx.now()` rather than by counting events.

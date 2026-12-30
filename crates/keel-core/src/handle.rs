@@ -1,7 +1,8 @@
 //! Reaching other instances: how features such as params, commands, and health are built.
 
+use std::sync::Arc;
+
 use super::bus::NodeId;
-use super::channel::Deliver;
 use super::commands::{CommandMeta, CommandTable};
 use super::error::Rejected;
 use super::log::{log, Emitter};
@@ -13,10 +14,11 @@ use super::schema::Value;
 pub type Call = Box<dyn FnOnce(&mut Host) + Send>;
 
 /// Parses a command's arguments and sends it; `Ok(false)` if the instance has stopped.
-type ParseAndSend = Box<dyn Fn(&str, &[&str]) -> Result<bool, Rejected> + Send>;
+type ParseAndSend = Arc<dyn Fn(&str, &[&str]) -> Result<bool, Rejected> + Send + Sync>;
 
 /// Reaches one instance, whatever its type. A component that lists `Instance(Handle)` in
 /// `events!` gets one for every other instance.
+#[derive(Clone)]
 pub struct Handle {
     /// The instance's name.
     pub name: &'static str,
@@ -24,7 +26,7 @@ pub struct Handle {
     pub id: NodeId,
     /// What it can be told to do.
     pub commands: &'static [CommandMeta],
-    call: Deliver<Call>,
+    call: Arc<dyn Fn(Call) -> bool + Send + Sync>,
     send: ParseAndSend,
 }
 
@@ -33,24 +35,24 @@ impl Handle {
     pub fn new(
         name: &'static str,
         id: NodeId,
-        call: impl Fn(Call) -> bool + Send + 'static,
+        call: impl Fn(Call) -> bool + Send + Sync + 'static,
     ) -> Self {
         Self {
             name,
             id,
             commands: &[],
-            call: Box::new(call),
-            send: Box::new(|_, _| Ok(false)),
+            call: Arc::new(call),
+            send: Arc::new(|_, _| Ok(false)),
         }
     }
 
     /// Adds the instance's commands; `send` returns `false` if it has stopped.
     pub fn with_commands<C: CommandTable>(
         mut self,
-        send: impl Fn(C) -> bool + Send + 'static,
+        send: impl Fn(C) -> bool + Send + Sync + 'static,
     ) -> Self {
         self.commands = C::CATALOG;
-        self.send = Box::new(move |variant, args| C::parse(variant, args).map(&send));
+        self.send = Arc::new(move |variant, args| C::parse(variant, args).map(&send));
         self
     }
 

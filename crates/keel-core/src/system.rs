@@ -15,9 +15,11 @@ use super::bus::{Following, NodeId, ALL_NODES};
 use super::channel::Deliver;
 use super::clock::{Clock, Time};
 use super::context::{Context, NodeParam};
+use super::error::Rejected;
 use super::events::{Events, FromNode, Subscriptions};
 use super::handle::Handle;
 use super::hub::{Advance, Hub};
+use super::messages::Message;
 use super::params::ParamTable;
 use super::tlm::TlmTable;
 use super::when::When;
@@ -46,11 +48,9 @@ pub const BUS: &str = "bus";
 const RESERVED: [&str; 7] = ["param", "tlm", "help", "quit", "exit", "all", BUS];
 
 struct Instance {
-    name: &'static str,
-    id: NodeId,
+    handle: Handle,
     /// Hears what the others log or that their params are set, so it stops after them.
     outlasts: bool,
-    handle: Box<dyn Fn() -> Handle>,
     quit: Box<dyn Fn()>,
     /// Ends when it has finished.
     finished: Receiver<()>,
@@ -132,7 +132,8 @@ impl System {
         if !events.from_log.is_empty() {
             self.hub.listen(address.listener(events.from_log));
         }
-        self.introduce(name, &address, events.instance);
+        let handle = address.handle(name);
+        self.introduce(&handle, &address, events.instance);
         self.hub.attach(id, address.listener(events.from_bus));
         let nodes = self.attach_nodes(name, &address, events.from_node, &component);
 
@@ -147,12 +148,10 @@ impl System {
             run.await;
         });
 
-        let (own, to) = (address.clone(), address.clone());
+        let to = address.clone();
         self.instances.push(Instance {
-            name,
-            id,
+            handle,
             outlasts,
-            handle: Box::new(move || own.handle(name)),
             quit: Box::new(move || {
                 to.deliver(Mail::Quit);
             }),
@@ -165,17 +164,17 @@ impl System {
     /// event, and it's told about all the others, now and later.
     fn introduce<E: Events>(
         &mut self,
-        name: &'static str,
+        new: &Handle,
         address: &Address<E>,
         event: Option<fn(Handle) -> E>,
     ) {
-        self.reaching.retain(|deliver| deliver(address.handle(name)));
+        self.reaching.retain(|deliver| deliver(new.clone()));
 
         let Some(event) = event else { return };
         let to = address.clone();
         let deliver: Deliver<Handle> = Box::new(move |handle| to.send(event(handle)));
         for other in &self.instances {
-            deliver((other.handle)());
+            deliver(other.handle.clone());
         }
         self.reaching.push(deliver);
     }
@@ -217,7 +216,7 @@ impl System {
             !RESERVED.contains(&name),
             "instance name is reserved: {name}"
         );
-        for other in &self.instances {
+        for Instance { handle: other, .. } in &self.instances {
             assert!(other.name != name, "duplicate instance name: {name}");
             assert!(
                 other.id != id || id == ALL_NODES,
@@ -225,6 +224,26 @@ impl System {
                 other.name
             );
         }
+    }
+
+    /// Sends an instance a command, as an operator would type it: `system.command("pinger", &["send", "5"])`.
+    /// Doesn't wait for the instance to handle it.
+    pub fn command(&self, instance: &str, words: &[&str]) -> Result<(), Rejected> {
+        let found = self.instances.iter().find(|i| i.handle.name == instance);
+        let Some(found) = found else {
+            return Err(Rejected(format!("Unknown instance: {instance}")));
+        };
+        found.handle.command(words)
+    }
+
+    /// Everything that anyone sends from now on, as `Recorded` gives it to a component. After `run_for`,
+    /// `try_iter` gives all that was sent until then.
+    ///
+    /// Messages are kept until they're read. Dropping the `Receiver` ends this.
+    pub fn tap(&self) -> Receiver<Message> {
+        let (tx, messages) = mpsc::channel();
+        self.hub.listen(move |message| tx.send(message.clone()).is_ok());
+        messages
     }
 
     /// Waits until a component calls `Context::quit`.
