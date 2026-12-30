@@ -12,6 +12,7 @@ messages! {
 telemetry! {
     pub struct WifiTlm {
         up: bool, HI "Connected: {up}" => "On the network, with an address",
+        address: String => "Its address there, or the last one it had",
     }
 }
 
@@ -64,6 +65,7 @@ impl Component for Wifi {
                     if let Ok(info) = wifi.sta_netif().get_ip_info() {
                         let address = info.ip.to_string();
                         log!(ctx, HI, "Address: {address}");
+                        tlm!(ctx, address = address.clone());
                         send!(ctx, ALL_NODES, WifiUp { address });
                     }
                 }

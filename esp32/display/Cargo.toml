@@ -1,0 +1,18 @@
+[package]
+name = "display"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+description = "The screen of a Heltec WiFi LoRa 32 V4, as a keel component"
+license-file = "../../LICENSE"
+publish = false
+
+[dependencies]
+embedded-graphics = "0.8"
+esp-idf-svc.workspace = true
+keel-core.workspace = true
+libc.workspace = true
+ssd1306 = "0.10"
+
+[build-dependencies]
+embuild.workspace = true

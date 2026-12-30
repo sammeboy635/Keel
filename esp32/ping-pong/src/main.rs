@@ -4,6 +4,7 @@ use std::thread;
 use std::time::Duration;
 
 use board::{name_threads, Board};
+use display::{Display, ScreenPins};
 use esp_idf_svc::hal::peripherals::Peripherals;
 use esp_idf_svc::sys;
 use keel_core::prelude::*;
@@ -45,6 +46,7 @@ const AUX_PINGER: NodeId = 3;
 const BOARD: NodeId = 4;
 const LORA: NodeId = 5;
 const LORA_PING: NodeId = 6;
+const DISPLAY: NodeId = 7;
 
 fn main() {
     // Must come first, or parts of ESP-IDF that Rust needs can be left out.
@@ -59,9 +61,26 @@ fn main() {
 
     // First, so it doesn't miss anything.
     system.spawn("printer", PRINTER, Printer);
+    let pins = peripherals.pins;
+    let screen = ScreenPins {
+        i2c: peripherals.i2c0,
+        data: pins.gpio17,
+        clock: pins.gpio18,
+        reset: pins.gpio21,
+        power: pins.gpio36,
+    };
+    // `display show 2 lora.rssi_dbm` changes one while it runs.
+    let lines = [
+        "wifi.address",
+        "lora_ping.heard",
+        "lora_ping.answered",
+        "lora_ping.lost_percent",
+        "lora_ping.round_trip_ms",
+        "lora_ping.rssi_here_dbm",
+    ];
+    system.spawn("display", DISPLAY, Display { pins: screen, lines });
     network::spawn(&mut system, peripherals.modem);
     system.spawn("board", BOARD, Board);
-    let pins = peripherals.pins;
     let radio = HeltecV4 {
         spi: peripherals.spi2,
         clock: pins.gpio9,

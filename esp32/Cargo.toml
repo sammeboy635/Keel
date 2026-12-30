@@ -1,11 +1,12 @@
 # Programs for an ESP32-S3, each in its own folder. A workspace of its own, because it needs another
 # compiler and target than the rest of keel.
 [workspace]
-members = ["ping-pong", "latency", "network", "board", "lora"]
+members = ["ping-pong", "latency", "network", "board", "lora", "display"]
 resolver = "3"
 
 [workspace.dependencies]
 board = { path = "board" }
+display = { path = "display" }
 embuild = "0.33"
 esp-idf-svc = "0.54"
 keel-console = { path = "../crates/components/console" }

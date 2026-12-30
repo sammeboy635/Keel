@@ -231,7 +231,7 @@ sequenceDiagram
 
 ## A whole program
 
-[`esp32/ping-pong`](../esp32/ping-pong/src/main.rs) has twelve components on three worker threads. Three of them each have a source, because they wait for connections.
+[`esp32/ping-pong`](../esp32/ping-pong/src/main.rs) has thirteen components on three worker threads. Three of them each have a source, because they wait for connections.
 
 ```mermaid
 flowchart LR
@@ -241,11 +241,11 @@ flowchart LR
         consoles["console_server<br>waits for typed lines"]
     end
 
-    subgraph components ["Twelve components"]
+    subgraph components ["Thirteen components"]
         updater
         log_sender
         console_server
-        others["printer<br>console<br>wifi<br>board<br>lora<br>lora_ping<br>ponger<br>nav_pinger<br>aux_pinger"]
+        others["printer<br>console<br>wifi<br>board<br>lora<br>lora_ping<br>display<br>ponger<br>nav_pinger<br>aux_pinger"]
     end
 
     hub{{"<b>Hub</b><br>a thread: keel-hub"}}
