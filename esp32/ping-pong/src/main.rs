@@ -9,6 +9,7 @@ use esp_idf_svc::sys;
 use keel_core::prelude::*;
 use keel_ping_pong::pinger::{Pinger, PingerCmd, PingerEvent};
 use keel_ping_pong::ponger::{Ponger, PongerCmd, PongerEvent};
+use lora::{AmplifierPins, HeltecV4, Lora};
 
 events! {
     enum PrinterEvent {
@@ -42,6 +43,7 @@ const PONGER: NodeId = 1;
 const NAV_PINGER: NodeId = 2;
 const AUX_PINGER: NodeId = 3;
 const BOARD: NodeId = 4;
+const LORA: NodeId = 5;
 
 fn main() {
     // Must come first, or parts of ESP-IDF that Rust needs can be left out.
@@ -58,6 +60,25 @@ fn main() {
     system.spawn("printer", PRINTER, Printer);
     network::spawn(&mut system, peripherals.modem);
     system.spawn("board", BOARD, Board);
+    let pins = peripherals.pins;
+    let radio = HeltecV4 {
+        spi: peripherals.spi2,
+        clock: pins.gpio9,
+        to_radio: pins.gpio10,
+        from_radio: pins.gpio11,
+        select: pins.gpio8,
+        reset: pins.gpio12,
+        busy: pins.gpio13,
+        dio1: pins.gpio14,
+        amplifier: AmplifierPins {
+            power: pins.gpio7,
+            enable: pins.gpio2,
+            gc1109_transmit: pins.gpio46,
+            kct8103l_transmit: pins.gpio5,
+        },
+    };
+    // Only listens until something tells it to send.
+    system.spawn("lora", LORA, Lora { board: radio });
     let ponger = system.spawn("ponger", PONGER, Ponger);
     // Two instances of one component. Each only gets the pongs to its own pings.
     let nav = system.spawn("nav_pinger", NAV_PINGER, Pinger { ponger: PONGER });

@@ -20,6 +20,7 @@ esp-idf-svc.workspace = true
 keel-core.workspace = true
 keel-ping-pong.workspace = true
 libc.workspace = true
+lora.workspace = true
 network.workspace = true
 
 [build-dependencies]

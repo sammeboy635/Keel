@@ -1,0 +1,16 @@
+[package]
+name = "lora"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+description = "The LoRa radio of a Heltec WiFi LoRa 32 V4, as a keel component"
+license-file = "../../LICENSE"
+publish = false
+
+[dependencies]
+esp-idf-svc.workspace = true
+keel-core.workspace = true
+libc.workspace = true
+
+[build-dependencies]
+embuild.workspace = true
