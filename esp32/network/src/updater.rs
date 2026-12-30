@@ -37,13 +37,13 @@ impl Component for Updater {
     type Params = ();
     type Tlm = ();
 
-    fn run(self, rx: Inbox<Self>, ctx: Context<Self>) {
+    async fn run(self, mut rx: Inbox<Self>, ctx: Context<Self>) {
         let mut ota = match EspOta::new() {
             Ok(ota) => ota,
             Err(error) => return log!(ctx, WARN, "Can't start: {error}"),
         };
         let mut listening = None;
-        for event in rx {
+        while let Some(event) = rx.next().await {
             match event {
                 UpdaterEvent::Online(_) if listening.is_none() => match listen() {
                     Ok(listener) => {

@@ -65,7 +65,7 @@ impl Component for Web {
     type Params = ();
     type Tlm = WebTlm;
 
-    fn run(self, rx: Inbox<Self>, mut ctx: Context<Self>) {
+    async fn run(self, mut rx: Inbox<Self>, mut ctx: Context<Self>) {
         let (listener, port) = match listen(self.port) {
             Ok(listening) => listening,
             Err(error) => {
@@ -79,7 +79,7 @@ impl Component for Web {
         feed.add_instance(ctx.handle(), &ctx);
         let mut viewers: Vec<SyncSender<String>> = Vec::new();
 
-        for event in rx {
+        while let Some(event) = rx.next().await {
             match event {
                 WebEvent::Cmd(WebCmd::Address) => log!(ctx, HI, "{address}"),
                 WebEvent::Instance(handle) => feed.add_instance(handle, &ctx),

@@ -50,13 +50,13 @@ impl Component for Health {
     type Params = ();
     type Tlm = HealthTlm;
 
-    fn run(self, rx: Inbox<Self>, mut ctx: Context<Self>) {
+    async fn run(self, mut rx: Inbox<Self>, mut ctx: Context<Self>) {
         let timer = ctx.timer(|| HealthEvent::Tick);
         timer.start(self.period);
         let (answer, answers) = mpsc::channel();
         let mut watched: Vec<Watched> = Vec::new();
 
-        for event in rx {
+        while let Some(event) = rx.next().await {
             match event {
                 HealthEvent::Instance(handle) => {
                     // Counts as having passed a check, and joins in from the next one.

@@ -72,7 +72,8 @@ impl<E> Clone for Address<E> {
     }
 }
 
-/// An instance's events: `for event in rx`. The loop ends when the system shuts down.
+/// An instance's events: `while let Some(event) = rx.next().await`. The loop ends when the system
+/// shuts down.
 ///
 /// Calls from `Handle`s run on the way, on the component's own thread, so params never
 /// change in the middle of handling an event.
@@ -107,12 +108,10 @@ impl<C: Component> Inbox<C> {
     fn is_current(&self, timer: u32, start: u32) -> bool {
         self.running.borrow().get(&timer) == Some(&start)
     }
-}
 
-impl<C: Component> Iterator for Inbox<C> {
-    type Item = C::Event;
-
-    fn next(&mut self) -> Option<C::Event> {
+    /// The next event, or `None` once the system shuts down. The component's thread sleeps until
+    /// there is one.
+    pub async fn next(&mut self) -> Option<C::Event> {
         loop {
             if let Some(event) = self.next.pop_front() {
                 return Some(event);

@@ -31,8 +31,8 @@ impl Component for Idle {
     type Params = ();
     type Tlm = ();
 
-    fn run(self, rx: Inbox<Self>, _ctx: Context<Self>) {
-        for _ in rx {}
+    async fn run(self, mut rx: Inbox<Self>, _ctx: Context<Self>) {
+        while rx.next().await.is_some() {}
     }
 }
 
@@ -44,8 +44,8 @@ impl Component for Listener {
     type Params = ();
     type Tlm = ();
 
-    fn run(self, rx: Inbox<Self>, _ctx: Context<Self>) {
-        for event in rx {
+    async fn run(self, mut rx: Inbox<Self>, _ctx: Context<Self>) {
+        while let Some(event) = rx.next().await {
             if let WorkerEvent::Recorded(message) = event {
                 if let Some(line) = message.decode::<LogPacket>() {
                     let _ = self.0.send(line);
@@ -122,10 +122,10 @@ impl Component for Metronome {
     type Params = ();
     type Tlm = ();
 
-    fn run(self, rx: Inbox<Self>, ctx: Context<Self>) {
+    async fn run(self, mut rx: Inbox<Self>, ctx: Context<Self>) {
         let timer = ctx.timer(|| WorkerEvent::Tick);
         timer.start(Duration::from_secs(10));
-        for event in rx {
+        while let Some(event) = rx.next().await {
             if let WorkerEvent::Tick = event {
                 log!(ctx, DIAG, "Tick");
                 let _ = self.0.send(ctx.now_us());
@@ -197,7 +197,7 @@ impl Component for Changer {
     type Params = ();
     type Tlm = ();
 
-    fn run(self, rx: Inbox<Self>, ctx: Context<Self>) {
+    async fn run(self, mut rx: Inbox<Self>, ctx: Context<Self>) {
         let timer = |name| {
             let timer = ctx.timer(move || TimerEvent::Fired(name));
             timer.start_once(Duration::from_millis(1));
@@ -218,7 +218,7 @@ impl Component for Changer {
         revived.reset();
         let end = ctx.timer(|| TimerEvent::End);
         end.start_once(Duration::from_millis(100));
-        for event in rx {
+        while let Some(event) = rx.next().await {
             match event {
                 TimerEvent::Fired(name) => drop(self.0.send(name)),
                 TimerEvent::End => return,
@@ -247,7 +247,7 @@ impl Component for Watchdog {
     type Params = ();
     type Tlm = ();
 
-    fn run(self, rx: Inbox<Self>, ctx: Context<Self>) {
+    async fn run(self, mut rx: Inbox<Self>, ctx: Context<Self>) {
         let start_us = ctx.now_us();
         let silence = ctx.timer(|| WorkerEvent::Tick);
         silence.start_once(Duration::from_millis(200));
@@ -255,7 +255,7 @@ impl Component for Watchdog {
             thread::sleep(Duration::from_millis(100));
             silence.reset();
         }
-        for event in rx {
+        while let Some(event) = rx.next().await {
             if let WorkerEvent::Tick = event {
                 let _ = self.0.send(ctx.now_us().since(start_us));
             }
@@ -281,14 +281,14 @@ impl Component for Player {
     type Params = ();
     type Tlm = ();
 
-    fn run(self, rx: Inbox<Self>, ctx: Context<Self>) {
+    async fn run(self, mut rx: Inbox<Self>, ctx: Context<Self>) {
         let sequence = ctx.sequence();
         sequence.start(timetable! {
             60 ms => TimerEvent::Fired("replace"),
             0 ms => TimerEvent::Fired("first"),
             60 ms => TimerEvent::Fired("never"),
         });
-        for event in rx {
+        while let Some(event) = rx.next().await {
             match event {
                 TimerEvent::Fired(name) => {
                     let _ = self.0.send((name, ctx.now_us()));
@@ -338,9 +338,9 @@ impl Component for Puppet {
     type Params = ();
     type Tlm = ();
 
-    fn run(self, rx: Inbox<Self>, ctx: Context<Self>) {
+    async fn run(self, mut rx: Inbox<Self>, ctx: Context<Self>) {
         let _ = self.0.send((ctx.bus.clone(), ctx.log.clone()));
-        for _ in rx {}
+        while rx.next().await.is_some() {}
     }
 }
 
@@ -380,9 +380,9 @@ impl Component for Follower {
     type Params = FollowerParams;
     type Tlm = ();
 
-    fn run(self, rx: Inbox<Self>, ctx: Context<Self>) {
+    async fn run(self, mut rx: Inbox<Self>, ctx: Context<Self>) {
         let _ = self.handle.send(ctx.handle());
-        for event in rx {
+        while let Some(event) = rx.next().await {
             let _ = self.heard.send(match event {
                 FollowerEvent::Chosen(note) => ("chosen", note.src, note.n),
                 FollowerEvent::Fixed(note) => ("fixed", note.src, note.n),
@@ -449,9 +449,9 @@ impl Component for Pacer {
     type Params = PacerParams;
     type Tlm = ();
 
-    fn run(self, rx: Inbox<Self>, ctx: Context<Self>) {
+    async fn run(self, mut rx: Inbox<Self>, ctx: Context<Self>) {
         let _ = self.handle.send(ctx.handle());
-        for event in rx {
+        while let Some(event) = rx.next().await {
             let _ = self.heard.send(match event {
                 PacerEvent::Tick => "tick",
                 PacerEvent::Changed => "changed",
@@ -495,8 +495,8 @@ impl Component for Auditor {
     type Params = ();
     type Tlm = ();
 
-    fn run(self, rx: Inbox<Self>, _ctx: Context<Self>) {
-        for event in rx {
+    async fn run(self, mut rx: Inbox<Self>, _ctx: Context<Self>) {
+        while let Some(event) = rx.next().await {
             let _ = self.0.send(match event {
                 AuditorEvent::Line(line) => format!("{} logged {}", line.source, line.message.message),
                 AuditorEvent::Sent(note) => format!("{} sent {}", note.source, note.n),

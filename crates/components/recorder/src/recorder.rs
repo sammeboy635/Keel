@@ -63,14 +63,14 @@ impl Component for Recorder {
     type Params = RecorderParams;
     type Tlm = RecorderTlm;
 
-    fn run(self, rx: Inbox<Self>, mut ctx: Context<Self>) {
+    async fn run(self, mut rx: Inbox<Self>, mut ctx: Context<Self>) {
         // The last telemetry from each instance, so that a new file starts complete.
         let mut latest: Vec<Message> = Vec::new();
         let mut recording = None;
         // Everything so far, until it's decided whether to record it.
         let mut held = Some(Vec::new());
 
-        for event in rx {
+        while let Some(event) = rx.next().await {
             let result = match event {
                 RecorderEvent::Begin => {
                     if let Some(held) = held.take().filter(|_| ctx.params().enabled) {

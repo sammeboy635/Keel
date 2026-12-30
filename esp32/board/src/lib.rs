@@ -43,9 +43,9 @@ impl Component for Board {
     type Params = BoardParams;
     type Tlm = BoardTlm;
 
-    fn run(self, rx: Inbox<Self>, mut ctx: Context<Self>) {
+    async fn run(self, mut rx: Inbox<Self>, mut ctx: Context<Self>) {
         let mut last = Idle::now();
-        for event in rx {
+        while let Some(event) = rx.next().await {
             match event {
                 BoardEvent::Measure => {
                     let now = Idle::now();

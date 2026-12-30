@@ -47,12 +47,12 @@ impl Component for LogSender {
     type Params = ();
     type Tlm = ();
 
-    fn run(self, rx: Inbox<Self>, ctx: Context<Self>) {
+    async fn run(self, mut rx: Inbox<Self>, ctx: Context<Self>) {
         let mut listening = None;
         let mut reader: Option<Reader> = None;
         let mut kept: VecDeque<(u32, String)> = VecDeque::new();
         let mut count = 0;
-        for event in rx {
+        while let Some(event) = rx.next().await {
             // A reader that can't be reached is dropped without a word: a log line about it would
             // come back here.
             match event {

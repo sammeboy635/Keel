@@ -61,8 +61,8 @@ impl Component for Tuner {
     type Params = ();
     type Tlm = ();
 
-    fn run(self, rx: Inbox<Self>, _ctx: Context<Self>) {
-        for event in rx {
+    async fn run(self, mut rx: Inbox<Self>, _ctx: Context<Self>) {
+        while let Some(event) = rx.next().await {
             let TunerEvent::Instance(instance) = event;
             instance.call(|host| {
                 let _ = host.set_param("interval_ms", Some("5"));
@@ -87,8 +87,8 @@ impl Component for Tuned {
     type Params = PingerParams;
     type Tlm = ();
 
-    fn run(self, rx: Inbox<Self>, _ctx: Context<Self>) {
-        for event in rx {
+    async fn run(self, mut rx: Inbox<Self>, _ctx: Context<Self>) {
+        while let Some(event) = rx.next().await {
             let name = match event {
                 TunedEvent::IntervalChanged => "interval_ms",
                 TunedEvent::MaxPingsChanged => "max_pings",

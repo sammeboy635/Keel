@@ -23,7 +23,7 @@ flowchart TD
     own["<b>Straight to it</b><br>its timers<br>its sources, such as serial<br>commands<br>its own param changes"] --> inbox
     %% Not drawn: keeps the box below the threads, clear of the other arrows.
     log ~~~ own
-    inbox --> run["for event in rx"]
+    inbox --> run["rx.next().await"]
 ```
 
 If the answer is no, the component stays asleep. `Msg(Message)` says yes to every message sent to it on the bus, and `Recorded(Message)` to everything in the log.

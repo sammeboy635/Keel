@@ -32,10 +32,10 @@ impl Component for Probe {
     type Params = PingerParams;
     type Tlm = ();
 
-    fn run(self, rx: Inbox<Self>, ctx: Context<Self>) {
+    async fn run(self, mut rx: Inbox<Self>, ctx: Context<Self>) {
         let ping = PingMsg { timestamp_us: Micros(1), count: self.count };
         assert!(send!(ctx, self.dst, ping));
-        for event in rx {
+        while let Some(event) = rx.next().await {
             if let PingerEvent::Pong(pong) = event {
                 self.result.send((pong.src, pong.count)).unwrap();
             }

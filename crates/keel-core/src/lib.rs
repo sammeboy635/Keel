@@ -42,8 +42,8 @@
 //!     type Params = CounterParams;
 //!     type Tlm = CounterTlm;
 //!
-//!     fn run(self, rx: Inbox<Self>, mut ctx: Context<Self>) {
-//!         for event in rx {
+//!     async fn run(self, mut rx: Inbox<Self>, mut ctx: Context<Self>) {
+//!         while let Some(event) = rx.next().await {
 //!             match event {
 //!                 CounterEvent::Cmd(CounterCmd::Reset) => tlm!(ctx, count = 0),
 //!                 CounterEvent::Tick => {
@@ -71,8 +71,8 @@
 //!     type Params = ();
 //!     type Tlm = ();
 //!
-//!     fn run(self, rx: Inbox<Self>, _ctx: Context<Self>) {
-//!         for event in rx {
+//!     async fn run(self, mut rx: Inbox<Self>, _ctx: Context<Self>) {
+//!         while let Some(event) = rx.next().await {
 //!             match event {
 //!                 PrinterEvent::Recorded(message) => {
 //!                     if let Some(line) = message.decode::<LogPacket>() {

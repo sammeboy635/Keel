@@ -63,10 +63,10 @@ impl Component for Septentrio {
     type Params = SeptentrioParams;
     type Tlm = SeptentrioTlm;
 
-    fn run(self, rx: Inbox<Self>, mut ctx: Context<Self>) {
+    async fn run(self, mut rx: Inbox<Self>, mut ctx: Context<Self>) {
         let mut link = SerialLink::new();
 
-        for event in rx {
+        while let Some(event) = rx.next().await {
             match event {
                 SeptentrioEvent::Block(block) => {
                     if link.received(ctx.now_us()) {

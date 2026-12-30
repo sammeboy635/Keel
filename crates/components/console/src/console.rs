@@ -1,5 +1,5 @@
 use std::io::{self, Write};
-use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::Duration;
 
@@ -52,6 +52,8 @@ events! {
         Params((&'static str, Vec<ParamInfo>)),
         /// Someone typed a line; see `run`.
         Line((String, Sender<Answer>)),
+        /// The terminal can't be read any more.
+        Stopped,
         /// Time to print telemetry.
         PrintTlm every ConsoleParams.tlm_ms ms,
     }
@@ -77,16 +79,13 @@ impl Component for Console {
     type Params = ConsoleParams;
     type Tlm = ();
 
-    fn run(self, rx: Inbox<Self>, ctx: Context<Self>) {
-        if let Some(prompt) = self.prompt {
-            // Reading the terminal blocks, so it gets its own thread and sends lines here as events.
-            let console = ctx.address();
-            thread::spawn(move || terminal(prompt, &console));
-        }
+    async fn run(self, mut rx: Inbox<Self>, ctx: Context<Self>) {
+        let _terminal =
+            self.prompt.map(|prompt| ctx.source(read_lines(prompt), ConsoleEvent::Stopped));
         let mut state = State::new(self.keep);
         state.add(ctx.handle(), &ctx);
 
-        for event in rx {
+        while let Some(event) = rx.next().await {
             match event {
                 ConsoleEvent::Instance(handle) => state.add(handle, &ctx),
                 ConsoleEvent::Params((name, params)) => {
@@ -106,6 +105,7 @@ impl Component for Console {
                     let words: Vec<&str> = line.split_whitespace().collect();
                     state.answer(&words, reply, &ctx);
                 }
+                ConsoleEvent::Stopped => ctx.quit(),
                 ConsoleEvent::Cmd(ConsoleCmd::Mute { instance }) => {
                     if instance == BUS || state.find(&instance).is_some() {
                         state.muted.push(instance);
@@ -127,6 +127,10 @@ impl Component for Console {
 pub fn run(console: &Address<ConsoleEvent>, line: &str) -> Answer {
     let (reply, answer) = mpsc::channel();
     console.send(ConsoleEvent::Line((line.to_string(), reply)));
+    wait(&answer)
+}
+
+fn wait(answer: &Receiver<Answer>) -> Answer {
     answer.recv_timeout(TIMEOUT).unwrap_or_else(|error| {
         let text = match error {
             RecvTimeoutError::Timeout => "No answer yet, but it may still happen",
@@ -136,24 +140,32 @@ pub fn run(console: &Address<ConsoleEvent>, line: &str) -> Answer {
     })
 }
 
-/// Runs what's typed in the terminal, until `quit` or the end of the input.
-fn terminal(prompt: &str, console: &Address<ConsoleEvent>) {
+/// Waits for the next line typed in the terminal each time it's called, after printing the answer
+/// to the last one. The end of the input counts as `quit`.
+fn read_lines(prompt: &'static str) -> impl FnMut() -> io::Result<ConsoleEvent> {
     println!("{prompt} ready. Type 'help' for commands.");
-    loop {
+    let mut asked: Option<(String, Receiver<Answer>)> = None;
+    move || {
+        if let Some((line, answer)) = asked.take() {
+            match wait(&answer) {
+                Ok(text) if text.is_empty() => {}
+                Ok(text) => println!("{text}"),
+                Err(error) => println!("{error}"),
+            }
+            // The program is stopping, so don't ask for another line.
+            while is_quit(line.trim()) {
+                thread::park();
+            }
+        }
         print!("{prompt}> ");
         let _ = io::stdout().flush();
         let mut line = String::new();
-        if !matches!(io::stdin().read_line(&mut line), Ok(n) if n > 0) {
+        if io::stdin().read_line(&mut line)? == 0 {
             line = "quit".to_string();
         }
-        match run(console, &line) {
-            Ok(answer) if answer.is_empty() => {}
-            Ok(answer) => println!("{answer}"),
-            Err(error) => println!("{error}"),
-        }
-        if is_quit(line.trim()) {
-            return;
-        }
+        let (reply, answer) = mpsc::channel();
+        asked = Some((line.clone(), answer));
+        Ok(ConsoleEvent::Line((line, reply)))
     }
 }
 

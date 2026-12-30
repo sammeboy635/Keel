@@ -44,7 +44,7 @@ impl Component for Saver {
     type Params = ();
     type Tlm = SaverTlm;
 
-    fn run(self, rx: Inbox<Self>, mut ctx: Context<Self>) {
+    async fn run(self, mut rx: Inbox<Self>, mut ctx: Context<Self>) {
         let mut values = match load(&self.path) {
             Ok(values) => values,
             Err(error) => {
@@ -55,7 +55,7 @@ impl Component for Saver {
         tlm!(ctx, saved = values.len() as u32);
         let mut instances = Vec::new();
 
-        for event in rx {
+        while let Some(event) = rx.next().await {
             match event {
                 SaverEvent::Instance(handle) => {
                     restore(&handle, &values);

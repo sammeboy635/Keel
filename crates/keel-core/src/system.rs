@@ -7,9 +7,12 @@
 use std::any::TypeId;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
+use std::future::Future;
 use std::io;
+use std::pin::pin;
 use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::task::{self, Waker};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -37,7 +40,10 @@ pub trait Component: Sized + Send + 'static {
     type Tlm: TlmTable;
 
     /// Runs on its own thread. Return when `rx` ends; anything after the loop is cleanup.
-    fn run(self, rx: Inbox<Self>, ctx: Context<Self>);
+    ///
+    /// Write it as `async fn run(self, mut rx: Inbox<Self>, ctx: Context<Self>)`, and await nothing but
+    /// `rx.next()`.
+    fn run(self, rx: Inbox<Self>, ctx: Context<Self>) -> impl Future<Output = ()>;
 }
 
 /// What a running instance gets from the system.
@@ -318,7 +324,7 @@ impl System {
                 }));
             }
             inbox.update_watching();
-            component.run(inbox, ctx);
+            finish(component.run(inbox, ctx));
         };
         let thread = thread::Builder::new().name(name.to_string()).spawn(run);
         let (own, to) = (address.clone(), address.clone());
@@ -377,6 +383,13 @@ impl System {
         self.bus.stop();
         self.log.stop();
     }
+}
+
+/// Runs a component's `run`. Waiting in `rx.next()` puts the thread to sleep instead of pausing the
+/// future, so it's done the first time it's polled.
+fn finish(run: impl Future<Output = ()>) {
+    let done = pin!(run).poll(&mut task::Context::from_waker(Waker::noop()));
+    assert!(done.is_ready(), "a component can only await `rx.next()`");
 }
 
 fn stop(instances: Vec<Instance>) {

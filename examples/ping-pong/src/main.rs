@@ -21,8 +21,8 @@ impl Component for Printer {
     type Params = ();
     type Tlm = ();
 
-    fn run(self, rx: Inbox<Self>, _ctx: Context<Self>) {
-        for event in rx {
+    async fn run(self, mut rx: Inbox<Self>, _ctx: Context<Self>) {
+        while let Some(event) = rx.next().await {
             match event {
                 PrinterEvent::Line(line) => {
                     let LogPacket { timestamp_us, severity, module, message, .. } = line.message;

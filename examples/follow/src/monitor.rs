@@ -19,9 +19,9 @@ impl Component for Monitor {
     type Params = ();
     type Tlm = ();
 
-    fn run(self, rx: Inbox<Self>, ctx: Context<Self>) {
+    async fn run(self, mut rx: Inbox<Self>, ctx: Context<Self>) {
         let mut heard = 0;
-        for event in rx {
+        while let Some(event) = rx.next().await {
             match event {
                 MonitorEvent::Position(_) => heard += 1,
             }

@@ -33,9 +33,9 @@ impl Component for Operator {
     type Params = ();
     type Tlm = ();
 
-    fn run(self, rx: Inbox<Self>, _ctx: Context<Self>) {
+    async fn run(self, mut rx: Inbox<Self>, _ctx: Context<Self>) {
         let mut handles = Vec::new();
-        for event in rx {
+        while let Some(event) = rx.next().await {
             match event {
                 OperatorEvent::Instance(handle) => handles.push(handle),
                 OperatorEvent::SlowDown => {
@@ -73,8 +73,8 @@ impl Component for Printer {
     type Params = ();
     type Tlm = ();
 
-    fn run(self, rx: Inbox<Self>, _ctx: Context<Self>) {
-        for event in rx {
+    async fn run(self, mut rx: Inbox<Self>, _ctx: Context<Self>) {
+        while let Some(event) = rx.next().await {
             match event {
                 PrinterEvent::Line(line) => {
                     let LogPacket { timestamp_us, severity, module, message, .. } = line.message;

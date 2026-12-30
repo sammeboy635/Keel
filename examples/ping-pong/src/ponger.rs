@@ -36,8 +36,8 @@ impl Component for Ponger {
     type Params = PongerParams;
     type Tlm = PongerTlm;
 
-    fn run(self, rx: Inbox<Self>, mut ctx: Context<Self>) {
-        for event in rx {
+    async fn run(self, mut rx: Inbox<Self>, mut ctx: Context<Self>) {
+        while let Some(event) = rx.next().await {
             match event {
                 PongerEvent::Cmd(PongerCmd::Start) => {
                     tlm!(ctx, active = true);

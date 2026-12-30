@@ -31,9 +31,9 @@ impl Component for ConsoleServer {
     type Params = ();
     type Tlm = ();
 
-    fn run(self, rx: Inbox<Self>, ctx: Context<Self>) {
+    async fn run(self, mut rx: Inbox<Self>, ctx: Context<Self>) {
         let mut listening = None;
-        for event in rx {
+        while let Some(event) = rx.next().await {
             match event {
                 ConsoleServerEvent::Online(_) if listening.is_none() => {
                     match TcpListener::bind((Ipv4Addr::UNSPECIFIED, remote::PORT)) {

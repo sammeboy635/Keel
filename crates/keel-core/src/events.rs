@@ -1,4 +1,4 @@
-//! What a component reacts to: the items of its `for event in rx` loop.
+//! What a component reacts to: what `rx.next().await` gives it.
 
 use std::any::Any;
 

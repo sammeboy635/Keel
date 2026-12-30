@@ -91,10 +91,10 @@ impl Component for Iim {
     type Params = IimParams;
     type Tlm = IimTlm;
 
-    fn run(self, rx: Inbox<Self>, mut ctx: Context<Self>) {
+    async fn run(self, mut rx: Inbox<Self>, mut ctx: Context<Self>) {
         let mut state = IimState::new(&ctx);
 
-        for event in rx {
+        while let Some(event) = rx.next().await {
             match event {
                 IimEvent::Packet(packet) => state.packet(packet, &mut ctx),
                 IimEvent::Check => state.check(&mut ctx),

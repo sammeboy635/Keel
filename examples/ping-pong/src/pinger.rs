@@ -61,11 +61,11 @@ impl Component for Pinger {
     type Params = PingerParams;
     type Tlm = PingerTlm;
 
-    fn run(self, rx: Inbox<Self>, mut ctx: Context<Self>) {
+    async fn run(self, mut rx: Inbox<Self>, mut ctx: Context<Self>) {
         let timer = ctx.timer(|| PingerEvent::Tick);
         let mut next_count = 0u32;
 
-        for event in rx {
+        while let Some(event) = rx.next().await {
             match event {
                 PingerEvent::Cmd(PingerCmd::Start) => {
                     timer.start(Duration::from_millis(ctx.params().interval_ms.into()));
