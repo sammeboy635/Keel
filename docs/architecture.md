@@ -232,7 +232,7 @@ sequenceDiagram
 
 ## A whole program
 
-[`esp32/ping-pong`](../esp32/ping-pong/src/main.rs) has thirteen components on three worker threads. Three of them each have a source, because they wait for connections.
+[`esp32/ping-pong`](../esp32/ping-pong/src/main.rs) has thirteen components on three worker threads. Four of them each have a source. Three wait for connections, and `lora` waits for its radio.
 
 ```mermaid
 flowchart LR
@@ -240,13 +240,15 @@ flowchart LR
         uploads["uploads<br>receives a new program"]
         readers["log_readers<br>waits for someone to read the log"]
         consoles["console_server<br>waits for typed lines"]
+        radio["lora_radio<br>waits for the radio's pin"]
     end
 
     subgraph components ["Thirteen components"]
         updater
         log_sender
         console_server
-        others["saver<br>console<br>wifi<br>board<br>lora<br>lora_ping<br>display<br>ponger<br>nav_pinger<br>aux_pinger"]
+        lora
+        others["saver<br>console<br>wifi<br>board<br>lora_ping<br>display<br>ponger<br>nav_pinger<br>aux_pinger"]
     end
 
     hub{{"<b>Hub</b><br>a thread: keel-hub"}}
@@ -255,11 +257,12 @@ flowchart LR
     uploads --> updater
     readers --> log_sender
     consoles --> console_server
+    radio --> lora
     components <-- "wait here, and send<br>through here" --> hub
     hub <-- "run here, up to<br>three at a time" --> workers
 ```
 
-That's seven threads for keel, each with an 8 KB stack, besides the ones that ESP-IDF starts. `board threads` in the console lists them all, with how much of its stack each has used.
+That's eight threads for keel, each with an 8 KB stack, besides the ones that ESP-IDF starts. `board threads` in the console lists them all, with how much of its stack each has used.
 
 ## In the code
 

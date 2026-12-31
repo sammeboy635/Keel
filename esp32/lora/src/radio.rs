@@ -12,6 +12,7 @@ use esp_idf_svc::hal::gpio::{
 use esp_idf_svc::hal::spi::{
     Operation, SpiConfig, SpiDeviceDriver, SpiDriver, SpiDriverConfig, SPI2,
 };
+use esp_idf_svc::hal::task::block_on;
 use esp_idf_svc::hal::units::FromValueType;
 use esp_idf_svc::sys::EspError;
 
@@ -117,7 +118,7 @@ impl From<EspError> for Error {
     }
 }
 
-type Result<T> = std::result::Result<T, Error>;
+type Result<T, E = Error> = std::result::Result<T, E>;
 
 /// The radio of a Heltec WiFi LoRa 32 V4: what it's connected to.
 pub struct HeltecV4 {
@@ -187,20 +188,32 @@ pub struct Packet {
     pub snr_db: f64,
 }
 
+/// The chip's DIO1, which is high while it has an event for us. Apart from the `Radio`, so that a thread
+/// can wait for it.
+pub struct EventPin(PinDriver<'static, Input>);
+
+impl EventPin {
+    /// Waits for the next event. The one before it lasts until `outcome` has read it.
+    pub fn wait(&mut self) -> Result<(), EspError> {
+        block_on(async {
+            self.0.wait_for_low().await?;
+            self.0.wait_for_high().await
+        })
+    }
+}
+
 /// It does one thing at a time: `listen` or `send`. Neither waits. `outcome` says what came of it.
 pub struct Radio {
     spi: SpiDeviceDriver<'static, SpiDriver<'static>>,
     reset: PinDriver<'static, Output>,
     /// High while the chip can't take a command.
     busy: PinDriver<'static, Input>,
-    /// High while it has an event for us.
-    dio1: PinDriver<'static, Input>,
     amplifier: Amplifier,
 }
 
 impl Radio {
     /// Takes the pins. The chip does nothing until `start`.
-    pub fn new(board: HeltecV4) -> Result<Self> {
+    pub fn new(board: HeltecV4) -> Result<(Self, EventPin)> {
         let spi = SpiDeviceDriver::new_single(
             board.spi,
             board.clock,
@@ -210,13 +223,15 @@ impl Radio {
             &SpiDriverConfig::new(),
             &SpiConfig::new().baudrate(8.MHz().into()),
         )?;
-        Ok(Self {
+        // Pulled down, so that it's low while the chip is off.
+        let event_pin = EventPin(PinDriver::input(board.dio1, Pull::Down)?);
+        let radio = Self {
             spi,
             reset: PinDriver::output(board.reset)?,
             busy: PinDriver::input(board.busy, Pull::Floating)?,
-            dio1: PinDriver::input(board.dio1, Pull::Floating)?,
             amplifier: Amplifier::new(board.amplifier)?,
-        })
+        };
+        Ok((radio, event_pin))
     }
 
     pub fn amplifier(&self) -> Kind {
@@ -337,9 +352,6 @@ impl Radio {
 
     /// What happened since the last time, if anything did. After `Sent` or `NotSent` it's idle.
     pub fn outcome(&mut self) -> Result<Option<Outcome>> {
-        if self.dio1.is_low() {
-            return Ok(None);
-        }
         let [high, low] = self.query(&[command::GET_EVENTS, 0])?;
         let events = u16::from_be_bytes([high, low]);
         // Only these, so one that comes now isn't lost.

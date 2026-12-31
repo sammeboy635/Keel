@@ -1,6 +1,7 @@
 //! The component: what it sends, receives and can be told, and its loop.
 
 use std::collections::VecDeque;
+use std::io;
 use std::time::Duration;
 
 use keel_core::prelude::*;
@@ -22,7 +23,7 @@ messages! {
     /// Tells whoever sent a `LoraSend` what became of it: `ok` once the packet is out, which doesn't
     /// mean that anyone received it. Otherwise it won't be sent.
     ///
-    /// `air_time_us` is how long sending took, up to 10 ms too much.
+    /// `air_time_us` is how long sending took, and the moment until `lora` noticed.
     112 LoraSent { 1 number: u32, 2 ok: bool, 3 air_time_us: Duration }
 }
 
@@ -62,8 +63,10 @@ events! {
         Send(Msg<LoraSend>) from bus,
         Switched on LoraParams.enabled,
         SettingsChanged on LoraParams.{frequency_khz, bandwidth, spreading_factor, power_dbm},
-        /// The radio keeps a packet until it's read, so it needs no thread that waits for one.
-        Check every 10 ms,
+        /// The radio received something, or is done sending.
+        Radio,
+        /// The thread that waits for the radio failed.
+        Stopped,
         /// Starts the radio again if it failed.
         Retry every 10 s,
     }
@@ -80,13 +83,16 @@ impl Component for Lora {
     type Tlm = LoraTlm;
 
     async fn run(self, mut ctx: Context<Self>) {
-        let radio = match Radio::new(self.board) {
-            Ok(radio) => radio,
+        let (radio, mut event_pin) = match Radio::new(self.board) {
+            Ok(both) => both,
             Err(error) => return log!(ctx, WARN, "Can't use the radio: {error}"),
         };
         log!(ctx, HI, "The amplifier is a {}", radio.amplifier());
         let mut link =
             Link { radio, waiting: VecDeque::new(), sending: None, settings_changed: false };
+        board::name_threads(c"lora_radio");
+        let wait = move || event_pin.wait().map(|()| LoraEvent::Radio).map_err(io::Error::other);
+        let _source = ctx.source(wait, LoraEvent::Stopped);
         link.switch(&mut ctx);
 
         while let Some(event) = ctx.next().await {
@@ -101,13 +107,14 @@ impl Component for Lora {
                 }
                 LoraEvent::Switched => link.switch(&mut ctx),
                 LoraEvent::SettingsChanged => link.settings_changed = true,
-                LoraEvent::Check if ctx.tlm.working => {
-                    if let Err(error) = link.check(&mut ctx) {
-                        link.failed(error, &mut ctx);
-                    }
-                }
                 LoraEvent::Retry if ctx.params().enabled => link.switch(&mut ctx),
-                LoraEvent::Check | LoraEvent::Retry => {}
+                LoraEvent::Radio | LoraEvent::Stopped | LoraEvent::Retry => {}
+            }
+            // Any of these can mean that the radio has something for us, or something new to do.
+            if ctx.tlm.working {
+                if let Err(error) = link.check(&mut ctx) {
+                    link.failed(error, &mut ctx);
+                }
             }
         }
     }
@@ -195,24 +202,25 @@ impl Link {
 
     /// Handles what the radio did, then gives it the next thing to do.
     fn check(&mut self, ctx: &mut Context<Lora>) -> Result<(), Error> {
-        match self.radio.outcome()? {
-            Some(Outcome::Received(packet)) => publish(packet, ctx),
-            Some(Outcome::Damaged) => tlm!(ctx, damaged += 1),
-            Some(Outcome::Sent) => {
-                if let Some(Sending { origin, since }) = self.sending.take() {
-                    tlm!(ctx, sent += 1);
-                    report(origin, true, ctx.now() - since, ctx);
+        while let Some(outcome) = self.radio.outcome()? {
+            match outcome {
+                Outcome::Received(packet) => publish(packet, ctx),
+                Outcome::Damaged => tlm!(ctx, damaged += 1),
+                Outcome::Sent => {
+                    if let Some(Sending { origin, since }) = self.sending.take() {
+                        tlm!(ctx, sent += 1);
+                        report(origin, true, ctx.now() - since, ctx);
+                    }
+                    self.radio.listen()?;
                 }
-                self.radio.listen()?;
-            }
-            Some(Outcome::NotSent) => {
-                log!(ctx, WARN, "The radio didn't finish sending a packet");
-                if let Some(sending) = self.sending.take() {
-                    dropped(sending.origin, ctx);
+                Outcome::NotSent => {
+                    log!(ctx, WARN, "The radio didn't finish sending a packet");
+                    if let Some(sending) = self.sending.take() {
+                        dropped(sending.origin, ctx);
+                    }
+                    self.radio.listen()?;
                 }
-                self.radio.listen()?;
             }
-            None => {}
         }
         if self.sending.is_some() {
             return Ok(());
