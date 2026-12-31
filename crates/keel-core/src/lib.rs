@@ -114,7 +114,6 @@
 
 pub mod address;
 pub mod bus;
-mod channel;
 pub mod clock;
 pub mod commands;
 pub mod context;

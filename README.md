@@ -177,7 +177,7 @@ A feature is an ordinary component. What it lists in `events!` decides what it c
 | `Changed(Msg<ParamChange>) from all` | every param change, in any component | [saver](crates/components/saver/src/saver.rs) |
 | `Instance(Handle)` | a handle to every other instance | [health](crates/components/health/src/health.rs), [saver](crates/components/saver/src/saver.rs), [console](crates/components/console/src/console.rs), [web](examples/demo/src/web.rs) |
 
-`handle.call(|host| ...)` runs a function as that instance, between its events, where it can read and set params (`host.params`, `host.set_param`). It returns `false` if the instance has stopped. `handle.command(&ctx.bus, &["send", "5"])` sends it a command, as if typed; `handle.commands` lists them. Neither waits, so a hung component can't hang the feature too. The components being reached need no code for any of this.
+`handle.command(&ctx.bus, &["send", "5"])` sends the instance a command, as if typed, and `handle.commands` lists them. `handle.set_param(&ctx.bus, "interval_ms", Some("5"))` sets a param, or resets it with `None`. Both check what they're given first, and fail if it's wrong or the instance has stopped. What they send is an ordinary message to its ID. `handle.ask_params(|params| ...)` gets its params, once it's between two events. None of these wait, so a hung component can't hang the feature too. The components being reached need no code for any of this.
 
 ## Timers and sequences
 

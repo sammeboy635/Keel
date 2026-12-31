@@ -58,7 +58,7 @@ impl<S: Store> Component for Saver<S> {
         while let Some(event) = ctx.next().await {
             match event {
                 SaverEvent::Instance(handle) => {
-                    restore(&handle, &values);
+                    restore(&handle, &values, &ctx);
                     instances.push(handle.name);
                     continue;
                 }
@@ -85,7 +85,7 @@ impl<S: Store> Component for Saver<S> {
 }
 
 /// Sets the instance's params to their saved values.
-fn restore(handle: &Handle, values: &Values) {
+fn restore<S: Store>(handle: &Handle, values: &Values, ctx: &Context<Saver<S>>) {
     for (path, value) in values {
         let Some((instance, name)) = path.split_once('.') else {
             continue;
@@ -93,12 +93,9 @@ fn restore(handle: &Handle, values: &Values) {
         if instance != handle.name {
             continue;
         }
-        let (name, value) = (name.to_string(), value.clone());
-        handle.call(move |host| {
-            if let Err(error) = host.set_param(&name, Some(&value)) {
-                log!(host, WARN, "Saved {name} = {value} not used: {error}");
-            }
-        });
+        if let Err(error) = handle.set_param(&ctx.bus, name, Some(value)) {
+            log!(ctx, WARN, "Saved {path} = {value} not used: {error}");
+        }
     }
 }
 

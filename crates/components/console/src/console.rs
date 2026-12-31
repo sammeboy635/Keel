@@ -4,14 +4,13 @@ use std::thread;
 use std::time::Duration;
 
 use keel_core::error::Rejected;
-use keel_core::handle::Host;
 use keel_core::params::{unknown, ParamChange, ParamInfo};
 use keel_core::prelude::*;
-use keel_core::schema::hex;
+use keel_core::schema::{hex, Value};
 use keel_core::system::BUS;
 use keel_support::history::History;
 
-/// How long to wait for an instance to set or read a param.
+/// How long to wait for an answer, such as an instance's param.
 const TIMEOUT: Duration = Duration::from_secs(5);
 
 /// How to type each line that isn't an instance's own command, and what it does.
@@ -48,7 +47,7 @@ events! {
         Cmd(ConsoleCmd) to self,
         Instance(Handle),
         Recorded(Msg) from all,
-        /// An instance's params, when it starts and whenever one is set.
+        /// An instance's params, when it starts.
         Params((&'static str, Vec<ParamInfo>)),
         /// Someone typed a line; see `run`.
         Line((String, Sender<Answer>)),
@@ -94,10 +93,8 @@ impl Component for Console {
                     }
                 }
                 ConsoleEvent::Recorded(item) => {
-                    if item.decode::<ParamChange>().is_some() {
-                        if let Some(instance) = state.find(item.source) {
-                            ask_params(&instance.handle, &ctx);
-                        }
+                    if let Some(change) = item.open::<ParamChange>() {
+                        state.param_changed(&change);
                     }
                     state.record(item, &ctx.params());
                 }
@@ -176,9 +173,16 @@ fn is_quit(line: &str) -> bool {
 /// Has the instance send its params, as an event.
 fn ask_params(handle: &Handle, ctx: &Context<Console>) {
     let (name, console) = (handle.name, ctx.address());
-    handle.call(move |host| {
-        console.send(ConsoleEvent::Params((name, host.params.list())));
+    handle.ask_params(move |params| {
+        console.send(ConsoleEvent::Params((name, params)));
     });
+}
+
+/// Says what the param at `path` is, from all those of its instance.
+fn describe(path: &str, name: &str, params: Vec<ParamInfo>) -> Answer {
+    let param = params.into_iter().find(|param| param.name == name);
+    let ParamInfo { value, default, range, .. } = param.ok_or_else(|| unknown(path))?;
+    Ok(format!("{path} = {value} (default: {default}, range: {range})"))
 }
 
 struct Instance {
@@ -194,17 +198,33 @@ struct State {
     /// The last telemetry from each instance.
     tlm: Vec<Msg>,
     muted: Vec<String>,
+    /// Params being set, for those who typed that.
+    setting: Vec<Setting>,
+}
+
+/// A param that an instance was sent, but hasn't set yet.
+struct Setting {
+    instance: &'static str,
+    name: String,
+    value: String,
+    reply: Sender<Answer>,
 }
 
 impl State {
     fn new(keep: usize) -> Self {
-        Self { instances: Vec::new(), history: History::new(keep), tlm: Vec::new(), muted: Vec::new() }
+        Self {
+            instances: Vec::new(),
+            history: History::new(keep),
+            tlm: Vec::new(),
+            muted: Vec::new(),
+            setting: Vec::new(),
+        }
     }
 }
 
 /// Running lines.
 impl State {
-    fn answer(&self, words: &[&str], reply: Sender<Answer>, ctx: &Context<Console>) {
+    fn answer(&mut self, words: &[&str], reply: Sender<Answer>, ctx: &Context<Console>) {
         let answer = match words {
             [] => Ok(String::new()),
             [word] if is_quit(word) => {
@@ -213,17 +233,19 @@ impl State {
             }
             ["help"] => Ok(self.help()),
             ["param", "list"] => Ok(self.list_params()),
-            ["param", "get", path] => {
-                let full = path.to_string();
-                return self.on_instance(path, reply, move |host, name| {
-                    let param = host.params.list().into_iter().find(|p| p.name == name);
-                    let ParamInfo { value, default, range, .. } =
-                        param.ok_or_else(|| unknown(&full))?;
-                    Ok(format!("{full} = {value} (default: {default}, range: {range})"))
-                });
-            }
-            ["param", "set", path, value] => return self.set(path, Some(value), reply),
-            ["param", "reset", path] => return self.set(path, None, reply),
+            ["param", "get", path] => match self.find_param(path) {
+                // The instance replies. If it has stopped, this drops `reply`, which also tells whoever waits.
+                Ok((instance, name)) => {
+                    let (path, name) = (path.to_string(), name.to_string());
+                    instance.handle.ask_params(move |params| {
+                        let _ = reply.send(describe(&path, &name, params));
+                    });
+                    return;
+                }
+                Err(error) => Err(error),
+            },
+            ["param", "set", path, value] => return self.set(path, Some(value), reply, ctx),
+            ["param", "reset", path] => return self.set(path, None, reply, ctx),
             ["tlm", "list"] => Ok(self.list_tlm()),
             ["console", "show", ..] if self.history.limit() == 0 => {
                 Err(Rejected("This console doesn't keep old lines".to_string()))
@@ -247,32 +269,42 @@ impl State {
         let _ = reply.send(answer);
     }
 
-    /// Sets the param at `path`, such as `imu.baud`, or resets it without a value.
-    fn set(&self, path: &str, value: Option<&str>, reply: Sender<Answer>) {
-        let (full, value) = (path.to_string(), value.map(str::to_string));
-        self.on_instance(path, reply, move |host, name| {
-            let value = host.set_param(name, value.as_deref())?;
-            Ok(format!("{full} = {value}"))
+    /// Sets the param at `path`, such as `imu.baud`, or resets it without a value. Replies once the
+    /// instance has, or right away if it can't be set to that.
+    fn set(&mut self, path: &str, value: Option<&str>, reply: Sender<Answer>, ctx: &Context<Console>) {
+        let sent = self.find_param(path).and_then(|(instance, name)| {
+            let value = instance.handle.set_param(&ctx.bus, name, value)?;
+            Ok((instance.handle.name, name.to_string(), value.to_string()))
         });
+        match sent {
+            Ok((instance, name, value)) => {
+                self.setting.push(Setting { instance, name, value, reply });
+            }
+            Err(error) => {
+                let _ = reply.send(Err(error));
+            }
+        }
     }
 
-    /// Has the instance that the param at `path` belongs to run `f` and reply by itself.
-    fn on_instance(
-        &self,
-        path: &str,
-        reply: Sender<Answer>,
-        f: impl FnOnce(&mut Host, &str) -> Result<String, Rejected> + Send + 'static,
-    ) {
-        let found = path.split_once('.');
-        let found = found.and_then(|(name, param)| Some((self.find(name)?, param.to_string())));
-        let Some((instance, param)) = found else {
-            let _ = reply.send(Err(unknown(path)));
-            return;
+    /// Notes a param's new value, and tells whoever set it.
+    fn param_changed(&mut self, change: &Msg<ParamChange>) {
+        let Some(instance) = self.find_mut(change.source) else { return };
+        if let Some(param) = instance.params.iter_mut().find(|param| param.name == change.name) {
+            param.value = Value::Text(change.value.clone());
+        }
+        let is_done = |s: &Setting| {
+            s.instance == change.source && s.name == change.name && s.value == change.value
         };
-        // If the instance has stopped, this drops `reply`, which also tells whoever waits.
-        instance.handle.call(move |host| {
-            let _ = reply.send(f(host, &param));
-        });
+        if let Some(n) = self.setting.iter().position(is_done) {
+            let answer = format!("{}.{} = {}", change.source, change.name, change.value);
+            let _ = self.setting.remove(n).reply.send(Ok(answer));
+        }
+    }
+
+    /// The instance in `path`, and the param's own name.
+    fn find_param<'a>(&self, path: &'a str) -> Result<(&Instance, &'a str), Rejected> {
+        let (instance, name) = path.split_once('.').ok_or_else(|| unknown(path))?;
+        Ok((self.find(instance).ok_or_else(|| unknown(path))?, name))
     }
 
     fn help(&self) -> String {
@@ -430,9 +462,8 @@ impl State {
 mod tests {
     use super::*;
     use keel_core::hub::Hub;
-    use keel_core::bus::Bus;
+    use keel_core::bus::{Bus, Hears};
     use keel_core::messages::Packed;
-    use keel_core::schema::Value;
     use keel_core::tlm::Tlm;
 
     const KEEP: usize = 100;
@@ -453,15 +484,15 @@ mod tests {
     fn after(send: impl FnOnce(&dyn Fn(&'static str) -> Bus)) -> State {
         let hub = Hub::new(Clock::os());
         for id in [1, 2] {
-            hub.attach(id, |_| true);
+            hub.listen(Hears::To(id), |_| true);
         }
         let (tx, recorded) = mpsc::channel();
-        hub.listen(move |item| tx.send(item.clone()).is_ok());
+        hub.listen(Hears::All, move |item| tx.send(item.clone()).is_ok());
         send(&|name| hub.bus(name, 1));
         hub.stop();
         let mut state = State::new(KEEP);
         for (name, id) in [("a", 1), ("b", 2)] {
-            let handle = Handle::new(name, id, Vec::new(), |_| false);
+            let handle = Handle::new(name, id, Vec::new(), |name, _| Err(unknown(name)), |_| false);
             state.instances.push(Instance { handle, params: Vec::new() });
         }
         for item in recorded {

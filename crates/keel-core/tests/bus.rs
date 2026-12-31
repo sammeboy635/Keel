@@ -2,7 +2,7 @@
 
 use std::sync::mpsc;
 
-use keel_core::bus::Frame;
+use keel_core::bus::{Frame, Hears};
 use keel_core::hub::Hub;
 use keel_core::prelude::*;
 
@@ -38,10 +38,10 @@ fn frame_roundtrip_and_validation() {
 fn addressing_rules() {
     let hub = Hub::new(Clock::os());
     let (tx, recorded) = mpsc::channel();
-    hub.listen(move |item| tx.send(item.clone()).is_ok());
+    hub.listen(Hears::All, move |item| tx.send(item.clone()).is_ok());
     let inboxes = [1, 2, 3].map(|id| {
         let (tx, rx) = mpsc::channel();
-        hub.attach(id, move |message| tx.send(message.clone()).is_ok());
+        hub.listen(Hears::To(id), move |message| tx.send(message.clone()).is_ok());
         rx
     });
 

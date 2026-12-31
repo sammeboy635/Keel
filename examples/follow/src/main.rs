@@ -40,22 +40,20 @@ impl Component for Operator {
                 OperatorEvent::Instance(handle) => handles.push(handle),
                 OperatorEvent::SlowDown => {
                     // The navigator hears about the first of these, but not the second.
-                    set(&handles, "gnss_a", "period_ms", 1000);
-                    set(&handles, "gnss_b", "period_ms", 1000);
+                    set(&ctx, &handles, "gnss_a", "period_ms", 1000);
+                    set(&ctx, &handles, "gnss_b", "period_ms", 1000);
                 }
-                OperatorEvent::Switch => set(&handles, "navigator", "gnss", GNSS_B),
+                OperatorEvent::Switch => set(&ctx, &handles, "navigator", "gnss", GNSS_B),
             }
         }
     }
 }
 
-fn set(handles: &[Handle], instance: &str, param: &'static str, value: u32) {
+fn set(ctx: &Context<Operator>, handles: &[Handle], instance: &str, param: &str, value: u32) {
     for handle in handles.iter().filter(|handle| handle.name == instance) {
-        handle.call(move |host| {
-            if let Err(error) = host.set_param(param, Some(&value.to_string())) {
-                log!(host, WARN, "Can't set {param}: {error}");
-            }
-        });
+        if let Err(error) = handle.set_param(&ctx.bus, param, Some(&value.to_string())) {
+            log!(ctx, WARN, "Can't set {param}: {error}");
+        }
     }
 }
 

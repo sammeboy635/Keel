@@ -2,16 +2,18 @@
 
 use std::sync::Arc;
 
-use super::bus::{Bus, NodeId, ALL_NODES};
+use super::bus::{Bus, NodeId};
 use super::commands::CommandMeta;
-use super::entry::log;
 use super::error::Rejected;
 use super::messages::{Contents, To};
-use super::params::{unknown, ParamChange, ParamTable};
+use super::params::{ParamInfo, ParamSet};
 use super::schema::Value;
 
-/// Something to run as an instance, between its events.
-pub type Call = Box<dyn FnOnce(&mut Host) + Send>;
+/// What gets an instance's params.
+pub type Ask = Box<dyn FnOnce(Vec<ParamInfo>) + Send>;
+
+/// Checks a param's name and new value, or its reset, and gives the value it would have.
+type Check = dyn Fn(&str, Option<&str>) -> Result<Value, Rejected> + Send + Sync;
 
 /// Reaches one instance, whatever its type. A component that lists `Instance(Handle)` in
 /// `events!` gets one for every other instance.
@@ -23,18 +25,21 @@ pub struct Handle {
     pub id: NodeId,
     /// What it can be told to do.
     pub commands: Vec<CommandMeta>,
-    call: Arc<dyn Fn(Call) -> bool + Send + Sync>,
+    check: Arc<Check>,
+    ask: Arc<dyn Fn(Ask) -> bool + Send + Sync>,
 }
 
 impl Handle {
-    /// Reaches the instance that `call` hands work to; `call` returns `false` if it has stopped.
+    /// `check` says whether a param can be set to something. `ask` hands on a question; `false` if the
+    /// instance has stopped.
     pub fn new(
         name: &'static str,
         id: NodeId,
         commands: Vec<CommandMeta>,
-        call: impl Fn(Call) -> bool + Send + Sync + 'static,
+        check: impl Fn(&str, Option<&str>) -> Result<Value, Rejected> + Send + Sync + 'static,
+        ask: impl Fn(Ask) -> bool + Send + Sync + 'static,
     ) -> Self {
-        Self { name, id, commands, call: Arc::new(call) }
+        Self { name, id, commands, check: Arc::new(check), ask: Arc::new(ask) }
     }
 
     /// Sends a command as an operator would type it, `[command, args..]`, from whoever `bus` belongs to.
@@ -50,47 +55,33 @@ impl Handle {
         };
         let command = (meta.parse)(args)
             .map_err(|e| Rejected(format!("{e}\nUsage: {}", meta.usage(instance))))?;
-        // Asks it to do nothing, which tells whether it's still there.
-        if !self.call(|_| {}) {
-            return Err(Rejected(format!("Module is not running: {instance}")));
-        }
+        self.check_running()?;
         bus.send_packed(To::Node(self.id), command);
         Ok(())
     }
 
-    /// Runs `f` as the instance, between its events. Doesn't wait for it;
-    /// `false` if the instance has stopped.
+    /// Sets one of its params, or resets it if `raw` is `None`, from whoever `bus` belongs to. Gives the
+    /// new value, or says why it can't be that.
     ///
-    /// To get an answer, have `f` send it on a channel. A component shouldn't block on that:
-    /// if two waited for each other, both would hang.
-    pub fn call(&self, f: impl FnOnce(&mut Host) + Send + 'static) -> bool {
-        (self.call)(Box::new(f))
+    /// Doesn't wait for the instance to do it. Once it has, it logs that and sends everyone a `ParamChange`.
+    pub fn set_param(&self, bus: &Bus, name: &str, raw: Option<&str>) -> Result<Value, Rejected> {
+        let value = (self.check)(name, raw)?;
+        self.check_running()?;
+        let set = ParamSet { name: name.to_string(), value: value.to_string() };
+        bus.send_packed(To::Node(self.id), set.pack());
+        Ok(value)
     }
-}
 
-/// The instance that a `Call` is running on.
-pub struct Host<'a> {
-    /// Its params. To change one, use `set_param`, which also tells everyone.
-    pub params: &'a mut dyn ParamTable,
-    /// Its end of the bus.
-    pub bus: &'a Bus,
-    /// Params set so far, for telling the component.
-    pub(super) set: &'a mut Vec<&'static str>,
-}
+    /// Asks for its params. It calls `answer` with them between two events, so one that hangs doesn't
+    /// answer. Doesn't wait for that; `false` if the instance has stopped.
+    ///
+    /// `answer` runs as the instance, so have it only pass them on, for example as an event.
+    pub fn ask_params(&self, answer: impl FnOnce(Vec<ParamInfo>) + Send + 'static) -> bool {
+        (self.ask)(Box::new(answer))
+    }
 
-impl Host<'_> {
-    /// Sets a param, or resets it if `raw` is `None`, and tells everyone: the operator with a
-    /// log line, and the other components with a `ParamChange`. Returns its new value.
-    pub fn set_param(&mut self, name: &str, raw: Option<&str>) -> Result<Value, Rejected> {
-        self.params.set(name, raw)?;
-        let param = self.params.list().into_iter().find(|p| p.name == name);
-        let param = param.ok_or_else(|| unknown(name))?;
-        log!(self, HI, "{name} = {}", param.value);
-
-        let change = ParamChange { name: name.to_string(), value: param.value.to_string() };
-        self.bus.send_packed(To::Node(ALL_NODES), change.pack());
-
-        self.set.push(param.name);
-        Ok(param.value)
+    fn check_running(&self) -> Result<(), Rejected> {
+        let running = self.ask_params(|_| {});
+        running.then_some(()).ok_or_else(|| Rejected(format!("Module is not running: {}", self.name)))
     }
 }

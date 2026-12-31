@@ -122,8 +122,8 @@ impl Component for Web {
 /// Has the instance send its params, as an event.
 fn ask_params(handle: &Handle, ctx: &Context<Web>) {
     let (name, web) = (handle.name, ctx.address());
-    handle.call(move |host| {
-        web.send(WebEvent::Params((name, host.params.list())));
+    handle.ask_params(move |params| {
+        web.send(WebEvent::Params((name, params)));
     });
 }
 

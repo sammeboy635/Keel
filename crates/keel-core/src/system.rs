@@ -11,8 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::address::{Address, Mail};
-use super::bus::{Bus, Following, NodeId, ALL_NODES};
-use super::channel::Deliver;
+use super::bus::{Bus, Hears, NodeId, ALL_NODES};
 use super::clock::{Clock, Time};
 use super::commands::{CommandMeta, COMMANDS};
 use super::context::{Context, NodeParam};
@@ -22,7 +21,7 @@ use super::events::{Events, FromNode, Subscriptions};
 use super::handle::Handle;
 use super::hub::{Advance, Hub};
 use super::messages::{Contents, Msg, To};
-use super::params::{ParamTable, Params};
+use super::params::{ParamSet, ParamTable, Params};
 use super::tlm::TlmTable;
 use super::when::When;
 
@@ -31,7 +30,7 @@ pub trait Component: Sized + Send + 'static {
     /// What it reacts to, declared with `events!`.
     type Event: Events;
     /// `()` for none.
-    type Params: ParamTable + Default + Clone + Send + 'static;
+    type Params: ParamTable + Default + Clone + Send + Sync + 'static;
     /// `()` for none.
     type Tlm: TlmTable;
 
@@ -115,7 +114,7 @@ pub struct System {
     main: Bus,
     instances: Vec<Instance>,
     /// Those that list `Instance` in their events.
-    reaching: Vec<Deliver<Handle>>,
+    reaching: Vec<Box<dyn Fn(Handle) -> bool + Send>>,
     quit: Sender<()>,
     quits: Receiver<()>,
 }
@@ -199,13 +198,15 @@ impl System {
         let (tx, mail) = mpsc::channel();
         let address = Address { id, tx, seat: self.hub.seat() };
         if !events.from_all.is_empty() {
-            self.hub.listen(address.listener(events.from_all));
+            self.hub.listen(Hears::All, address.listener(events.from_all));
         }
-        let handle = address.handle(name);
-        self.introduce(&handle, &address, events.instance);
         let from_bus = address.listener(events.from_bus);
-        self.hub.attach(id, warn_of_others(events.commands, self.hub.bus(name, id), from_bus));
+        let from_bus = for_node(&address, events.commands, self.hub.bus(name, id), from_bus);
+        self.hub.listen(Hears::To(id), from_bus);
         let nodes = self.attach_nodes(name, &address, events.from_node, &component, &params.now);
+        // It can be sent messages now, such as its saved params.
+        let handle = address.handle(name, params.clone());
+        self.introduce(&handle, &address, events.instance);
 
         let bus = self.hub.bus(name, id);
         let mut ctx = Context::new(name, address.clone(), mail, params, bus, self.quit.clone());
@@ -242,11 +243,11 @@ impl System {
 
         let Some(event) = event else { return };
         let to = address.clone();
-        let deliver: Deliver<Handle> = Box::new(move |handle| to.send(event(handle)));
+        let deliver = move |handle| to.send(event(handle));
         for other in &self.instances {
             deliver(other.handle.clone());
         }
-        self.reaching.push(deliver);
+        self.reaching.push(Box::new(deliver));
     }
 
     /// Connects the events that only want to hear from one node. Returns those whose node is a param,
@@ -266,8 +267,8 @@ impl System {
             let Some(now) = param.or_else(|| node(component)) else {
                 not_its_own(name);
             };
-            let from = Following { instance: name, event, node: now };
-            self.hub.attach_from(address.id, from, address.listener(vec![make]));
+            let hears = Hears::ToFrom { id: address.id, event, from: now };
+            self.hub.listen(hears, address.listener(vec![make]));
             if param.is_some() {
                 in_params.push(NodeParam { event, node, now });
             }
@@ -317,7 +318,7 @@ impl System {
     /// Messages are kept until they're read. Dropping the `Receiver` ends this.
     pub fn tap(&self) -> Receiver<Msg> {
         let (tx, messages) = mpsc::channel();
-        self.hub.listen(move |message| tx.send(message.clone()).is_ok());
+        self.hub.listen(Hears::All, move |message| tx.send(message.clone()).is_ok());
         messages
     }
 
@@ -355,13 +356,19 @@ impl System {
     }
 }
 
-/// Hands on every message, and logs when it's a command for this instance that isn't one of `commands`.
-fn warn_of_others(
+/// What an instance does with each message for it. keel itself handles a `ParamSet`; the rest goes to
+/// `deliver`. Logs when it's a command that isn't one of `commands`.
+fn for_node<E: Send + 'static>(
+    address: &Address<E>,
     commands: Vec<CommandMeta>,
     bus: Bus,
     deliver: impl Fn(&Msg) -> bool + Send + 'static,
 ) -> impl Fn(&Msg) -> bool + Send + 'static {
+    let own = address.clone();
     move |message| {
+        if let Some(set) = message.decode::<ParamSet>() {
+            return own.deliver(Mail::Set(set));
+        }
         let is_command = (COMMANDS..COMMANDS + 128).contains(&message.schema.kind);
         let is_known = commands.iter().any(|command| command.schema == message.schema);
         if is_command && !is_known && message.to != To::Node(ALL_NODES) {

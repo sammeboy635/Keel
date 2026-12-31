@@ -72,9 +72,9 @@ impl Component for Health {
                             w.status = w.found;
                             ctx.bus.log(w.severity(), w.text());
                         }
-                        // Runs on the instance's thread, so only if that isn't stuck.
+                        // It only answers if it isn't stuck. What its params are doesn't matter.
                         let answer = answer.clone();
-                        let sent = w.handle.call(move |_| {
+                        let sent = w.handle.ask_params(move |_| {
                             let _ = answer.send(n);
                         });
                         w.found = if sent { Status::NotAnswering } else { Status::Stopped };

@@ -1,7 +1,7 @@
 //! Declarative parameters.
 //!
-//! Each component owns its plain `params!` struct; everyone else reads and changes it with
-//! `Handle::call`, which runs on the component's thread, so nothing is shared.
+//! Each component owns its plain `params!` struct, so nothing is shared. Others set one with
+//! `Handle::set_param`, which sends the component a `ParamSet`.
 
 use std::any::type_name;
 use std::fmt::Debug;
@@ -15,6 +15,12 @@ crate::messages! {
     /// Sent to everyone by a component when one of its params is set. To know about its own, a component
     /// lists an event with `on` instead.
     0xFFFF_FF00 ParamChange {
+        1 name: String,
+        2 value: String,
+    }
+
+    /// Sent to a component to set one of its params. The value was already checked.
+    0xFFFF_FF01 ParamSet {
         1 name: String,
         2 value: String,
     }
@@ -152,6 +158,7 @@ impl ParamTable for () {
 }
 
 /// An instance's params, and what they started as, which is what a reset gives.
+#[derive(Clone)]
 pub(crate) struct Params<T> {
     pub now: T,
     start: T,
@@ -169,6 +176,13 @@ impl<T: ParamTable + Clone> Params<T> {
             }
         }
         Ok(params)
+    }
+
+    /// Sets one, or resets it if `raw` is `None`. Gives what it's like after that.
+    pub fn change(&mut self, name: &str, raw: Option<&str>) -> Result<ParamInfo, Rejected> {
+        self.set(name, raw)?;
+        let changed = self.list().into_iter().find(|param| param.name == name);
+        changed.ok_or_else(|| unknown(name))
     }
 }
 

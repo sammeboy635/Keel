@@ -4,14 +4,18 @@ use std::sync::mpsc::Sender;
 
 use super::bus::NodeId;
 use super::events::{Events, Reader, Subscriptions};
-use super::handle::{Call, Handle};
+use super::handle::{Ask, Handle};
 use super::hub::Seat;
 use super::messages::Msg;
+use super::params::{ParamSet, ParamTable, Params};
 
 /// What arrives for a component.
 pub(super) enum Mail<E> {
     Event(E),
-    Call(Call),
+    /// Sets one of its params.
+    Set(ParamSet),
+    /// Someone wants to know its params.
+    Ask(Ask),
     Quit,
 }
 
@@ -53,13 +57,18 @@ impl<E> Address<E> {
         }
     }
 
-    pub(super) fn handle(&self, name: &'static str) -> Handle
+    /// `params` are for checking what others want to set them to.
+    pub(super) fn handle<P>(&self, name: &'static str, params: Params<P>) -> Handle
     where
         E: Events,
+        P: ParamTable + Clone + Send + Sync + 'static,
     {
         let to = self.clone();
         let commands = Subscriptions::<E>::new().commands;
-        Handle::new(name, self.id, commands, move |call| to.deliver(Mail::Call(call)))
+        let check = move |name: &str, raw: Option<&str>| {
+            params.clone().change(name, raw).map(|param| param.value)
+        };
+        Handle::new(name, self.id, commands, check, move |ask| to.deliver(Mail::Ask(ask)))
     }
 }
 

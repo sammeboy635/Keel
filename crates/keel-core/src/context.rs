@@ -10,11 +10,12 @@ use std::thread;
 use std::time::Duration;
 
 use super::address::{Address, Mail};
-use super::bus::{Bus, NodeId};
-use super::entry::Severity;
+use super::bus::{Bus, NodeId, ALL_NODES};
+use super::entry::{log, Severity};
 use super::events::NodeGetter;
-use super::handle::{Handle, Host};
-use super::params::Params;
+use super::handle::Handle;
+use super::messages::{Contents, To};
+use super::params::{ParamChange, ParamSet, ParamTable, Params};
 use super::sequence::{Sequence, Timetable};
 use super::system::Component;
 use super::timer::{Timer, Timers};
@@ -119,19 +120,30 @@ impl<C: Component> Context<C> {
             }
         }
         self.nodes = nodes;
-        self.apply_params(&[]);
+        self.apply_params();
     }
 
-    /// Brings timers and the hub up to date with the params, and queues the events for those that were
-    /// `set`.
-    fn apply_params(&mut self, set: &[&'static str]) {
-        for name in set {
-            for (names, event) in &self.on_params {
-                if names.contains(name) {
-                    self.next.push_back(event());
-                }
+    /// Does what someone asked for, and tells everyone: the operator with a log line, and the other
+    /// components with a `ParamChange`.
+    fn set_param(&mut self, ParamSet { name, value }: &ParamSet) {
+        let param = match self.params.change(name, Some(value)) {
+            Ok(param) => param,
+            Err(error) => return log!(self, WARN, "Can't set {name}: {error}"),
+        };
+        log!(self, HI, "{name} = {}", param.value);
+        let change = ParamChange { name: name.clone(), value: param.value.to_string() };
+        self.bus.send_packed(To::Node(ALL_NODES), change.pack());
+
+        for (names, event) in &self.on_params {
+            if names.contains(&param.name) {
+                self.next.push_back(event());
             }
         }
+        self.apply_params();
+    }
+
+    /// Brings timers and the hub up to date with the params.
+    fn apply_params(&mut self) {
         for each in &mut self.periods {
             let Some(new) = each.period.get(&self.params.now) else { continue };
             if new != each.now {
@@ -154,7 +166,7 @@ impl<C: Component> Context<C> {
     /// The next event, or `None` once the system shuts down. The component waits in the hub, without a
     /// thread, until there is one.
     ///
-    /// Calls from `Handle`s run in here, so params never change in the middle of handling an event.
+    /// Params are set in here, so they never change in the middle of handling an event.
     pub async fn next(&mut self) -> Option<C::Event> {
         loop {
             match self.take() {
@@ -181,11 +193,8 @@ impl<C: Component> Context<C> {
             }
             match self.mail.try_recv() {
                 Ok(Mail::Event(event)) => return Taken::Event(event),
-                Ok(Mail::Call(call)) => {
-                    let mut set = Vec::new();
-                    call(&mut Host { params: &mut self.params, bus: &self.bus, set: &mut set });
-                    self.apply_params(&set);
-                }
+                Ok(Mail::Set(set)) => self.set_param(&set),
+                Ok(Mail::Ask(answer)) => answer(self.params.list()),
                 Ok(Mail::Quit) | Err(TryRecvError::Disconnected) => return Taken::Quit,
                 // Back to the timers.
                 Err(TryRecvError::Empty) if mail_first => {}
@@ -291,7 +300,7 @@ impl<C: Component> Context<C> {
 
     /// Reaches the component itself, as `Instance(Handle)` does the others.
     pub fn handle(&self) -> Handle {
-        self.own.handle(self.name)
+        self.own.handle(self.name, self.params.clone())
     }
 
     /// Asks for the whole program to stop: ends `System::wait`.

@@ -23,6 +23,7 @@ If the answer is no, the component stays asleep. `Heard(Msg) from bus` says yes 
 - **A component can leave out what's sent to everyone.** With `Received(Msg<StreamBytes>) to self`, only messages sent to its own ID wake it.
 - **A component can listen to just one node.** With `Position(Msg<GnssPosition>) from NavigatorParams.gnss`, the hub also checks who sent it. When that param changes, the component tells the hub the new ID. If it never changes, it can be a field of the component: `from Navigator.gnss`. See [`examples/follow`](../examples/follow).
 - **`from all` hears everything,** whoever it's for: messages between others, log lines, telemetry, and even its own. It's for recording and showing.
+- **Setting a param is a message.** Typing `param set imu.rate_div 4` checks the value, then sends a `ParamSet` to `imu`. keel handles that one itself, so the component only hears of it if it lists the param with `on`.
 - **Commands are messages.** Typing `pinger start` sends a `PingerCmd::Start` to it from the console, and any component can send the same with `send!`.
 - **What comes from its own sources** goes straight to a component. Its timers don't travel at all: it keeps them itself, and `ctx.next()` returns their events when they're due.
 
@@ -53,13 +54,16 @@ sequenceDiagram
 
 ```mermaid
 sequenceDiagram
-    actor you
+    actor console
     participant imu
     participant hub as Hub
     participant saver
     participant recorder
 
-    you->>imu: set imu.rate_div
+    Note over console: Checks the new value
+    console->>hub: ParamSet, to imu
+    hub->>recorder: Recorded(message)
+    hub->>imu: ParamSet
     Note over imu: Changes it between two events
     imu->>hub: ParamChange, to everyone
     imu->>imu: SetupChanged, before its next event

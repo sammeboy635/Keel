@@ -17,8 +17,7 @@ use std::task::{self, Waker};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use super::bus::{Attached, Bus, Following, NodeId, Router, ALL_NODES};
-use super::channel::Listener;
+use super::bus::{Bus, Hears, Listener, NodeId, Router, ALL_NODES};
 use super::clock::{Clock, Time};
 use super::entry::Severity;
 use super::messages::Msg;
@@ -37,12 +36,10 @@ type Worker = Sender<(usize, Paused)>;
 pub(super) enum HubMsg {
     /// What a component sent, to a node or only to be recorded.
     Message(Msg),
-    /// A node that hears what's sent to it.
-    Attach(Attached),
-    /// One of a node's events hears from another sender now.
-    Follow(Following),
-    /// Someone who hears everything.
+    /// Someone new who hears messages.
     Listen(Listener),
+    /// This event of the node `id` only hears `from` now.
+    Follow { id: NodeId, event: usize, from: NodeId },
     /// From now on, messages between nodes are only recorded.
     CloseBus,
     /// The threads that run components.
@@ -140,24 +137,9 @@ impl Hub {
         Bus::new(source, node, self.time.clone(), self.tx.clone())
     }
 
-    /// Calls `deliver` with everything that anyone sends from now on, until it returns `false`.
-    pub fn listen(&self, deliver: impl Fn(&Msg) -> bool + Send + 'static) {
-        self.send(HubMsg::Listen(Box::new(deliver)));
-    }
-
-    /// Calls `deliver` with every message that node `id` should hear.
-    pub fn attach(&self, id: NodeId, deliver: impl Fn(&Msg) -> bool + Send + 'static) {
-        self.send(HubMsg::Attach(Attached { id, from: None, deliver: Box::new(deliver) }));
-    }
-
-    /// The same, but only for messages from the node that `from` says, which `Bus::follow` changes.
-    pub(super) fn attach_from(
-        &self,
-        id: NodeId,
-        from: Following,
-        deliver: impl Fn(&Msg) -> bool + Send + 'static,
-    ) {
-        self.send(HubMsg::Attach(Attached { id, from: Some(from), deliver: Box::new(deliver) }));
+    /// Calls `deliver` with every message from now on that `hears` includes, until it returns `false`.
+    pub fn listen(&self, hears: Hears, deliver: impl Fn(&Msg) -> bool + Send + 'static) {
+        self.send(HubMsg::Listen(Listener { hears, deliver: Box::new(deliver) }));
     }
 
     /// Drops messages between nodes from now on, after passing on those sent so far. Only
@@ -277,9 +259,8 @@ impl State {
                     self.bus.log(Severity::WARN, problem);
                 }
             }
-            HubMsg::Attach(node) => self.router.attach(node),
-            HubMsg::Follow(following) => self.router.follow(following),
             HubMsg::Listen(listener) => self.router.listen(listener),
+            HubMsg::Follow { id, event, from } => self.router.follow(id, event, from),
             HubMsg::CloseBus => self.router.close(),
             HubMsg::Threads(threads) => {
                 self.free = (0..threads.len()).collect();

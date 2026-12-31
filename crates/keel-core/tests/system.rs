@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use keel_core::bus::Bus;
 use keel_core::hub::Hub;
 use keel_core::messages::Contents;
+use keel_core::params::unknown;
 use keel_core::prelude::*;
 
 commands! {
@@ -95,7 +96,7 @@ fn typed_commands_are_checked_and_sent() {
 
 #[test]
 fn a_command_for_a_stopped_instance_is_refused() {
-    let worker = Handle::new("worker", 1, WorkerCmd::COMMANDS.to_vec(), |_| false);
+    let worker = Handle::new("worker", 1, WorkerCmd::COMMANDS.to_vec(), |name, _| Err(unknown(name)), |_| false);
     let bus = Hub::new(Clock::os()).bus("test", 2);
     let error = worker.command(&bus, &["start"]).unwrap_err();
     assert_eq!(error.to_string(), "Module is not running: worker");
@@ -343,8 +344,8 @@ fn spawn_puppet(system: &mut System, name: &'static str, id: NodeId) -> Bus {
     rx.recv_timeout(Duration::from_secs(5)).unwrap()
 }
 
-fn set_param(handle: &Handle, name: &'static str, value: &'static str) {
-    assert!(handle.call(move |host| drop(host.set_param(name, Some(value)).unwrap())));
+fn set_param((handle, bus): &(Handle, Bus), name: &str, value: &str) {
+    handle.set_param(bus, name, Some(value)).unwrap();
 }
 
 params! {
@@ -364,7 +365,7 @@ events! {
 /// Reports which event each note arrived as, who sent it, and its number.
 struct Follower {
     fixed: NodeId,
-    handle: mpsc::Sender<Handle>,
+    handle: mpsc::Sender<(Handle, Bus)>,
     heard: mpsc::Sender<(&'static str, NodeId, u32)>,
 }
 
@@ -374,7 +375,7 @@ impl Component for Follower {
     type Tlm = ();
 
     async fn run(self, mut ctx: Context<Self>) {
-        let _ = self.handle.send(ctx.handle());
+        let _ = self.handle.send((ctx.handle(), ctx.bus.clone()));
         while let Some(event) = ctx.next().await {
             let _ = self.heard.send(match event {
                 FollowerEvent::Chosen(note) => ("chosen", note.src, note.n),
@@ -433,7 +434,7 @@ events! {
 
 /// Reports what arrives.
 struct Pacer {
-    handle: mpsc::Sender<Handle>,
+    handle: mpsc::Sender<(Handle, Bus)>,
     heard: mpsc::Sender<&'static str>,
 }
 
@@ -443,7 +444,7 @@ impl Component for Pacer {
     type Tlm = ();
 
     async fn run(self, mut ctx: Context<Self>) {
-        let _ = self.handle.send(ctx.handle());
+        let _ = self.handle.send((ctx.handle(), ctx.bus.clone()));
         while let Some(event) = ctx.next().await {
             let _ = self.heard.send(match event {
                 PacerEvent::Tick => "tick",

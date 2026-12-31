@@ -108,7 +108,7 @@ flowchart TD
     timer -- yes --> tick["The timer's event"]
     timer -- no --> mail{"What's the oldest<br>in its mail?"}
     mail -- "an event" --> event["That event"]
-    mail -- "a call from a Handle,<br>such as setting a param" --> runs["Runs it, then<br>looks again"]
+    mail -- "someone sets a param,<br>or asks for them all" --> runs["Does it, then<br>looks again"]
     runs --> param
     mail -- "shutdown" --> none["None, so the loop ends"]
     mail -- "nothing" --> wait["Goes back to the hub<br>until something arrives"]

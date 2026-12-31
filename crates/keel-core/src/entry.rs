@@ -68,7 +68,7 @@ crate::messages! {
 /// Logs one line, with the severity's name and text as for `format!`:
 /// `log!(ctx, WARN, "Can't send: {error}")`.
 ///
-/// `ctx` is anything with a `bus` field that's a `Bus`, such as a `Context` or a `Host`. If the severity
+/// `ctx` is anything with a `bus` field that's a `Bus`, such as a `Context`. If the severity
 /// is only known at run time, use `ctx.bus.log`.
 #[macro_export]
 macro_rules! log {

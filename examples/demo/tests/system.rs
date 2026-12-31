@@ -53,7 +53,7 @@ events! {
     }
 }
 
-/// Sets two params on every pinger in one call.
+/// Sets two params on every pinger.
 struct Tuner;
 
 impl Component for Tuner {
@@ -64,10 +64,8 @@ impl Component for Tuner {
     async fn run(self, mut ctx: Context<Self>) {
         while let Some(event) = ctx.next().await {
             let TunerEvent::Instance(instance) = event;
-            instance.call(|host| {
-                let _ = host.set_param("interval_ms", Some("5"));
-                let _ = host.set_param("max_pings", Some("7"));
-            });
+            let _ = instance.set_param(&ctx.bus, "interval_ms", Some("5"));
+            let _ = instance.set_param(&ctx.bus, "max_pings", Some("7"));
         }
     }
 }

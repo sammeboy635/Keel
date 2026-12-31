@@ -9,7 +9,6 @@
 use std::sync::mpsc::Sender;
 use std::time::Duration;
 
-use super::channel::Listener;
 use super::clock::Time;
 use super::entry::{LogPacket, Severity};
 use super::error::Malformed;
@@ -119,7 +118,7 @@ impl Bus {
 
     /// From now on, `event` only hears from `node`, or from everyone if that's `ALL_NODES`.
     pub(super) fn follow(&self, event: usize, node: NodeId) {
-        let _ = self.hub.send(HubMsg::Follow(Following { instance: self.source, event, node }));
+        let _ = self.hub.send(HubMsg::Follow { id: self.node, event, from: node });
     }
 }
 
@@ -169,87 +168,95 @@ macro_rules! nodes {
 
 pub use nodes;
 
-/// A node that hears messages.
-pub(super) struct Attached {
-    pub id: NodeId,
-    /// `None` hears every sender.
-    pub from: Option<Following>,
-    pub deliver: Listener,
+/// Which messages someone hears.
+pub enum Hears {
+    /// Everything that anyone sends: for `from all`.
+    All,
+    /// What's sent to this node, and what others send to everyone: for `from bus` and `to self`.
+    To(NodeId),
+    /// The same, but only what the node `from` sends, or anyone if that's `ALL_NODES`: for `from` a param or
+    /// a field. `event` tells this node's events apart, so that `from` can change.
+    ToFrom {
+        /// Who it's sent to.
+        id: NodeId,
+        /// Which of its events.
+        event: usize,
+        /// Who sends it.
+        from: NodeId,
+    },
 }
 
-impl Attached {
-    /// Whether it wants to hear from the sender.
-    fn hears(&self, sender: NodeId) -> bool {
-        self.from.as_ref().is_none_or(|from| from.node == ALL_NODES || from.node == sender)
+impl Hears {
+    /// Whether that includes what `src` sends to the node `dst`. Without a `dst`, it isn't for any node.
+    fn includes(&self, src: NodeId, dst: Option<NodeId>) -> bool {
+        let (id, from) = match *self {
+            Self::All => return true,
+            Self::To(id) => (id, ALL_NODES),
+            Self::ToFrom { id, from, .. } => (id, from),
+        };
+        let is_for_it = dst == Some(id) || (dst == Some(ALL_NODES) && src != id);
+        is_for_it && (from == ALL_NODES || from == src)
     }
 }
 
-/// The only sender that one event of an instance wants to hear from.
-pub(super) struct Following {
-    pub instance: &'static str,
-    /// Which of the instance's events.
-    pub event: usize,
-    pub node: NodeId,
+/// Someone who hears messages.
+pub(super) struct Listener {
+    pub hears: Hears,
+    /// Hands it a message; `false` if it has stopped.
+    pub deliver: Box<dyn Fn(&Msg) -> bool + Send>,
 }
 
 /// Who hears what. The hub has the only one, and every message goes through it once.
 pub(super) struct Router {
-    /// Those who hear what's sent to them.
-    nodes: Vec<Attached>,
-    /// Those who hear everything: log lines, telemetry, and what's sent to others.
     listeners: Vec<Listener>,
-    /// Whether messages between nodes still get through.
+    /// Whether messages still reach the nodes they're for.
     open: bool,
 }
 
 impl Router {
     pub fn new() -> Self {
-        Self { nodes: Vec::new(), listeners: Vec::new(), open: true }
-    }
-
-    pub fn attach(&mut self, node: Attached) {
-        self.nodes.push(node);
+        Self { listeners: Vec::new(), open: true }
     }
 
     pub fn listen(&mut self, listener: Listener) {
         self.listeners.push(listener);
     }
 
-    /// Replaces the `Following` for the same event.
-    pub fn follow(&mut self, new: Following) {
-        for old in self.nodes.iter_mut().filter_map(|node| node.from.as_mut()) {
-            if (old.instance, old.event) == (new.instance, new.event) {
-                old.node = new.node;
+    /// From now on, that event of `node` only hears `new`.
+    pub fn follow(&mut self, node: NodeId, which: usize, new: NodeId) {
+        for listener in &mut self.listeners {
+            match &mut listener.hears {
+                Hears::ToFrom { id, event, from } if (*id, *event) == (node, which) => *from = new,
+                _ => {}
             }
         }
     }
 
-    /// From now on, messages between nodes are only recorded.
+    /// From now on, only `Hears::All` hears anything.
     pub fn close(&mut self) {
         self.open = false;
     }
 
     /// Passes on one message, or says why it couldn't reach the node it's for.
     pub fn route(&mut self, message: &Msg) -> Result<(), String> {
-        self.listeners.retain(|deliver| deliver(message));
-        match message.to {
-            To::Node(dst) if self.open => self.route_to(dst, message),
-            // Only for listeners, or from an instance that is stopping, to one that may have already.
-            _ => Ok(()),
-        }
-    }
-
-    fn route_to(&self, dst: NodeId, message: &Msg) -> Result<(), String> {
-        let (src, source, name) = (message.src, message.source, message.schema.name);
-        let mut routed = dst == ALL_NODES;
-        for node in self.nodes.iter().filter(|node| node.hears(src)) {
-            if node.id == dst || (dst == ALL_NODES && node.id != src) {
-                routed |= (node.deliver)(message);
+        let dst = match message.to {
+            To::Node(dst) if self.open => Some(dst),
+            // For no node, or from an instance that is stopping, to one that may have already.
+            _ => None,
+        };
+        let mut arrived = matches!(dst, None | Some(ALL_NODES));
+        self.listeners.retain(|listener| {
+            if !listener.hears.includes(message.src, dst) {
+                return true;
             }
+            let running = (listener.deliver)(message);
+            arrived |= running && !matches!(listener.hears, Hears::All);
+            running
+        });
+        if arrived {
+            return Ok(());
         }
-        if !routed {
-            return Err(format!("No node {dst} ({name} from {source})"));
-        }
-        Ok(())
+        let (to, name, source) = (dst.unwrap_or_default(), message.schema.name, message.source);
+        Err(format!("No node {to} ({name} from {source})"))
     }
 }
