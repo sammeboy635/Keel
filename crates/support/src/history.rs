@@ -78,7 +78,7 @@ mod tests {
 
     fn item(schema: Schema) -> Msg {
         let contents = Packed { schema, payload: Vec::new() };
-        Msg { at: Duration::ZERO, source: "a".into(), src: 1, dst: ALL_NODES, contents }
+        Msg { at: Duration::ZERO, src: 1, origin: None, dst: ALL_NODES, contents }
     }
 
     #[test]

@@ -34,10 +34,10 @@ impl Component for Operator {
     type Tlm = ();
 
     async fn run(self, mut ctx: Context<Self>) {
-        let mut handles = Vec::new();
+        let mut handles = Handles::default();
         while let Some(event) = ctx.next().await {
             match event {
-                OperatorEvent::Instance(handle) => handles.push(handle),
+                OperatorEvent::Instance(handle) => handles.add(handle),
                 OperatorEvent::SlowDown => {
                     // The navigator hears about the first of these, but not the second.
                     set(&ctx, &handles, "gnss_a", "period_ms", 1000);
@@ -49,11 +49,12 @@ impl Component for Operator {
     }
 }
 
-fn set(ctx: &Context<Operator>, handles: &[Handle], instance: &str, param: &str, value: u32) {
-    for handle in handles.iter().filter(|handle| handle.name == instance) {
-        if let Err(error) = handle.set_param(&ctx.bus, param, Some(&value.to_string())) {
-            log!(ctx, WARN, "Can't set {param}: {error}");
-        }
+fn set(ctx: &Context<Operator>, handles: &Handles, instance: &str, param: &str, value: u32) {
+    let Some(handle) = handles.find(instance) else {
+        return log!(ctx, WARN, "No instance {instance}");
+    };
+    if let Err(error) = handle.set_param(&ctx.bus, param, Some(&value.to_string())) {
+        log!(ctx, WARN, "Can't set {param}: {error}");
     }
 }
 
@@ -76,7 +77,7 @@ impl Component for Printer {
             match event {
                 PrinterEvent::Line(line) => {
                     let (time, severity) = (line.at.as_secs_f64(), line.severity);
-                    println!("{time:.3} {severity} {}: {}", line.source, line.message);
+                    println!("{time:.3} {severity} {}: {}", ctx.name(&line), line.message);
                 }
             }
         }

@@ -4,6 +4,7 @@ use std::io::{self, ErrorKind};
 use std::time::Duration;
 
 use keel_core::prelude::*;
+use keel_core::schema::hex;
 
 use crate::bytes::{StreamBytes, StreamStatus};
 
@@ -126,6 +127,6 @@ fn readable(data: &[u8]) -> String {
     let is_text = |c: char| !c.is_control() || matches!(c, '\r' | '\n' | '\t');
     match std::str::from_utf8(data) {
         Ok(text) if text.chars().all(is_text) => text.escape_debug().to_string(),
-        _ => data.iter().map(|byte| format!("{byte:02x}")).collect::<Vec<_>>().join(" "),
+        _ => hex(data),
     }
 }

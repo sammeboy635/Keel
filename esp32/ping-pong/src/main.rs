@@ -118,7 +118,6 @@ fn main() {
         name: secrets.wifi_name,
         password: secrets.wifi_password,
     };
-    let free_before = free_bytes();
     name_threads(c"keel-hub");
     // One more than the default, because sending the log can block one for up to 2 seconds.
     let mut system = System::new(Clock::os()).threads(3);
@@ -146,18 +145,10 @@ fn main() {
     // The same, but its pings go to the link, and so to the other board's ponger.
     system.spawn("radio_pinger", RADIO_PINGER, Pinger { ponger: RADIO_LINK });
 
-    thread::sleep(Duration::from_secs(5));
-    println!("Free memory: {free_before} bytes before keel started, {} while it runs", free_bytes());
-
     // Until an update has been saved, or someone restarts it from the console.
     system.wait();
     // For the last answer, which says that it's stopping, to get out.
     thread::sleep(Duration::from_millis(200));
     system.shutdown();
     reset::restart();
-}
-
-fn free_bytes() -> u32 {
-    // SAFETY: it only reads a count, and can be called at any time.
-    unsafe { sys::esp_get_free_heap_size() }
 }

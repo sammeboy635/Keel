@@ -8,10 +8,7 @@ use std::ops::Deref;
 
 use super::bus::{Bus, ALL_NODES};
 use super::messages::{Contents, Packed};
-use super::schema::Schema;
-
-/// All telemetry has this kind. The name of its type says which one it is.
-pub const TELEMETRY: u32 = 0;
+use super::schema::{Group, Schema};
 
 /// A component's telemetry: a message with all of its values. Implemented by `telemetry!`.
 pub trait TlmTable: Contents + Default + Clone + Send {
@@ -19,7 +16,7 @@ pub trait TlmTable: Contents + Default + Clone + Send {
     fn log_changes(&self, old: &Self, bus: &Bus);
 }
 
-const NO_TLM: Schema = Schema { kind: TELEMETRY, name: "", fields: &[] };
+const NO_TLM: Schema = Schema { group: Group::Telemetry, kind: 0, name: "", fields: &[] };
 
 /// For components without telemetry.
 impl Contents for () {
@@ -142,7 +139,8 @@ macro_rules! telemetry {
         impl $name {
             /// Its name and fields.
             pub const SCHEMA: $crate::schema::Schema = $crate::schema::Schema {
-                kind: $crate::tlm::TELEMETRY,
+                group: $crate::schema::Group::Telemetry,
+                kind: 0,
                 name: stringify!($name),
                 fields: &$crate::schema::number([$(
                     $crate::schema::FieldDef {

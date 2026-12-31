@@ -183,7 +183,7 @@ mod tests {
     fn independent_timers_share_one_inbox() {
         let clock = Clock::os();
         let hub = Hub::new(clock);
-        let mut timers = Timers::new(hub.bus("test", 1));
+        let mut timers = Timers::new(hub.bus(1));
         let [fast, slow, once, idle, stopped] =
             ["fast", "slow", "once", "idle", "stopped"].map(|name| timers.add(move || name));
 

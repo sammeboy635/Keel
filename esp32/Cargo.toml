@@ -18,7 +18,6 @@ keel-ping-pong = { path = "../examples/ping-pong" }
 keel-secure = { path = "../crates/components/secure" }
 keel-saver = { path = "../crates/components/saver" }
 keel-stream = { path = "../crates/components/stream" }
-keel-support = { path = "../crates/support" }
 # Not used by the programs. esp-idf-sys 0.39.0 doesn't build with 0.2.192, which left out `flock`.
 libc = "=0.2.191"
 lora = { path = "lora" }

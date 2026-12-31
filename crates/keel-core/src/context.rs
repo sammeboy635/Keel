@@ -1,5 +1,6 @@
 //! Everything a running component has: what arrives for it, its params, telemetry, and timers.
 
+use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::future::poll_fn;
 use std::io;
@@ -14,7 +15,8 @@ use super::bus::{Bus, NodeId, Subscription, ALL_NODES};
 use super::entry::{log, Severity};
 use super::events::NodesGetter;
 use super::handle::Handle;
-use super::messages::Contents;
+use super::messages::{Contents, Msg};
+use super::names::Names;
 use super::params::{ParamChange, ParamInfo, ParamSet, ParamTable, Params};
 use super::sequence::{Sequence, Timetable};
 use super::system::Component;
@@ -34,6 +36,8 @@ pub struct Context<C: Component> {
     pub bus: Bus,
     /// The instance's telemetry. Read its fields directly; change them with `update`.
     pub tlm: Tlm<C::Tlm>,
+    /// What each instance is called. `ctx.name` looks up who sent a message.
+    pub names: Names,
     own: Address<C::Event>,
     handle: Handle,
     mail: Receiver<Mail<C::Event>>,
@@ -82,10 +86,12 @@ impl<C: Component> Context<C> {
         mail: Receiver<Mail<C::Event>>,
         params: Params<C::Params>,
         bus: Bus,
+        names: Names,
         quit: Sender<()>,
     ) -> Self {
         Self {
             tlm: Tlm::new(bus.clone()),
+            names,
             own,
             handle,
             mail,
@@ -219,6 +225,7 @@ impl<C: Component> Context<C> {
                 Ok(Mail::Event(event)) => return Taken::Event(*event),
                 Ok(Mail::Set(set)) => self.set_param(&set),
                 Ok(Mail::Ask(node)) => self.answer_ask(node),
+                Ok(Mail::Names(names)) => self.names = *names,
                 Ok(Mail::Quit) | Err(TryRecvError::Disconnected) => return Taken::Quit,
                 // Back to the timers.
                 Err(TryRecvError::Empty) if mail_first => {}
@@ -317,6 +324,12 @@ impl<C: Component> Context<C> {
     /// The time since the system's clock read zero.
     pub fn now(&self) -> Duration {
         self.bus.now()
+    }
+
+    /// The name of who sent `message`, such as `gnss_a`. One in another program has no name here, so it's
+    /// such as `node 4`.
+    pub fn name<T>(&self, message: &Msg<T>) -> Cow<'static, str> {
+        self.names.sender(message)
     }
 
     /// The current param values.

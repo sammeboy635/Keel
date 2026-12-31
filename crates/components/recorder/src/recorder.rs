@@ -1,10 +1,11 @@
+use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, BufWriter};
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use keel_core::names::Names;
 use keel_core::prelude::*;
-use keel_support::latest::LatestTlm;
 use keel_support::mcap::McapWriter;
 
 /// How long to hold messages before deciding whether to record, because the saver sets
@@ -69,8 +70,8 @@ impl Component for Recorder {
         if self.record.is_empty() {
             log!(ctx, WARN, "Nothing to record: `record` is empty");
         }
-        // So that a new file starts complete.
-        let mut latest = LatestTlm::default();
+        // The latest telemetry from each instance, so that a new file starts complete.
+        let mut latest = Latest::new();
         let mut recording = None;
         // Everything so far, until it's decided whether to record it.
         let mut held = Some(Vec::new());
@@ -105,12 +106,12 @@ impl Component for Recorder {
                     Ok(())
                 }
                 RecorderEvent::Recorded(item) => {
-                    let result = recording.as_mut().map_or(Ok(()), |r| r.write(&item));
+                    let result = recording.as_mut().map_or(Ok(()), |r| r.write(&item, &ctx.names));
                     if let Some(held) = &mut held {
                         held.push(item.clone());
                     }
                     if item.is_tlm() {
-                        latest.add(item);
+                        latest.insert((item.src, item.origin), item);
                     }
                     result
                 }
@@ -137,7 +138,7 @@ impl Component for Recorder {
 impl Recorder {
     /// Starts a new file with `first` in it; `None` if that failed.
     fn open(&self, ctx: &Context<Self>, first: &[Msg]) -> Option<Recording> {
-        match Recording::start(&self.dir, ctx.now(), first) {
+        match Recording::start(&self.dir, ctx.now(), first, &ctx.names) {
             Ok(new) => {
                 log!(ctx, HI, "Recording to {}", new.path.display());
                 Some(new)
@@ -150,11 +151,14 @@ impl Recorder {
     }
 }
 
-/// Copies of `latest` with the current time.
-fn sent_now(ctx: &Context<Recorder>, latest: &LatestTlm) -> Vec<Msg> {
+/// By who sent it, and who that was if it came through a link.
+type Latest = BTreeMap<(NodeId, Option<NodeId>), Msg>;
+
+/// Copies of the latest telemetry with the current time.
+fn sent_now(ctx: &Context<Recorder>, latest: &Latest) -> Vec<Msg> {
     let at = ctx.now();
     let copy = |item: &Msg| Msg { at, ..item.clone() };
-    latest.iter().map(copy).collect()
+    latest.values().map(copy).collect()
 }
 
 fn close(ctx: &Context<Recorder>, recording: Option<Recording>) {
@@ -177,7 +181,7 @@ struct Recording {
 }
 
 impl Recording {
-    fn start(dir: &PathBuf, now: Duration, first: &[Msg]) -> io::Result<Self> {
+    fn start(dir: &PathBuf, now: Duration, first: &[Msg], names: &Names) -> io::Result<Self> {
         let unix = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
         fs::create_dir_all(dir)?;
         let path = dir.join(format!("{}.mcap", unix.as_millis()));
@@ -189,15 +193,15 @@ impl Recording {
             records: 0,
         };
         for item in first {
-            new.write(item)?;
+            new.write(item, names)?;
         }
         Ok(new)
     }
 
-    fn write(&mut self, item: &Msg) -> io::Result<()> {
+    fn write(&mut self, item: &Msg, names: &Names) -> io::Result<()> {
         self.records += 1;
         self.mcap.write(
-            &item.topic(),
+            &item.topic(&names.sender(item)),
             &format!("{PACKAGE}.{}", item.schema.name),
             || item.schema.descriptor_set(PACKAGE),
             (self.epoch + item.at).as_nanos() as u64,

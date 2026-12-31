@@ -38,7 +38,7 @@ fn the_console_controls_itself_and_stops_the_program() {
     assert_eq!(operator.param("console.level"), "WARN");
     let refused = operator.refused("param set console.level loud");
     assert_eq!(refused, "Invalid Severity value: loud");
-    operator.run("console mute bus");
+    operator.run("console mute keel");
     operator.refused("nope start");
     operator.refused("param nope");
     assert!(operator.run("help").contains("console mute <instance: String>"));

@@ -12,9 +12,6 @@ use super::messages::{Contents, Packed};
 use super::proto_wire::Wire;
 use super::schema::{Field, FieldDef, Read, Schema};
 
-/// Commands have the kinds from this one up: this plus their code.
-pub const COMMANDS: u32 = 0xFFFF_FE00;
-
 /// Describes one command, for help and for ground software.
 #[derive(Debug, Clone, Copy)]
 pub struct CommandMeta {
@@ -208,7 +205,8 @@ macro_rules! commands {
                     variant: stringify!($variant),
                     doc: $doc,
                     schema: $crate::schema::Schema {
-                        kind: $crate::commands::COMMANDS + $code,
+                        group: $crate::schema::Group::Command,
+                        kind: $code,
                         name: concat!(stringify!($name), "_", stringify!($variant)),
                         fields: &$crate::schema::number([$( $(
                             $crate::schema::FieldDef {

@@ -3,7 +3,6 @@ use std::io;
 
 use keel_core::params::{ParamChange, ParamInfo};
 use keel_core::prelude::*;
-use keel_support::handles::Handles;
 
 use crate::store::Store;
 
@@ -74,7 +73,7 @@ impl<S: Store> Component for Saver<S> {
                         param.name == change.name && param.value == param.default
                     };
                     let back_to_start = handle.params.iter().any(is_start);
-                    let path = format!("{}.{}", change.source, change.name);
+                    let path = format!("{}.{}", handle.name, change.name);
                     let value = (!back_to_start).then_some(change.contents.value);
                     // Restored values come back here too, and are already saved.
                     if values.get(&path) == value.as_ref() {

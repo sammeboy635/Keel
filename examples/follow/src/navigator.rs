@@ -32,10 +32,10 @@ impl Component for Navigator {
         while let Some(event) = ctx.next().await {
             match event {
                 NavigatorEvent::Position(at) => {
-                    log!(ctx, HI, "At {}, {} says {}", at.latitude_deg, at.longitude_deg, at.source);
+                    log!(ctx, HI, "At {}, {} says node {}", at.latitude_deg, at.longitude_deg, at.src);
                 }
                 NavigatorEvent::ReceiverChanged(change) => {
-                    log!(ctx, HI, "{} changed: {} = {}", change.source, change.name, change.value);
+                    log!(ctx, HI, "Node {} changed: {} = {}", change.src, change.name, change.value);
                 }
                 NavigatorEvent::Switched => {
                     log!(ctx, HI, "Now using node {}", ctx.params().gnss);

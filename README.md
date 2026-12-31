@@ -126,7 +126,6 @@ cargo run -p keel-demo    # then open http://127.0.0.1:8080
 | `messages!` | what components send each other, as proto3 |
 | `settings!` | what the program must be told before it starts, such as a Wi-Fi password: from a text file, never shown, and an error if one is missing |
 | `nodes!` | the program's node IDs, numbered from 1 |
-| `field_type!` | your own type for a field, such as `Meters(f64)`, sent as the type inside |
 
 | Inside `run` | To |
 |---|---|
@@ -152,7 +151,7 @@ What a component lists in `events!` decides what it's sent:
 | `Line(Msg<LogPacket>) from all` | any component sends that message, to anyone (any name) |
 | `Imu(Msg<IimTlm>) from all` | telemetry of that type changes, in any component (any name) |
 | `Recorded(Msg) from all` | any component sends anything (any name) |
-| `Instance(Handle)` | another instance exists, once for each |
+| `Instance(Handle)` | another instance exists, once for each. |
 | `Tick every 1 s` | that much time has passed, again and again (any name) |
 | `Begin after 250 ms` | that much time has passed since it started, once (any name) |
 | any other name | the component's own timers, sources, and threads send it |
@@ -163,7 +162,7 @@ Instances send each other messages by node ID with `send!(ctx, id, message)`. Se
 
 Commands are messages too: `send!(ctx, PINGER, PingerCmd::Send { count: 5 })` does the same as typing `pinger send 5`. In `main`, which has no `ctx`, it's `system.send(PINGER, PingerCmd::Start)`. A component that gets a command that isn't one of its own logs a warning.
 
-Everything a component sends is a `Msg`, also a line of the log and telemetry, which are messages to everyone: who sent it and when (`line.source` and `line.at` for a log line), where it's going, and its contents. It travels packed, as proto3. A `Msg<PingMsg>` has been opened, so you can read its fields. A plain `Msg` can be of any type and is still packed: `message.decode::<PingMsg>()` reads the contents, or gives `None` if it's something else.
+Everything a component sends is a `Msg`, also a line of the log and telemetry, which are messages to everyone: the ID of who sent it and when (`line.src` and `line.at` for a log line), where it's going, and its contents. `ctx.name(&line)` gives the sender's name. It travels packed, as proto3. A `Msg<PingMsg>` has been opened, so you can read its fields. A plain `Msg` can be of any type and is still packed: `message.decode::<PingMsg>()` reads the contents, or gives `None` if it's something else.
 
 [`docs/sending.md`](docs/sending.md) has charts of how it all travels.
 
@@ -181,6 +180,8 @@ A feature is an ordinary component. What it lists in `events!` decides what it c
 | `Instance(Handle)` | a handle to every other instance | [health](crates/components/health/src/health.rs), [saver](crates/components/saver/src/saver.rs), [console](crates/components/console/src/console.rs), [web](examples/demo/src/web.rs) |
 
 `handle.command(&ctx.bus, &["send", "5"])` sends the instance a command, as if typed, and `handle.commands` lists them. `handle.set_param(&ctx.bus, "interval_ms", Some("5"))` sets a param, or resets it with `None`. Both check what they're given first, and fail if it's wrong. What they send is an ordinary message to its ID, so if the instance has stopped, the log says so. `handle.params` has its params as they started, and a `ParamChange` arrives when one is set. A component that starts later catches up with `send!(ctx, ALL_NODES, ParamAsk {})`. The hub sends everyone `InstanceStuck`, `InstanceRecovered` and `InstanceStopped`. None of these wait, so a hung component can't hang the feature too. The components being reached need no code for any of this.
+
+[`Handles`](crates/keel-core/src/handles.rs) keeps every instance's handle up to date for such a feature: its params, its latest telemetry, and whether it's running.
 
 ## Timers and sequences
 
@@ -258,7 +259,7 @@ Both work without a simulation too, but then nothing says when the command is do
 |---|---|
 | [`crates/keel-core`](crates/keel-core) | the library |
 | [`crates/components`](crates/components) | components ready to spawn, each a crate of its own, so that a program only builds what it uses: [`console`](crates/components/console) prints the log and runs typed lines, [`health`](crates/components/health) warns when a component hangs or stops, [`link`](crates/components/link) forwards messages to another computer that runs keel, [`recorder`](crates/components/recorder) records everything to files, [`saver`](crates/components/saver) keeps params across restarts, [`secure`](crates/components/secure) connects two programs that have the same key, encrypted, [`stream`](crates/components/stream) connects devices on serial ports and UDP |
-| [`crates/support`](crates/support) | what several components use: [`history`](crates/support/src/history.rs) keeps the latest lines and messages, [`latest`](crates/support/src/latest.rs) the last telemetry from each instance, and [`handles`](crates/support/src/handles.rs) how every instance is now: its params, its telemetry, and whether it's running; [`mcap`](crates/support/src/mcap.rs) writes recordings |
+| [`crates/support`](crates/support) | what several components use: [`history`](crates/support/src/history.rs) keeps the latest lines and messages, and [`mcap`](crates/support/src/mcap.rs) writes recordings |
 | [`crates/testing`](crates/testing) | what the tests of several crates use |
 
 In the library:

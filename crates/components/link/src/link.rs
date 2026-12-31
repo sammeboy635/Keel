@@ -1,11 +1,11 @@
 //! The component.
 
-use keel_core::commands::COMMANDS;
+use std::collections::BTreeMap;
+
 use keel_core::hub::InstanceStopped;
 use keel_core::prelude::*;
-use keel_core::schema::Schema;
+use keel_core::schema::{Group, Schema};
 use keel_stream::{StreamBytes, StreamStatus};
-use keel_support::latest::LatestTlm;
 
 events! {
     pub enum LinkEvent {
@@ -29,7 +29,7 @@ events! {
 ///
 /// With `subscribe::<LogPacket>()` it sends the log, and with `subscribe::<PingerTlm>()` that telemetry. On
 /// the other side it's part of the log and telemetry too, and still says whose it is and from when.
-/// Nothing that the link's own port sends is forwarded.
+/// Nothing that the link's own port sends is forwarded, and no log or telemetry from a third program.
 ///
 /// Telemetry is sent each time it changes, and the latest again when the port opens.
 ///
@@ -62,24 +62,27 @@ impl Component for Link {
             return;
         }
         let mut open = false;
-        let mut latest = LatestTlm::default();
+        // The latest telemetry from each node.
+        let mut latest: BTreeMap<NodeId, Msg> = BTreeMap::new();
 
         while let Some(event) = ctx.next().await {
             match event {
                 // If the port logs or counts what it sends, sending that would make it do so again.
                 LinkEvent::Sent(message) if message.src == self.port => {}
+                // From a third program, whose IDs mean nothing to the other side.
+                LinkEvent::Sent(message) if message.origin.is_some() => {}
                 LinkEvent::Sent(message) => {
                     if open {
                         send!(ctx, self.port, StreamBytes { data: message.to_bytes() });
                     }
                     if message.is_tlm() {
-                        latest.add(message);
+                        latest.insert(message.src, message);
                     }
                 }
                 LinkEvent::Arrived(StreamBytes { data }) => ctx.bus.pass_on(&data, &self.receive),
                 LinkEvent::Port(StreamStatus { open: now_open }) => {
                     if now_open && !open {
-                        for tlm in latest.iter() {
+                        for tlm in latest.values() {
                             send!(ctx, self.port, StreamBytes { data: tlm.to_bytes() });
                         }
                     }
@@ -93,5 +96,9 @@ impl Component for Link {
 
 /// Not commands, or what only keel sends.
 fn can_receive(schema: &Schema) -> bool {
-    schema.kind < COMMANDS || *schema == LogPacket::SCHEMA
+    match schema.group {
+        Group::Message | Group::Telemetry => true,
+        Group::Command => false,
+        Group::Keel => *schema == LogPacket::SCHEMA,
+    }
 }

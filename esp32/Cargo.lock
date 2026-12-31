@@ -467,7 +467,6 @@ dependencies = [
  "embuild",
  "esp-idf-svc",
  "keel-core",
- "keel-support",
  "libc",
  "ssd1306",
 ]
@@ -1076,7 +1075,6 @@ version = "0.1.0"
 dependencies = [
  "keel-core",
  "keel-stream",
- "keel-support",
 ]
 
 [[package]]
@@ -1091,7 +1089,6 @@ name = "keel-saver"
 version = "0.1.0"
 dependencies = [
  "keel-core",
- "keel-support",
 ]
 
 [[package]]

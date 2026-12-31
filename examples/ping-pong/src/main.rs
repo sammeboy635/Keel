@@ -26,7 +26,7 @@ impl Component for Printer {
             match event {
                 PrinterEvent::Line(line) => {
                     let (time, severity) = (line.at.as_secs_f64(), line.severity);
-                    println!("{time:.3} {severity} {}: {}", line.source, line.message);
+                    println!("{time:.3} {severity} {}: {}", ctx.name(&line), line.message);
                 }
             }
         }

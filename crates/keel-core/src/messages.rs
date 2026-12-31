@@ -1,6 +1,5 @@
 //! Declarative proto3 messages, and `Msg`, which carries one from its sender.
 
-use std::borrow::Cow;
 use std::ops::Deref;
 use std::time::Duration;
 
@@ -16,13 +15,14 @@ use super::schema::Schema;
 /// directly: `ping.count`. If one has the same name as a field here, it's `ping.contents.at`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Msg<T = Packed> {
-    /// When it was sent: the time since the system's clock read zero. For a log line that a link passed
-    /// on, it's the other system's clock.
+    /// When it was sent: the time since the system's clock read zero. With an `origin`, it's the other
+    /// program's clock.
     pub at: Duration,
-    /// The name of the instance that sent it, or that logged it in the other system.
-    pub source: Cow<'static, str>,
-    /// That instance's node ID, for replying. `ALL_NODES` if keel itself sent it.
+    /// Who sent it, for replying. `ALL_NODES` if that's keel itself, or `main`. `Handles` has their names.
     pub src: NodeId,
+    /// For a log line or telemetry from another program, whose it is there. Then `src` is the link that it
+    /// came through.
+    pub origin: Option<NodeId>,
     /// The node it's for. `ALL_NODES` is everyone, as for the log and telemetry.
     pub dst: NodeId,
     /// What was sent.
@@ -115,7 +115,7 @@ impl Msg {
     /// The same message with its contents as an `M`, or `None` like `decode`.
     pub fn open<M: Contents>(&self) -> Option<Msg<M>> {
         let contents = self.decode()?;
-        Some(Msg { at: self.at, source: self.source.clone(), src: self.src, dst: self.dst, contents })
+        Some(Msg { at: self.at, src: self.src, origin: self.origin, dst: self.dst, contents })
     }
 
     /// Whether it's a line of the log.
@@ -128,14 +128,14 @@ impl Msg {
         is_tlm(Some(self.schema))
     }
 
-    /// A name for this stream of messages, such as `/nav_pinger/PingMsg`.
-    pub fn topic(&self) -> String {
+    /// A name for this stream of messages, such as `/nav_pinger/PingMsg`, if `sender` is who sent it.
+    pub fn topic(&self, sender: &str) -> String {
         let kind = match self.schema.name {
             _ if self.is_log() => "log",
             _ if self.is_tlm() => "tlm",
             name => name,
         };
-        format!("/{}/{kind}", self.source)
+        format!("/{sender}/{kind}")
     }
 }
 
@@ -152,13 +152,21 @@ impl Msg {
 /// }
 /// ```
 ///
-/// The first number is the message's `KIND`; the others are proto3 field numbers. Both are
-/// part of the wire format: keep them stable. Kinds from `0xFFFF_FE00` up are keel's own. Fields can be any `schema::Field`, such as
-/// `u32`, `u64`, `bool`, `f64`, `String`, or `Duration`, or your own made with `field_type!`. A
-/// `Duration` is sent as a `u64` of whole microseconds, so end its name in `_us` for other tools.
+/// The first number is the message's own; the others are proto3 field numbers, from 1. Both are part of the
+/// wire format: keep them stable. Fields can be any `schema::Field`, such as `u32`, `u64`, `bool`, `f64`,
+/// `String`, or `Duration`. A `Duration` is sent as a `u64` of whole microseconds, so end its name in `_us`
+/// for other tools.
+///
+/// keel's own start with `keel:`, which gives them numbers apart from yours.
 #[macro_export]
 macro_rules! messages {
-    ($(
+    (keel: $( $(#[$meta:meta])* $kind:literal $name:ident { $( $fields:tt )* } )*) => {
+        $crate::messages! { @in Keel $( $(#[$meta])* $kind $name { $( $fields )* } )* }
+    };
+    ($( $(#[$meta:meta])* $kind:literal $name:ident { $( $fields:tt )* } )*) => {
+        $crate::messages! { @in Message $( $(#[$meta])* $kind $name { $( $fields )* } )* }
+    };
+    (@in $group:ident $(
         $(#[$meta:meta])*
         $kind:literal $name:ident { $( $number:literal $field:ident : $ty:ty ),* $(,)? }
     )*) => {
@@ -176,10 +184,9 @@ macro_rules! messages {
 
             #[allow(dead_code)]
             impl $name {
-                /// Its number on the wire. 0 if it isn't sent on the bus.
-                pub const KIND: u32 = $kind;
-                /// Its name and fields.
+                /// Its group, number, name, and fields.
                 pub const SCHEMA: $crate::schema::Schema = $crate::schema::Schema {
+                    group: $crate::schema::Group::$group,
                     kind: $kind,
                     name: stringify!($name),
                     fields: &[$(

@@ -7,9 +7,9 @@ use std::time::Duration;
 
 use keel_console::{ConsoleAnswer, Typed, Typist, BUILT_IN};
 use keel_core::commands::CommandMeta;
+use keel_core::names::Names;
 use keel_core::params::ParamAsk;
 use keel_core::prelude::*;
-use keel_support::handles::Handles;
 use keel_support::history::History;
 
 use crate::http::{content_type, listen, respond, stream_events, Request};
@@ -94,8 +94,8 @@ impl Component for Web {
                 WebEvent::Answered(answer) => typist.answered(answer),
                 WebEvent::Viewer(viewer) => {
                     // The others get what's new first, so that this one doesn't get it twice.
-                    feed.send_news(&mut viewers);
-                    if viewer.try_send(feed.update(true)).is_ok() {
+                    feed.send_news(&mut viewers, &ctx.names);
+                    if viewer.try_send(feed.update(true, &ctx.names)).is_ok() {
                         viewers.push(viewer);
                     }
                 }
@@ -106,7 +106,7 @@ impl Component for Web {
                         // An error only means that the browser went away.
                         thread::spawn(move || serve(&stream, port, self.pages, &web));
                     }
-                    feed.send_news(&mut viewers);
+                    feed.send_news(&mut viewers, &ctx.names);
                     tlm!(ctx, viewers = viewers.len() as u32);
                 }
             }
@@ -192,12 +192,12 @@ impl Feed {
 
     /// Sends what was added since the last call, if anything. Drops viewers that are gone or
     /// too far behind.
-    fn send_news(&mut self, viewers: &mut Vec<SyncSender<String>>) {
+    fn send_news(&mut self, viewers: &mut Vec<SyncSender<String>>, names: &Names) {
         let log_is_sent = self.log_sent == self.log.added();
         if log_is_sent && self.changed.is_empty() && self.new_tlm.is_empty() {
             return;
         }
-        let update = self.update(false);
+        let update = self.update(false, names);
         viewers.retain(|viewer| viewer.try_send(update.clone()).is_ok());
         self.changed.clear();
         self.new_tlm.clear();
@@ -207,15 +207,15 @@ impl Feed {
     /// Everything or only what's new, as JSON. `built_in` lists the console's own commands.
     /// If it's there, the page starts over with this update. `skipped` is how many log lines
     /// came too fast to send.
-    fn update(&self, all: bool) -> String {
+    fn update(&self, all: bool, names: &Names) -> String {
         let instances = self.handles.iter().filter(|handle| all || self.changed.contains(&handle.name));
         let instances = list(instances.map(instance_json));
         let with_news = self.handles.iter().filter(|handle| all || self.new_tlm.contains(&handle.name));
-        let tlm = list(with_news.filter_map(|handle| tlm_json(handle.tlm.as_deref()?)));
+        let tlm = list(with_news.filter_map(|handle| tlm_json(handle.name, handle.tlm.as_deref()?)));
         let first = if all { 0 } else { self.log_sent };
         let kept = self.log.since(first).count() as u64;
         let skipped = if all { 0 } else { self.log.added() - first - kept };
-        let log = list(self.log.since(first).map(|item| self.line_json(item)));
+        let log = list(self.log.since(first).map(|item| line_json(item, names)));
         let built_in = match all {
             true => list(BUILT_IN.iter().map(|(usage, _)| quote(usage))),
             false => "null".to_string(),
@@ -224,21 +224,21 @@ impl Feed {
             r#"{{"built_in":{built_in},"instances":{instances},"tlm":{tlm},"log":{log},"skipped":{skipped}}}"#
         )
     }
+}
 
-    /// Bus messages have the severity `MSG`.
-    fn line_json(&self, item: &Msg) -> String {
-        let (severity, text) = match item.decode::<LogPacket>() {
-            Some(line) => (line.severity.name(), line.message),
-            None => {
-                let (to, name) = (self.handles.node_name(item.dst), item.schema.name);
-                let fields = item.schema.format(&item.payload);
-                ("MSG", format!("-> {to} {name}  {fields}"))
-            }
-        };
-        let (name, at, severity, text) =
-            (quote(&item.source), item.at.as_micros(), quote(severity), quote(&text));
-        format!(r#"{{"name":{name},"at_us":{at},"severity":{severity},"text":{text}}}"#)
-    }
+/// Bus messages have the severity `MSG`.
+fn line_json(item: &Msg, names: &Names) -> String {
+    let (severity, text) = match item.decode::<LogPacket>() {
+        Some(line) => (line.severity.name(), line.message),
+        None => {
+            let (to, name) = (names.of(item.dst), item.schema.name);
+            let fields = item.schema.format(&item.payload);
+            ("MSG", format!("-> {to} {name}  {fields}"))
+        }
+    };
+    let (name, at, severity, text) =
+        (quote(&names.sender(item)), item.at.as_micros(), quote(severity), quote(&text));
+    format!(r#"{{"name":{name},"at_us":{at},"severity":{severity},"text":{text}}}"#)
 }
 
 fn instance_json(instance: &Handle) -> String {
@@ -264,13 +264,12 @@ fn command_json(command: &CommandMeta) -> String {
     format!(r#"{{"name":{name},"doc":{doc},"args":{args}}}"#)
 }
 
-fn tlm_json(item: &Msg) -> Option<String> {
-    let values = item.schema.decode(&item.payload).ok()?;
-    let fields = item.schema.fields.iter().zip(values);
+fn tlm_json(instance: &str, item: &Msg) -> Option<String> {
+    let fields = item.schema.decode(&item.payload).ok()?.into_iter();
     let fields = list(fields.map(|(field, value)| {
         object(&[("name", field.name), ("value", &value.to_string()), ("doc", field.doc)])
     }));
-    let (name, at) = (quote(&item.source), item.at.as_micros());
+    let (name, at) = (quote(instance), item.at.as_micros());
     Some(format!(r#"{{"name":{name},"at_us":{at},"fields":{fields}}}"#))
 }
 
@@ -309,14 +308,14 @@ mod tests {
     fn times_are_sent_in_microseconds() {
         let item = Msg {
             at: Duration::from_millis(1_500),
-            source: "a".into(),
             src: 1,
+            origin: None,
             dst: ALL_NODES,
             contents: Packed { schema: LogPacket::SCHEMA, payload: Vec::new() },
         };
-        let line = Feed::new().line_json(&item);
+        let line = line_json(&item, &Names::default());
         assert!(line.contains(r#""at_us":1500000,"#), "{line}");
-        let tlm = tlm_json(&item).unwrap();
+        let tlm = tlm_json("a", &item).unwrap();
         assert!(tlm.contains(r#""at_us":1500000,"#), "{tlm}");
     }
 }

@@ -26,7 +26,6 @@ use super::clock::{Clock, Time};
 use super::entry::Severity;
 use super::events::Nodes;
 use super::messages::{Contents, Msg};
-use super::system::BUS;
 
 /// How many threads run components, unless `System::threads` says otherwise.
 const THREADS: usize = 2;
@@ -34,13 +33,13 @@ const THREADS: usize = 2;
 /// How long a component can take for one event before it counts as stuck. In real time.
 const STUCK_AFTER: Duration = Duration::from_secs(1);
 
-crate::messages! {
+crate::messages! { keel:
     /// The hub sends this to everyone when an instance has taken a second for one event.
-    0xFFFF_FF02 InstanceStuck { 1 id: NodeId }
+    4 InstanceStuck { 1 id: NodeId }
     /// It was stuck, but is done with that event.
-    0xFFFF_FF03 InstanceRecovered { 1 id: NodeId }
+    5 InstanceRecovered { 1 id: NodeId }
     /// Its `run` returned or panicked. Not sent during shutdown, when they all do.
-    0xFFFF_FF04 InstanceStopped { 1 id: NodeId }
+    6 InstanceStopped { 1 id: NodeId }
 }
 
 /// A component's `run`, stopped at the event it's waiting for.
@@ -51,7 +50,7 @@ type Worker = Sender<(NodeId, Paused)>;
 
 /// Everything that the hub's thread reacts to.
 pub(super) enum HubMsg {
-    /// What a component sent, to a node or only to be recorded.
+    /// What a component sent.
     Message(Msg),
     /// Someone new who hears messages.
     Listen(Listener),
@@ -125,7 +124,7 @@ impl Hub {
         let mut state = State {
             rx,
             router: Router::new(),
-            bus: Bus::new(BUS, ALL_NODES, time.clone(), tx.clone()),
+            bus: Bus::new(ALL_NODES, time.clone(), tx.clone()),
             components: BTreeMap::new(),
             ready: VecDeque::new(),
             checked: Duration::ZERO,
@@ -148,9 +147,9 @@ impl Hub {
         &self.time
     }
 
-    /// For the instance `source`, on node `node`, to send with.
-    pub fn bus(&self, source: &'static str, node: NodeId) -> Bus {
-        Bus::new(source, node, self.time.clone(), self.tx.clone())
+    /// For the instance on this node to send with.
+    pub fn bus(&self, node: NodeId) -> Bus {
+        Bus::new(node, self.time.clone(), self.tx.clone())
     }
 
     /// Calls `deliver` with every message from now on that `node` hears with `hears`, until it returns

@@ -15,6 +15,8 @@ type Check = dyn Fn(&str, Option<&str>) -> Result<Value, Rejected> + Send + Sync
 /// Reaches one instance, whatever its type. A component that lists `Instance(Handle)` in
 /// `events!` gets one for every other instance.
 ///
+/// Copies share its commands and params, so they're small.
+///
 /// It says how the instance was when it started. Whoever keeps it can bring it up to date, with
 /// `param_changed` for each `ParamChange`, and by setting `tlm` and `running` from what the instance sends.
 #[derive(Clone)]
@@ -24,9 +26,9 @@ pub struct Handle {
     /// Its node ID.
     pub id: NodeId,
     /// What it can be told to do.
-    pub commands: Vec<CommandMeta>,
+    pub commands: Arc<[CommandMeta]>,
     /// Its params, with the values they started with. It sends a `ParamChange` when one is set.
-    pub params: Vec<ParamInfo>,
+    pub params: Arc<[ParamInfo]>,
     /// Its latest telemetry. `None` until whoever keeps this has heard some. In a box, because most copies
     /// of a handle never have any.
     pub tlm: Option<Box<Msg>>,
@@ -39,7 +41,7 @@ impl Handle {
     pub(super) fn new<P>(
         name: &'static str,
         id: NodeId,
-        commands: Vec<CommandMeta>,
+        commands: Arc<[CommandMeta]>,
         params: &Params<P>,
     ) -> Self
     where
@@ -49,7 +51,20 @@ impl Handle {
         let check = move |name: &str, raw: Option<&str>| {
             start.clone().change(name, raw).map(|param| param.value)
         };
-        Self { name, id, commands, params: params.list(), tlm: None, running: true, check: Arc::new(check) }
+        Self {
+            name,
+            id,
+            commands,
+            params: params.list().into(),
+            tlm: None,
+            running: true,
+            check: Arc::new(check),
+        }
+    }
+
+    /// Whether `message` is from this instance.
+    pub fn sent<T>(&self, message: &Msg<T>) -> bool {
+        message.src == self.id && message.origin.is_none()
     }
 
     /// Sends a command as an operator would type it, `[command, args..]`, from whoever `bus` belongs to.
@@ -84,8 +99,10 @@ impl Handle {
     pub fn param_changed(&mut self, change: &ParamChange) {
         // The same check as for setting it, so the value has the param's own type.
         let Ok(value) = (self.check)(&change.name, Some(&change.value)) else { return };
-        if let Some(param) = self.params.iter_mut().find(|param| param.name == change.name) {
-            param.value = value;
+        let is_new = |param: &ParamInfo| param.name == change.name && param.value != value;
+        if let Some(index) = self.params.iter().position(is_new) {
+            // Only now does this copy get a list of its own.
+            Arc::make_mut(&mut self.params)[index].value = value;
         }
     }
 }

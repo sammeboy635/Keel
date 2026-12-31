@@ -6,6 +6,7 @@ use super::bus::NodeId;
 use super::events::Reader;
 use super::hub::Seat;
 use super::messages::Msg;
+use super::names::Names;
 use super::params::ParamSet;
 
 /// What arrives for a component. The large ones are in a box, because the channel sets aside room for 31 of
@@ -16,6 +17,8 @@ pub(super) enum Mail<E> {
     Set(Box<ParamSet>),
     /// This node wants to know which of its params aren't as they started.
     Ask(NodeId),
+    /// Everyone's names, with one more that's about to start.
+    Names(Box<Names>),
     Quit,
 }
 

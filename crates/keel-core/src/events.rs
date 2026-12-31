@@ -174,7 +174,7 @@ impl<T> HoldsOther for Own<T> {}
 /// or `Changed on MyParams.{rate, size}` for either of them.
 ///
 /// With `from bus`, it arrives with each message of that type: `Ping(Msg<PingMsg>) from bus`. Then
-/// `ping.count` is one of its fields and `ping.src` is who sent it, whose name is `ping.source`: see
+/// `ping.count` is one of its fields and `ping.src` is the ID of who sent it, for an answer: see
 /// [`Msg`](crate::messages::Msg). `Changed(Msg<ParamChange>) from bus` arrives whenever a
 /// param of another component is set, because that's sent to everyone.
 ///

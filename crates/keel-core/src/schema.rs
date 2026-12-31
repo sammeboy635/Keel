@@ -93,69 +93,16 @@ fn micros(time: Duration) -> u64 {
     time.as_micros().try_into().unwrap_or(u64::MAX)
 }
 
-/// Wraps a field type in one of your own, to give it methods or keep units apart:
-///
-/// ```
-/// use keel_core::prelude::*;
-///
-/// field_type! {
-///     /// A length.
-///     #[derive(Copy, PartialOrd)]
-///     pub struct Meters(f64);
-/// }
-///
-/// impl Meters {
-///     pub fn as_feet(self) -> f64 {
-///         self.0 / 0.3048
-///     }
-/// }
-///
-/// messages! {
-///     1 Altitude { 1 height: Meters }
-/// }
-/// ```
-///
-/// It's sent and described exactly as the type inside, so switching a field to it or back
-/// changes nothing for receivers or recordings. Consoles and other tools that read any message
-/// show the plain value.
-///
-/// It gets `Debug`, `Clone`, `Default`, and `PartialEq`; derive others as above. Implement
-/// `Display` to use it in the log text of `telemetry!`.
-#[macro_export]
-macro_rules! field_type {
-    ($( $(#[$meta:meta])* $vis:vis struct $name:ident($inner:ty); )*) => {
-        $(
-            $(#[$meta])*
-            #[derive(Debug, Clone, Default, PartialEq)]
-            $vis struct $name(#[allow(missing_docs)] pub $inner);
-
-            impl $crate::schema::Field for $name {
-                const TYPE: $crate::schema::FieldType = <$inner as $crate::schema::Field>::TYPE;
-
-                fn to_wire(&self) -> $crate::proto_wire::Wire<'_> {
-                    $crate::schema::Field::to_wire(&self.0)
-                }
-
-                fn from_wire(wire: $crate::proto_wire::Wire) -> Option<Self> {
-                    <$inner as $crate::schema::Field>::from_wire(wire).map(Self)
-                }
-            }
-        )*
-    };
-}
-
-pub use field_type;
-
 /// A field's value, whatever its type.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Value {
-    /// A whole number, or the number of an enum value.
+    /// A whole number.
     Uint(u64),
     /// A number with a fraction.
     Float(f64),
     /// On or off.
     Bool(bool),
-    /// Text, or bytes as hex.
+    /// Text, the name of an enum value, or bytes as hex.
     Text(String),
 }
 
@@ -227,15 +174,37 @@ impl FieldDef {
             FieldType::Bool => Value::Bool(read(wire)?),
             FieldType::String => Value::Text(read(wire)?),
             FieldType::Bytes => Value::Text(hex(&read::<Vec<u8>>(wire)?)),
-            FieldType::Uint32 | FieldType::Uint64 | FieldType::Enum(_) => Value::Uint(read(wire)?),
+            FieldType::Uint32 | FieldType::Uint64 => Value::Uint(read(wire)?),
+            FieldType::Enum(names) => {
+                let number: u64 = read(wire)?;
+                // Without a name, it's from a newer version.
+                names.get(number as usize).map_or(Value::Uint(number), |name| Value::Text(name.to_string()))
+            }
         })
     }
 }
 
-/// What kind of message something is: its number, name, and fields.
+/// Who declares a type of message. Each group has numbers of its own. A link sends the group as its number
+/// here, so only add new ones at the end.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[repr(u8)]
+pub enum Group {
+    /// `messages!`
+    Message,
+    /// `commands!`
+    Command,
+    /// `telemetry!`
+    Telemetry,
+    /// keel itself: `LogPacket`, `ParamChange`.
+    Keel,
+}
+
+/// What kind of message something is: its group, number, name, and fields.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Schema {
-    /// Its `KIND`. 0 if it isn't sent on the bus.
+    /// Who declared it.
+    pub group: Group,
+    /// Its number in that group. 0 for all telemetry, which only the name tells apart.
     pub kind: u32,
     /// The message's name, without a package.
     pub name: &'static str,
@@ -262,19 +231,18 @@ impl Schema {
         Ok(Read { fields: self.fields.iter(), sent })
     }
 
-    /// The value of every field, in order.
-    pub fn decode(&self, payload: &[u8]) -> Result<Vec<Value>, Malformed> {
+    /// Every field with its value, in order.
+    pub fn decode(&self, payload: &[u8]) -> Result<Vec<(&'static FieldDef, Value)>, Malformed> {
         let mut read = self.read(payload)?;
-        self.fields.iter().map(|field| field.value(read.next_wire())).collect()
+        self.fields.iter().map(|field| Ok((field, field.value(read.next_wire())?))).collect()
     }
 
     /// `name=value` for every field.
     pub fn format(&self, payload: &[u8]) -> String {
-        let Ok(values) = self.decode(payload) else {
+        let Ok(fields) = self.decode(payload) else {
             return "(malformed)".to_string();
         };
-        let fields = self.fields.iter().zip(values);
-        let texts: Vec<_> = fields.map(|(f, v)| format!("{}={v}", f.name)).collect();
+        let texts: Vec<_> = fields.iter().map(|(f, v)| format!("{}={v}", f.name)).collect();
         texts.join("  ")
     }
 

@@ -93,6 +93,9 @@ impl Component for Lora {
         while let Some(event) = ctx.next().await {
             match event {
                 LoraEvent::Cmd(LoraCmd::Send { text }) => {
+                    if !ctx.params().enabled {
+                        log!(ctx, WARN, "Can't send: the radio is off");
+                    }
                     station.queue(text.into_bytes(), &mut ctx);
                 }
                 LoraEvent::Send(StreamBytes { data }) => station.queue(data, &mut ctx),
@@ -176,11 +179,14 @@ impl Station {
     fn queue(&mut self, data: Vec<u8>, ctx: &mut Context<Lora>) {
         let LoraParams { enabled, max_waiting, .. } = ctx.params();
         if !enabled {
-            log!(ctx, WARN, "Can't send: the radio is off");
-        } else if data.len() > MAX_PACKET {
+            // Only counted, like at any closed port, or it could be a line for every message.
+            return tlm!(ctx, dropped += 1);
+        }
+        if data.len() > MAX_PACKET {
             log!(ctx, WARN, "Can't send {} bytes: the most is {MAX_PACKET}", data.len());
             return tlm!(ctx, too_long += 1);
-        } else if self.waiting.len() >= max_waiting as usize {
+        }
+        if self.waiting.len() >= max_waiting as usize {
             log!(ctx, WARN, "Can't send: {} packets are already waiting", self.waiting.len());
         } else {
             self.waiting.push_back(data);

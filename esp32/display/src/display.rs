@@ -2,7 +2,6 @@
 
 use keel_core::prelude::*;
 use keel_core::schema::Value;
-use keel_support::latest::LatestTlm;
 
 use crate::screen::{Error, Screen, ScreenPins, COLUMNS, LINES};
 
@@ -28,6 +27,7 @@ commands! {
 events! {
     pub enum DisplayEvent {
         Cmd(DisplayCmd) to self,
+        Instance(Handle),
         /// Includes the telemetry of every component.
         Recorded(Msg) from all,
         Switched on DisplayParams.enabled,
@@ -62,8 +62,9 @@ impl Component for Display {
             screen,
             lines: self.lines.map(str::to_string),
             shown: Default::default(),
-            latest: LatestTlm::default(),
+            handles: Handles::default(),
         };
+        page.handles.add(ctx.handle());
         page.switch(&mut ctx);
 
         while let Some(event) = ctx.next().await {
@@ -72,8 +73,10 @@ impl Component for Display {
                 DisplayEvent::Cmd(DisplayCmd::Clear { line }) => {
                     page.set(line, String::new(), &ctx);
                 }
-                DisplayEvent::Recorded(item) if item.is_tlm() => page.latest.add(item),
-                DisplayEvent::Recorded(_) => {}
+                DisplayEvent::Instance(handle) => page.handles.add(handle),
+                DisplayEvent::Recorded(item) => {
+                    page.handles.update(&item);
+                }
                 DisplayEvent::Switched => page.switch(&mut ctx),
                 DisplayEvent::Draw if ctx.tlm.working => {
                     if let Err(error) = page.draw() {
@@ -93,7 +96,8 @@ struct Page {
     lines: [String; LINES],
     /// The text that's on the screen now.
     shown: [String; LINES],
-    latest: LatestTlm,
+    /// With the latest telemetry of each.
+    handles: Handles,
 }
 
 impl Page {
@@ -152,9 +156,9 @@ impl Page {
     }
 
     fn value(&self, instance: &str, name: &str) -> Option<Value> {
-        let latest = self.latest.of(instance)?;
-        let index = latest.schema.fields.iter().position(|field| field.name == name)?;
-        latest.schema.decode(&latest.payload).ok()?.into_iter().nth(index)
+        let latest = self.handles.find(instance)?.tlm.as_deref()?;
+        let fields = latest.schema.decode(&latest.payload).ok()?;
+        fields.into_iter().find(|(field, _)| field.name == name).map(|(_, value)| value)
     }
 }
 

@@ -120,7 +120,7 @@ fn a_command_for_a_stopped_instance_is_logged() {
     assert!(messages.any(|message| message.decode() == Some(InstanceStopped { id: 1 })));
     worker.command(&bus, &["start"]).unwrap();
     let mut lines = messages.filter_map(|message| message.decode::<LogPacket>());
-    assert_eq!(lines.next().unwrap().message, "No node 1 (WorkerCmd_Start from worker)");
+    assert_eq!(lines.next().unwrap().message, "No node 1 (WorkerCmd_Start from node 1)");
     system.shutdown();
 }
 
@@ -514,8 +514,8 @@ impl Component for Auditor {
     async fn run(self, mut ctx: Context<Self>) {
         while let Some(event) = ctx.next().await {
             let _ = self.0.send(match event {
-                AuditorEvent::Line(line) => format!("{} logged {}", line.source, line.message),
-                AuditorEvent::Sent(note) => format!("{} sent {}", note.source, note.n),
+                AuditorEvent::Line(line) => format!("{} logged {}", line.src, line.message),
+                AuditorEvent::Sent(note) => format!("{} sent {}", note.src, note.n),
             });
         }
     }
@@ -535,5 +535,5 @@ fn from_all_hears_one_type_from_anyone_to_anyone() {
     two.log(Severity::LO, "bye");
     system.shutdown();
     let heard: Vec<_> = rx.iter().collect();
-    assert_eq!(heard, ["one logged hello", "one sent 7", "two logged bye"]);
+    assert_eq!(heard, ["1 logged hello", "1 sent 7", "2 logged bye"]);
 }

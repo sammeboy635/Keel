@@ -20,7 +20,7 @@ fn passed_on(data: &[u8]) -> Vec<Msg> {
     let hub = Hub::new(Clock::os());
     let (tx, heard) = mpsc::channel();
     hub.listen(ALL_NODES, &subscribe::<Msg>(), move |item| tx.send(item.clone()).is_ok());
-    hub.bus("link", 5).pass_on(data, &[NoteTlm::SCHEMA, Note::SCHEMA, LogPacket::SCHEMA]);
+    hub.bus(5).pass_on(data, &[NoteTlm::SCHEMA, Note::SCHEMA, LogPacket::SCHEMA]);
     hub.stop();
     heard.try_iter().collect()
 }
@@ -30,8 +30,8 @@ fn messages_reach_another_program() {
     let hub = Hub::new(Clock::os());
     let (tx, sent) = mpsc::channel();
     hub.listen(ALL_NODES, &subscribe::<Msg>(), move |item| tx.send(item.clone()).is_ok());
-    hub.bus("a", 1).send(ALL_NODES, &Note { n: 7 });
-    hub.bus("a", 1).log(Severity::WARN, "Hot");
+    hub.bus(1).send(ALL_NODES, &Note { n: 7 });
+    hub.bus(1).log(Severity::WARN, "Hot");
     hub.stop();
     let sent: Vec<_> = sent.try_iter().collect();
 
@@ -40,7 +40,7 @@ fn messages_reach_another_program() {
     assert_eq!(note.decode(), Some(Note { n: 7 }));
 
     let [line] = &passed_on(&sent[1].to_bytes())[..] else { panic!() };
-    assert_eq!((line.at, &line.source), (sent[1].at, &sent[1].source));
+    assert_eq!((line.at, line.src, line.origin), (sent[1].at, 5, Some(1)));
     assert_eq!(line.decode::<LogPacket>().unwrap().message, "Hot");
 
     assert!(passed_on(&[]).is_empty(), "a log line without a name");
@@ -59,7 +59,7 @@ fn addressing_rules() {
         rx
     });
 
-    let bus = |id| hub.bus("test", id);
+    let bus = |id| hub.bus(id);
     assert!(bus(2).send(1, &Note { n: 10 }));
     assert!(bus(2).send(ALL_NODES, &Note { n: 20 }));
     assert!(bus(2).send(77, &Note { n: 30 }));
@@ -77,8 +77,8 @@ fn addressing_rules() {
     );
     assert_eq!(heard[2], [20]);
 
-    let warnings = recorded.iter().filter(|item| item.source == "bus");
+    let warnings = recorded.iter().filter(|item| item.src == ALL_NODES);
     let warnings: Vec<_> = warnings.map(|w| LogPacket::decode(&w.payload).unwrap()).collect();
     assert_eq!(warnings.len(), 1);
-    assert_eq!(warnings[0].message, "No node 77 (Note from test)");
+    assert_eq!(warnings[0].message, "No node 77 (Note from node 2)");
 }

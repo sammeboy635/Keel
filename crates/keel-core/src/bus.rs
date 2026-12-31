@@ -11,9 +11,8 @@ use super::clock::Time;
 use super::entry::{LogPacket, Severity};
 use super::hub::HubMsg;
 use super::messages::{Contents, Msg, Packed, Received};
-use super::params::ParamChange;
-use super::schema::Schema;
-use super::tlm::TELEMETRY;
+use super::params::ParamAsk;
+use super::schema::{Group, Schema};
 
 /// A node's address on the bus. Each instance has one, given to `System::spawn`.
 pub type NodeId = u32;
@@ -21,32 +20,28 @@ pub type NodeId = u32;
 /// Everyone: every other node when sending, any sender when listening. No component has this ID.
 pub const ALL_NODES: NodeId = 0;
 
-/// Kinds from this one up are keel's own, and components can't send them.
-const KEEL_KINDS: u32 = ParamChange::KIND;
-
 /// Whether it's telemetry.
 pub(super) const fn is_tlm(schema: Option<Schema>) -> bool {
-    matches!(schema, Some(Schema { kind: TELEMETRY, .. }))
+    matches!(schema, Some(Schema { group: Group::Telemetry, .. }))
 }
 
-/// Whether it's a kind that only keel sends: `ParamChange`, `LogPacket`.
+/// Whether only keel sends it, such as `ParamChange`. Any component can send a `ParamAsk`.
 pub(super) const fn is_keels(schema: Option<Schema>) -> bool {
-    matches!(schema, Some(Schema { kind: KEEL_KINDS.., .. }))
+    matches!(schema, Some(Schema { group: Group::Keel, kind, .. }) if kind != ParamAsk::SCHEMA.kind)
 }
 
 /// One instance's end of the bus, `ctx.bus`. Everything that it sends goes through here, stamped with
-/// its name, its ID, and the time.
+/// its ID and the time.
 #[derive(Clone)]
 pub struct Bus {
-    source: &'static str,
     node: NodeId,
     pub(super) time: Time,
     hub: Sender<HubMsg>,
 }
 
 impl Bus {
-    pub(super) fn new(source: &'static str, node: NodeId, time: Time, hub: Sender<HubMsg>) -> Self {
-        Self { source, node, time, hub }
+    pub(super) fn new(node: NodeId, time: Time, hub: Sender<HubMsg>) -> Self {
+        Self { node, time, hub }
     }
 
     /// The time since the system's clock read zero.
@@ -71,16 +66,15 @@ impl Bus {
         self.send_packed(ALL_NODES, packet.pack());
     }
 
-    /// Sends everyone what `source` sent in another program, at that time there.
-    pub(super) fn send_for(&self, source: String, at: Duration, contents: Packed) {
-        let message = Msg { at, source: source.into(), src: self.node, dst: ALL_NODES, contents };
+    /// Sends everyone what `origin` sent in another program, at that time there.
+    pub(super) fn send_for(&self, origin: NodeId, at: Duration, contents: Packed) {
+        let message = Msg { at, src: self.node, origin: Some(origin), dst: ALL_NODES, contents };
         let _ = self.hub.send(HubMsg::Message(message));
     }
 
     /// Sends anything, unchecked.
     pub(super) fn send_packed(&self, dst: NodeId, contents: Packed) -> bool {
-        let source = self.source.into();
-        let message = Msg { at: self.now(), source, src: self.node, dst, contents };
+        let message = Msg { at: self.now(), src: self.node, origin: None, dst, contents };
         self.hub.send(HubMsg::Message(message)).is_ok()
     }
 
@@ -207,8 +201,9 @@ impl Subscription {
         is_for_it
             && (self.from == ALL_NODES || self.from == message.src)
             && self.schema.is_none_or(|schema| {
-                // The name too, because all telemetry has the same kind. Opening it checks the rest.
-                schema.kind == message.schema.kind && schema.name == message.schema.name
+                let sent = message.schema;
+                // The name too, because all telemetry has the same number. Opening it checks the rest.
+                (schema.group, schema.kind) == (sent.group, sent.kind) && schema.name == sent.name
             })
     }
 }
@@ -271,6 +266,6 @@ impl Router {
             !is_wanted || deliver(message)
         });
         let Some(dst) = missing else { return Ok(()) };
-        Err(format!("No node {dst} ({} from {})", message.schema.name, message.source))
+        Err(format!("No node {dst} ({} from node {})", message.schema.name, message.src))
     }
 }

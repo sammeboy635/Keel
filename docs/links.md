@@ -88,12 +88,13 @@ One `StreamBytes` is one packet, and holds one `Msg`, made with `message.to_byte
 
 | Part | What it is |
 |---|---|
-| `kind` | which type it is: 1 for a `PingMsg` |
+| `group` | who declared the type: `messages!`, `commands!`, `telemetry!`, or keel itself |
+| `kind` | its number in that group: 1 for a `PingMsg` |
 | `payload` | the message itself, as proto3 |
-| `at`, `source` | only for the log and telemetry: when it was, and whose |
-| `name` | only for telemetry: its type, such as `PingerTlm`, because all of it has kind 0 |
+| `at`, `origin` | only for the log and telemetry: when it was, and the ID of whose it is |
+| `name` | only for telemetry: its type, such as `PingerTlm`, because all of it has number 0 |
 
-The other side looks for the kind in its `receive` list. If it's there, the link knows how to read the message. If not, it drops the packet.
+The other side looks for the type in its `receive` list. If it's there, the link knows how to read the message. If not, it drops the packet.
 
 ## Good to know
 
@@ -102,7 +103,9 @@ The other side looks for the kind in its `receive` list. If it's there, the link
 - **Nothing goes around in circles.** A link never hears what it sent itself, so it doesn't forward what just arrived.
 - **Messages can get lost,** and all of them are while the port is closed or the radio is off. Neither side is told.
 - **It can't send every `Msg`.** That would include its own packets to the port. List the types instead.
-- **Telemetry goes by type.** With `subscribe::<PingerTlm>()` in `send` and `PingerTlm::SCHEMA` in `receive`, the other side has it as if it were its own, under the same instance name. It's sent each time it changes, which can be a lot for a radio, and the latest again when the port opens. The recorder keeps it. The console and the web page don't show it yet, because they only show this program's instances.
+- **Telemetry goes by type.** With `subscribe::<PingerTlm>()` in `send` and `PingerTlm::SCHEMA` in `receive`, the other side has it too. It's sent each time it changes, which can be a lot for a radio, and the latest again when the port opens. A component there hears it with `There(Msg<PingerTlm>) from Map.link`, and the recorder keeps it. The console's `tlm list` and the web page only list their own program's instances.
+- **IDs of the two sides don't get mixed up.** Both can have a node 3. A log line or telemetry from the other side has the link's ID as `src`, and `origin` is `Some(3)`. One from this program has no `origin`. Names stay in their own program, so the log shows such a line as from `node 3`.
+- **The log and telemetry only go one link far.** What came from another program isn't forwarded to a third.
 - **Nothing that the link's own port sends is forwarded.** Otherwise a port that logs "Can't send" would be sent that line, and log it again.
 - **Spawn the link before its port,** or it misses that the port opened.
 - **Commands can't be received.** Nothing is signed, so whoever can reach the port could send them.
@@ -139,7 +142,7 @@ flowchart LR
 
 The `Terminal` only knows the ID that it sends lines to. With `console: LINK` that's the board's console, and with `console: CONSOLE` it would be its own program's.
 
-The log is sent like anything else: the board has `subscribe::<LogPacket>()` in `send`, and the computer has `LogPacket::SCHEMA` in `receive`. It arrives as part of that program's own log, still with who logged each line and when, so the `Console` prints it like its own. Lines from before the computer connected aren't sent.
+The log is sent like anything else: the board has `subscribe::<LogPacket>()` in `send`, and the computer has `LogPacket::SCHEMA` in `receive`. It arrives as part of that program's own log, still with when it was, and the `Console` prints it with the ID of who logged it on the board: `node 3`. Lines from before the computer connected aren't sent.
 
 One computer at a time: while `--console` is open, a second one waits.
 

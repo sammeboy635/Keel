@@ -13,14 +13,16 @@ use std::time::Duration;
 use super::address::{Address, Mail};
 use super::bus::{subscribe, Bus, Listener, NodeId, Subscription, ALL_NODES};
 use super::clock::{Clock, Time};
-use super::commands::{CommandMeta, COMMANDS};
+use super::commands::CommandMeta;
 use super::context::{Context, NodeParam};
 use super::entry::Severity;
 use super::events::{Events, Heard, Subscriptions};
 use super::handle::Handle;
 use super::hub::{Advance, Hub};
 use super::messages::{Contents, Msg};
+use super::names::Names;
 use super::params::{ParamAsk, ParamSet, ParamTable, Params};
+use super::schema::Group;
 use super::tlm::TlmTable;
 use super::when::When;
 
@@ -86,20 +88,20 @@ impl<C: Component> Spawn for With<C> {
     }
 }
 
-/// The bus's name in the log.
-pub const BUS: &str = "bus";
-
-/// What the log calls the program itself, when it sends something with `System::send`.
-pub const MAIN: &str = "main";
+/// What the log calls keel itself, and `main` when it sends something with `System::send`. Both are on
+/// node 0.
+pub const KEEL: &str = "keel";
 
 /// Names already used by the console or the framework, so no instance can have them.
-const RESERVED: [&str; 8] = ["param", "tlm", "help", "quit", "exit", "all", BUS, MAIN];
+const RESERVED: [&str; 8] = ["param", "tlm", "help", "quit", "exit", "restart", "all", KEEL];
 
 /// What it takes to stop an instance.
 struct Spawned {
     handle: Handle,
     /// Lists something `from all`, or has a `subscribe::<Msg>()`, so it stops after the others.
     outlasts: bool,
+    /// Gives it everyone's names.
+    name: Box<dyn Fn(Names)>,
     quit: Box<dyn Fn()>,
     /// Ends when it has finished.
     finished: Receiver<()>,
@@ -113,6 +115,7 @@ pub struct System {
     /// For what the program itself sends.
     main: Bus,
     instances: Vec<Spawned>,
+    names: Names,
     /// Those that list `Instance` in their events.
     reaching: Vec<Box<dyn Fn(Handle) -> bool + Send>>,
     quit: Sender<()>,
@@ -153,9 +156,10 @@ impl System {
         let (quit, quits) = mpsc::channel();
         let hub = Hub::start(time);
         Self {
-            main: hub.bus(MAIN, ALL_NODES),
+            main: hub.bus(ALL_NODES),
             hub,
             instances: Vec::new(),
+            names: Names::default(),
             reaching: Vec::new(),
             quit,
             quits,
@@ -199,17 +203,22 @@ impl System {
         };
         let outlasts = events.heard.iter().any(is_from_all);
 
+        // First, so that everyone has its name before anything that it sends.
+        self.names = self.names.with(id, name);
+        self.instances.iter().for_each(|other| (other.name)(self.names.clone()));
+
+        let commands: Arc<[CommandMeta]> = events.commands.into();
         let (tx, mail) = mpsc::channel();
         let address = Address { id, tx, seat: self.hub.seat(id) };
-        self.hub.listen(id, &ALL_NODES, for_keel(&address, events.commands.clone(), self.hub.bus(name, id)));
+        let bus = self.hub.bus(id);
+        self.hub.listen(id, &ALL_NODES, for_keel(&address, commands.clone(), bus.clone()));
         let nodes = self.attach(name, &address, events.heard, &component, &params.now);
         // It can be sent messages now, such as its saved params.
-        let handle = Handle::new(name, id, events.commands, &params);
+        let handle = Handle::new(name, id, commands, &params);
         self.introduce(&handle, &address, events.instance);
 
-        let bus = self.hub.bus(name, id);
         let (own, quit) = (address.clone(), self.quit.clone());
-        let mut ctx = Context::new(own, handle.clone(), mail, params, bus, quit);
+        let mut ctx = Context::new(own, handle.clone(), mail, params, bus, self.names.clone(), quit);
         ctx.listen(events.timed, nodes, &component);
         // In a box, or the `async` below would set aside room for it twice.
         let run = Box::pin(component.run(ctx));
@@ -220,10 +229,13 @@ impl System {
             run.await;
         });
 
-        let to = address.clone();
+        let (to, named) = (address.clone(), address.clone());
         self.instances.push(Spawned {
             handle,
             outlasts,
+            name: Box::new(move |names| {
+                named.deliver(Mail::Names(Box::new(names)));
+            }),
             quit: Box::new(move || {
                 to.deliver(Mail::Quit);
             }),
@@ -355,7 +367,7 @@ impl System {
 /// it's a command that isn't one of `commands`. The rest is up to its events.
 fn for_keel<E: Send + 'static>(
     address: &Address<E>,
-    commands: Vec<CommandMeta>,
+    commands: Arc<[CommandMeta]>,
     bus: Bus,
 ) -> impl Fn(&Msg) -> bool + Send + 'static {
     let own = address.clone();
@@ -366,11 +378,11 @@ fn for_keel<E: Send + 'static>(
         if message.decode::<ParamAsk>().is_some() {
             return own.deliver(Mail::Ask(message.src));
         }
-        let is_command = (COMMANDS..COMMANDS + 128).contains(&message.schema.kind);
+        let is_command = message.schema.group == Group::Command;
         let is_known = commands.iter().any(|command| command.schema == message.schema);
         if is_command && !is_known && message.dst != ALL_NODES {
-            let (name, source) = (message.schema.name, &message.source);
-            bus.log(Severity::WARN, format!("Not one of my commands: {name} from {source}"));
+            let (name, sender) = (message.schema.name, message.src);
+            bus.log(Severity::WARN, format!("Not one of my commands: {name} from node {sender}"));
         }
         true
     }

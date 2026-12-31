@@ -9,7 +9,6 @@ publish = false
 
 [dependencies]
 keel-core = { path = "../../keel-core" }
-keel-support = { path = "../../support" }
 
 [dev-dependencies]
 keel-ping-pong = { path = "../../../examples/ping-pong" }

@@ -11,23 +11,23 @@ use super::entry::Severity;
 use super::error::Rejected;
 use super::schema::Value;
 
-crate::messages! {
+crate::messages! { keel:
     /// Asks a component, or all of them, which params aren't as they started. It answers with a
     /// `ParamChange` for each, to only whoever asked.
     ///
     /// For a component that needs to know everyone's params: a `Handle` has what they started as, and each
     /// change after this arrives by itself.
-    0xFFFF_FEFF ParamAsk {}
+    1 ParamAsk {}
 
     /// Sent to everyone by a component when one of its params is set, and to whoever sent it a `ParamAsk`.
     /// To know about its own, a component lists an event with `on` instead.
-    0xFFFF_FF00 ParamChange {
+    2 ParamChange {
         1 name: String,
         2 value: String,
     }
 
     /// Sent to a component to set one of its params. The value was already checked.
-    0xFFFF_FF01 ParamSet {
+    3 ParamSet {
         1 name: String,
         2 value: String,
     }

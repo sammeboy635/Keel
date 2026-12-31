@@ -1,6 +1,6 @@
 //! Log lines: `log!`, and the proto3 message that each one is.
 //!
-//! A line goes on the bus like anything else, but isn't addressed to anyone. keel keeps and prints none
+//! A line is a message to everyone, like any other. keel keeps and prints none
 //! itself: that's up to the components that list `Line(Msg<LogPacket>) from all`, or any `Msg`, as the console
 //! and the recorder do.
 
@@ -51,12 +51,12 @@ impl fmt::Display for Severity {
     }
 }
 
-crate::messages! {
+crate::messages! { keel:
     /// One line of the log. Who logged it and when is in the `Msg` that it arrives in.
     ///
     /// Don't reuse field numbers 1, 2, 3, and 6: they were the time, the instance, the event's name, and
     /// its ID.
-    0xFFFF_FF05 LogPacket {
+    7 LogPacket {
         4 severity: Severity,
         5 message: String,
     }
