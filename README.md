@@ -143,7 +143,7 @@ What a component lists in `events!` decides what it's sent:
 | `Ping(Msg<PingMsg>) from bus` | another node sends that message to it, or to everyone (any name) |
 | `Ping(PingMsg) from bus` | the same, when only the contents matter, not who sent it or when |
 | `Received(Msg<StreamBytes>) to self` | another node sends that message to it, not to everyone (any name) |
-| `Position(Msg<GnssPosition>) from MyParams.gnss` | the node with the ID in that param, or field of the component, sends that message (any name) |
+| `Position(Msg<GnssPosition>) from MyParams.gnss` | the node with the ID in that param, or field of the component, sends that message (any name). A field can also be a `Vec<NodeId>`, for several |
 | `Heard(Msg) from bus` | another node sends it any message (any name) |
 | `PortChanged on MyParams.port` | that param was set (any name) |
 | `Changed(Msg<ParamChange>) from bus` | a param of another component is set (any name) |
@@ -165,7 +165,7 @@ Everything a component sends is a `Msg`, whether it goes to another component, t
 
 [`docs/sending.md`](docs/sending.md) has charts of how it all travels.
 
-To send one over a network or serial link, there's `Frame` in [`bus.rs`](crates/keel-core/src/bus.rs). No such link exists yet.
+To send one over a link to another computer, there's `Frame` in [`bus.rs`](crates/keel-core/src/bus.rs). [`Link`](crates/components/link/src/link.rs) uses it to forward messages between two computers, over UDP or the ESP32's LoRa radio. [`docs/links.md`](docs/links.md) has charts of that.
 
 ## Features that work on every component
 
@@ -254,7 +254,7 @@ Both work without a simulation too, but then nothing says when the command is do
 | Folder | Contents |
 |---|---|
 | [`crates/keel-core`](crates/keel-core) | the library |
-| [`crates/components`](crates/components) | components ready to spawn, each a crate of its own, so that a program only builds what it uses: [`console`](crates/components/console) prints the log and runs typed lines, [`health`](crates/components/health) warns when a component hangs or stops, [`recorder`](crates/components/recorder) records everything to files, [`saver`](crates/components/saver) keeps params across restarts, [`stream`](crates/components/stream) connects devices on serial ports and UDP |
+| [`crates/components`](crates/components) | components ready to spawn, each a crate of its own, so that a program only builds what it uses: [`console`](crates/components/console) prints the log and runs typed lines, [`health`](crates/components/health) warns when a component hangs or stops, [`link`](crates/components/link) forwards messages to another computer that runs keel, [`recorder`](crates/components/recorder) records everything to files, [`saver`](crates/components/saver) keeps params across restarts, [`stream`](crates/components/stream) connects devices on serial ports and UDP |
 | [`crates/support`](crates/support) | what several components use: [`history`](crates/support/src/history.rs) keeps the latest lines and messages, [`latest`](crates/support/src/latest.rs) the last telemetry from each instance, and [`instances`](crates/support/src/instances.rs) everyone's params; [`mcap`](crates/support/src/mcap.rs) writes recordings |
 | [`crates/testing`](crates/testing) | what the tests of several crates use |
 

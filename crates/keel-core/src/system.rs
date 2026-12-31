@@ -250,7 +250,7 @@ impl System {
         self.reaching.push(Box::new(deliver));
     }
 
-    /// Connects the events that only want to hear from one node. Returns those whose node is a param,
+    /// Connects the events that only want to hear from some nodes. Returns those whose nodes are a param,
     /// because it can change.
     #[track_caller]
     fn attach_nodes<C: Component>(
@@ -262,15 +262,16 @@ impl System {
         params: &C::Params,
     ) -> Vec<NodeParam> {
         let mut in_params = Vec::new();
-        for (event, FromNode { node, event: make }) in from_node.into_iter().enumerate() {
-            let param = node(params);
-            let Some(now) = param.or_else(|| node(component)) else {
+        for (event, FromNode { nodes, event: make }) in from_node.into_iter().enumerate() {
+            let param = nodes(params);
+            let is_param = param.is_some();
+            let Some(now) = param.or_else(|| nodes(component)) else {
                 not_its_own(name);
             };
-            let hears = Hears::ToFrom { id: address.id, event, from: now };
+            let hears = Hears::ToFrom { id: address.id, event, from: now.clone() };
             self.hub.listen(hears, address.listener(vec![make]));
-            if param.is_some() {
-                in_params.push(NodeParam { event, node, now });
+            if is_param {
+                in_params.push(NodeParam { event, nodes, now });
             }
         }
         in_params

@@ -1067,6 +1067,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "keel-link"
+version = "0.1.0"
+dependencies = [
+ "keel-core",
+ "keel-stream",
+]
+
+[[package]]
 name = "keel-ping-pong"
 version = "0.1.0"
 dependencies = [
@@ -1075,6 +1083,13 @@ dependencies = [
 
 [[package]]
 name = "keel-saver"
+version = "0.1.0"
+dependencies = [
+ "keel-core",
+]
+
+[[package]]
+name = "keel-stream"
 version = "0.1.0"
 dependencies = [
  "keel-core",
@@ -1159,6 +1174,7 @@ dependencies = [
  "embuild",
  "esp-idf-svc",
  "keel-core",
+ "keel-stream",
  "libc",
 ]
 
@@ -1307,6 +1323,7 @@ dependencies = [
  "keel-console",
  "keel-core",
  "keel-esp32",
+ "keel-link",
  "keel-ping-pong",
  "keel-saver",
  "libc",

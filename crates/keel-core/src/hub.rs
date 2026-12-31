@@ -55,7 +55,7 @@ pub(super) enum HubMsg {
     /// Someone new who hears messages.
     Listen(Listener),
     /// This event of the node `id` only hears `from` now.
-    Follow { id: NodeId, event: usize, from: NodeId },
+    Follow { id: NodeId, event: usize, from: Vec<NodeId> },
     /// From now on, messages between nodes are only recorded.
     CloseBus,
     /// The threads that run components.

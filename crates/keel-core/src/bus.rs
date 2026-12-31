@@ -106,9 +106,9 @@ impl Bus {
         self.hub.send(HubMsg::Message(message)).is_ok()
     }
 
-    /// From now on, `event` only hears from `node`, or from everyone if that's `ALL_NODES`.
-    pub(super) fn follow(&self, event: usize, node: NodeId) {
-        let _ = self.hub.send(HubMsg::Follow { id: self.node, event, from: node });
+    /// From now on, `event` only hears from `nodes`, or from everyone if `ALL_NODES` is one of them.
+    pub(super) fn follow(&self, event: usize, nodes: Vec<NodeId>) {
+        let _ = self.hub.send(HubMsg::Follow { id: self.node, event, from: nodes });
     }
 }
 
@@ -164,28 +164,29 @@ pub enum Hears {
     All,
     /// What's sent to this node, and what others send to everyone: for `from bus` and `to self`.
     To(NodeId),
-    /// The same, but only what the node `from` sends, or anyone if that's `ALL_NODES`: for `from` a param or
-    /// a field. `event` tells this node's events apart, so that `from` can change.
+    /// The same, but only what the nodes `from` send, or anyone if `ALL_NODES` is one of them: for `from`
+    /// a param or a field. `event` tells this node's events apart, so that `from` can change.
     ToFrom {
         /// Who it's sent to.
         id: NodeId,
         /// Which of its events.
         event: usize,
         /// Who sends it.
-        from: NodeId,
+        from: Vec<NodeId>,
     },
 }
 
 impl Hears {
     /// Whether that includes what `src` sends to the node `dst`. Without a `dst`, it isn't for any node.
     fn includes(&self, src: NodeId, dst: Option<NodeId>) -> bool {
-        let (id, from) = match *self {
-            Self::All => return true,
-            Self::To(id) => (id, ALL_NODES),
-            Self::ToFrom { id, from, .. } => (id, from),
-        };
-        let is_for_it = dst == Some(id) || (dst == Some(ALL_NODES) && src != id);
-        is_for_it && (from == ALL_NODES || from == src)
+        let is_for = |id| dst == Some(id) || (dst == Some(ALL_NODES) && src != id);
+        match self {
+            Self::All => true,
+            Self::To(id) => is_for(*id),
+            Self::ToFrom { id, from, .. } => {
+                is_for(*id) && from.iter().any(|node| [ALL_NODES, src].contains(node))
+            }
+        }
     }
 }
 
@@ -213,10 +214,12 @@ impl Router {
     }
 
     /// From now on, that event of `node` only hears `new`.
-    pub fn follow(&mut self, node: NodeId, which: usize, new: NodeId) {
+    pub fn follow(&mut self, node: NodeId, which: usize, new: Vec<NodeId>) {
         for listener in &mut self.listeners {
             match &mut listener.hears {
-                Hears::ToFrom { id, event, from } if (*id, *event) == (node, which) => *from = new,
+                Hears::ToFrom { id, event, from } if (*id, *event) == (node, which) => {
+                    from.clone_from(&new);
+                }
                 _ => {}
             }
         }

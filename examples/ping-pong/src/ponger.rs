@@ -53,6 +53,7 @@ impl Component for Ponger {
                     let pong = PongMsg {
                         timestamp_us: ctx.now(),
                         count: ping.count.wrapping_add(ctx.params().step),
+                        ping_timestamp_us: ping.timestamp_us,
                     };
                     if send!(ctx, ping.src, pong) {
                         tlm!(ctx, replies += 1);

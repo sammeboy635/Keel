@@ -1,0 +1,12 @@
+[package]
+name = "keel-link"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+description = "Forwards messages to another computer that runs keel, as a component"
+license-file = "../../../LICENSE"
+publish = false
+
+[dependencies]
+keel-core = { path = "../../keel-core" }
+keel-stream = { path = "../stream" }

@@ -20,7 +20,7 @@ pub trait Events: Sized + Send + 'static {
 pub struct Subscriptions<E> {
     pub(crate) timed: Vec<(When, fn() -> E)>,
     pub(crate) from_bus: Vec<Reader<E>>,
-    /// The same, for those that only want to hear from one node.
+    /// The same, for those that only want to hear from some nodes.
     pub(crate) from_node: Vec<FromNode<E>>,
     /// The same as `from_bus`, for everything that anyone sends.
     pub(crate) from_all: Vec<Reader<E>>,
@@ -32,12 +32,35 @@ pub struct Subscriptions<E> {
 /// Makes an event from a message, or `None` if it isn't one that the event is for.
 pub(crate) type Reader<E> = Box<dyn Fn(&Msg) -> Option<E> + Send>;
 
-/// Gets a node from the params or the component; `None` for whichever it isn't in.
-pub(crate) type NodeGetter = Box<dyn Fn(&dyn Any) -> Option<NodeId> + Send>;
+/// Gets nodes from the params or the component; `None` for whichever they aren't in.
+pub(crate) type NodesGetter = Box<dyn Fn(&dyn Any) -> Option<Vec<NodeId>> + Send>;
+
+/// What a param or field can be for an event to come `from` it: a `NodeId`, or a `Vec` of them or of
+/// something else that says which nodes it means.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` doesn't say which nodes to hear from",
+    note = "use a `NodeId` or a `Vec<NodeId>`, or implement `Nodes` for it"
+)]
+pub trait Nodes {
+    /// Their IDs. `ALL_NODES` is everyone, and none at all is no one.
+    fn ids(&self) -> Vec<NodeId>;
+}
+
+impl Nodes for NodeId {
+    fn ids(&self) -> Vec<NodeId> {
+        vec![*self]
+    }
+}
+
+impl<T: Nodes> Nodes for Vec<T> {
+    fn ids(&self) -> Vec<NodeId> {
+        self.iter().flat_map(T::ids).collect()
+    }
+}
 
 /// An event listed with `from` and one of the component's params or fields.
 pub(crate) struct FromNode<E> {
-    pub node: NodeGetter,
+    pub nodes: NodesGetter,
     pub event: Reader<E>,
 }
 
@@ -83,13 +106,13 @@ impl<E: Events> Subscriptions<E> {
     /// For an event listed with `from` and a param or field of `P`.
     pub fn from_node<R: Received, P: 'static>(
         &mut self,
-        node: fn(&P) -> NodeId,
+        nodes: fn(&P) -> Vec<NodeId>,
         event: fn(R) -> E,
     ) {
         const { assert!(!is_kept(R::Contents::KIND), "messages of kind 0 aren't sent on the bus") };
         self.commands.extend(R::Contents::COMMANDS);
-        let node = Box::new(move |holder: &dyn Any| holder.downcast_ref().map(node));
-        self.from_node.push(FromNode { node, event: reader(event) });
+        let nodes = Box::new(move |holder: &dyn Any| holder.downcast_ref().map(nodes));
+        self.from_node.push(FromNode { nodes, event: reader(event) });
     }
 
     /// For an event listed with `from all`.
@@ -164,7 +187,7 @@ impl<T> HoldsOther for Own<T> {}
 /// to that node, and 0 hears all of them. The others don't wake the component.
 ///
 /// If the node never changes, it can be a field of the component instead, set where it's spawned:
-/// `Position(Msg<GnssPosition>) from Navigator.gnss`.
+/// `Position(Msg<GnssPosition>) from Navigator.gnss`. To hear from several, make it a `Vec<NodeId>`.
 ///
 /// With `from all`, it arrives with each message of that type that anyone sends, to anyone:
 /// `Line(Msg<LogPacket>) from all`.
@@ -199,7 +222,7 @@ macro_rules! events {
     (@subscribe $to:ident [$variant:ident $ty:ty] from all) => { $to.from_all(Self::$variant); };
     (@subscribe $to:ident [$variant:ident $ty:ty] to self) => { $to.to_self(Self::$variant); };
     (@subscribe $to:ident [$variant:ident $ty:ty] from $holder:ident . $node:ident) => {
-        $to.from_node(|holder: &$holder| holder.$node, Self::$variant);
+        $to.from_node(|holder: &$holder| $crate::events::Nodes::ids(&holder.$node), Self::$variant);
     };
     (@subscribe $to:ident $variant:tt to $( $rest:tt )*) => {
         ::std::compile_error!("write it as `Ping(Msg<PingMsg>) to self`");

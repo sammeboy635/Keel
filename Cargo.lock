@@ -293,6 +293,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "keel-link"
+version = "0.1.0"
+dependencies = [
+ "keel-core",
+ "keel-stream",
+]
+
+[[package]]
 name = "keel-ping-pong"
 version = "0.1.0"
 dependencies = [

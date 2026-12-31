@@ -18,6 +18,7 @@ telemetry! {
         sent_this_run: u32 => "Pings sent since the last start",
         received: u32, LO "Received pong: {last_pong} ({received} total)" => "Pongs received",
         last_pong: u32 => "Count in the latest pong",
+        round_trip_ms: f64 => "Milliseconds from sending a ping to its pong, for the latest one",
     }
 }
 
@@ -33,7 +34,7 @@ events! {
     pub enum PingerEvent {
         Cmd(PingerCmd) to self,
         IntervalChanged on PingerParams.interval_ms,
-        Pong(PongMsg) from bus,
+        Pong(PongMsg) from Pinger.ponger,
         /// Time to send the next automatic ping.
         Tick,
     }
@@ -87,7 +88,14 @@ impl Component for Pinger {
                 }
                 PingerEvent::Pong(pong) => {
                     next_count = pong.count.wrapping_add(1);
-                    tlm!(ctx, received += 1, last_pong = pong.count);
+                    // Both times are from this side's clock. A pong to a ping from before a restart counts as 0.
+                    let round_trip = ctx.now().saturating_sub(pong.ping_timestamp_us);
+                    tlm!(
+                        ctx,
+                        received += 1,
+                        last_pong = pong.count,
+                        round_trip_ms = round_trip.as_micros() as f64 / 1000.0,
+                    );
                 }
                 PingerEvent::Tick => {
                     self.send_ping(&mut ctx, next_count);

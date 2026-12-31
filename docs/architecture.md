@@ -232,7 +232,7 @@ sequenceDiagram
 
 ## A whole program
 
-[`esp32/ping-pong`](../esp32/ping-pong/src/main.rs) has thirteen components on three worker threads. Four of them each have a source. Three wait for connections, and `lora` waits for its radio.
+[`esp32/ping-pong`](../esp32/ping-pong/src/main.rs) has thirteen components on three worker threads. Four of them each have a source. Three wait for connections, and `lora_port` waits for its radio.
 
 ```mermaid
 flowchart LR
@@ -247,8 +247,8 @@ flowchart LR
         updater
         log_sender
         console_server
-        lora
-        others["saver<br>console<br>wifi<br>board<br>lora_ping<br>display<br>ponger<br>nav_pinger<br>aux_pinger"]
+        lora_port
+        others["saver<br>console<br>wifi<br>board<br>link<br>display<br>ponger<br>nav_pinger<br>radio_pinger"]
     end
 
     hub{{"<b>Hub</b><br>a thread: keel-hub"}}
@@ -257,7 +257,7 @@ flowchart LR
     uploads --> updater
     readers --> log_sender
     consoles --> console_server
-    radio --> lora
+    radio --> lora_port
     components <-- "wait here, and send<br>through here" --> hub
     hub <-- "run here, up to<br>three at a time" --> workers
 ```

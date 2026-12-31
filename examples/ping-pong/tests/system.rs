@@ -12,9 +12,10 @@ fn pong_matches_the_proto3_wire_format() {
     let msg = PongMsg {
         timestamp_us: Duration::from_micros(2_620_108_968_524),
         count: 43,
+        ping_timestamp_us: Duration::from_micros(5),
     };
     let bytes = msg.to_bytes();
-    let expected = [0x08, 0xcc, 0xa4, 0xa8, 0xd5, 0xa0, 0x4c, 0x10, 0x2b];
+    let expected = [0x08, 0xcc, 0xa4, 0xa8, 0xd5, 0xa0, 0x4c, 0x10, 0x2b, 0x18, 0x05];
     assert_eq!(bytes.as_slice(), &expected);
     assert_eq!(PongMsg::decode(&bytes).unwrap(), msg);
 }

@@ -21,7 +21,7 @@ If the answer is no, the component stays asleep. `Heard(Msg) from bus` says yes 
 
 - **There's one bus, and everything is on it.** `from bus` hears what's for that component: what `send!` sends to it, or to all of them. When a param is set, its component sends a `ParamChange` to all of them.
 - **A component can leave out what's sent to everyone.** With `Received(Msg<StreamBytes>) to self`, only messages sent to its own ID wake it.
-- **A component can listen to just one node.** With `Position(Msg<GnssPosition>) from NavigatorParams.gnss`, the hub also checks who sent it. When that param changes, the component tells the hub the new ID. If it never changes, it can be a field of the component: `from Navigator.gnss`. See [`examples/follow`](../examples/follow).
+- **A component can listen to just one node.** With `Position(Msg<GnssPosition>) from NavigatorParams.gnss`, the hub also checks who sent it. When that param changes, the component tells the hub the new ID. If it never changes, it can be a field of the component: `from Navigator.gnss`. A field can also be a list of nodes. See [`examples/follow`](../examples/follow).
 - **`from all` hears everything,** whoever it's for: messages between others, log lines, telemetry, and even its own. It's for recording and showing.
 - **Setting a param is a message.** Typing `param set imu.rate_div 4` checks the value, then sends a `ParamSet` to `imu`. keel handles that one itself, so the component only hears of it if it lists the param with `on`.
 - **Commands are messages.** Typing `pinger start` sends a `PingerCmd::Start` to it from the console, and any component can send the same with `send!`.

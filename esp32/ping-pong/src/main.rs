@@ -1,4 +1,8 @@
 //! `examples/ping-pong` on an ESP32-S3: `cargo run --bin ping-pong`. Runs until it's updated.
+//!
+//! With a second board that runs this too, they also play it over the radio. Both need an antenna! In the
+//! console, `param set lora_port.enabled on` on both, `ponger start` on one, and `radio_pinger start` on
+//! the other.
 
 use std::thread;
 use std::time::Duration;
@@ -12,10 +16,12 @@ use esp_idf_svc::sys;
 use flash::Flash;
 use keel_console::Console;
 use keel_core::prelude::*;
+use keel_link::{forward, Link};
+use keel_ping_pong::messages::{PingMsg, PongMsg};
 use keel_ping_pong::pinger::Pinger;
 use keel_ping_pong::ponger::Ponger;
 use keel_saver::Saver;
-use lora::{AmplifierPins, HeltecV4, Lora, LoraPing};
+use lora::{AmplifierPins, HeltecV4, Lora};
 use network::{ConsoleServer, LogSender, Updater, Wifi};
 
 // From `esp32/secrets.txt`, when the program is built.
@@ -27,10 +33,10 @@ const UPDATE_KEY: &str = env!("UPDATE_KEY");
 nodes! {
     PONGER,
     NAV_PINGER,
-    AUX_PINGER,
+    RADIO_PINGER,
     BOARD,
-    LORA,
-    LORA_PING,
+    LORA_PORT,
+    LINK,
     DISPLAY,
     SAVER,
     CONSOLE,
@@ -54,14 +60,14 @@ fn main() {
         reset: pins.gpio21,
         power: pins.gpio36,
     };
-    // `display show 2 lora.rssi_dbm` changes one while it runs.
+    // `display show 2 lora_port.rssi_dbm` changes one while it runs.
     let lines = [
         "wifi.address",
-        "lora_ping.heard",
-        "lora_ping.answered",
-        "lora_ping.lost_percent",
-        "lora_ping.round_trip_ms",
-        "lora_ping.rssi_here_dbm",
+        "radio_pinger.sent",
+        "radio_pinger.received",
+        "radio_pinger.round_trip_ms",
+        "ponger.replies",
+        "lora_port.rssi_dbm",
     ];
     let radio = HeltecV4 {
         spi: peripherals.spi2,
@@ -79,12 +85,20 @@ fn main() {
             kct8103l_transmit: pins.gpio5,
         },
     };
-    let lora = Lora { board: radio }.with(|params| {
+    let lora_port = Lora { board: radio, to: LINK }.with(|params| {
         // The same on both boards, and allowed where you are.
         params.frequency_khz = 915_000;
         params.spreading_factor = 7;
         params.power_dbm = 14;
     });
+    // Both ways of the game, so that either board can start it.
+    let link = Link {
+        port: LORA_PORT,
+        forward: vec![
+            forward::<PingMsg>().from(RADIO_PINGER),
+            forward::<PongMsg>().from(PONGER),
+        ],
+    };
     let wifi = Wifi {
         modem: peripherals.modem,
         settings: settings.clone(),
@@ -109,14 +123,15 @@ fn main() {
     // After those three, so that they hear when it's up.
     system.spawn("wifi", WIFI, wifi);
     system.spawn("board", BOARD, Board);
-    // Off until `param set lora.enabled on`, and then it only listens until something tells it to send.
-    system.spawn("lora", LORA, lora);
-    system.spawn("lora_ping", LORA_PING, LoraPing { lora: LORA });
+    // Before its port, so that it hears when that's open.
+    system.spawn("link", LINK, link);
+    // Off until `param set lora_port.enabled on`, and then it only listens until something tells it to send.
+    system.spawn("lora_port", LORA_PORT, lora_port);
     // These three do nothing until they're started from the console.
     system.spawn("ponger", PONGER, Ponger);
-    // Two instances of one component. Each only gets the pongs to its own pings.
     system.spawn("nav_pinger", NAV_PINGER, Pinger { ponger: PONGER });
-    system.spawn("aux_pinger", AUX_PINGER, Pinger { ponger: PONGER });
+    // The same, but its pings go to the link, and so to the other board's ponger.
+    system.spawn("radio_pinger", RADIO_PINGER, Pinger { ponger: LINK });
 
     thread::sleep(Duration::from_secs(5));
     println!("Free memory: {free_before} bytes before keel started, {} while it runs", free_bytes());

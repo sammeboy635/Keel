@@ -21,6 +21,7 @@ esp-idf-svc.workspace = true
 flash.workspace = true
 keel-console.workspace = true
 keel-core.workspace = true
+keel-link.workspace = true
 keel-ping-pong.workspace = true
 keel-saver.workspace = true
 libc.workspace = true

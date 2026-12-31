@@ -20,7 +20,7 @@ telemetry! {
 
 commands! {
     pub enum DisplayCmd {
-        1 Show { line: u32, what: String } => "Show telemetry, such as lora.rssi_dbm, or a word on a line",
+        1 Show { line: u32, what: String } => "Show telemetry, such as lora_port.rssi_dbm, or a word on a line",
         2 Clear { line: u32 } => "Show nothing on a line",
     }
 }
@@ -43,7 +43,7 @@ events! {
 /// Spawn it before the components whose telemetry it shows, or it misses what they start with.
 pub struct Display {
     pub pins: ScreenPins,
-    /// What each line shows at first. With a dot it's telemetry, such as `lora.rssi_dbm`: the name of
+    /// What each line shows at first. With a dot it's telemetry, such as `lora_port.rssi_dbm`: the name of
     /// the instance and of the value. Anything else is shown as it is.
     pub lines: [&'static str; LINES],
 }
@@ -89,7 +89,7 @@ impl Component for Display {
 
 struct Page {
     screen: Screen,
-    /// What each line is for, such as `lora.rssi_dbm`.
+    /// What each line is for, such as `lora_port.rssi_dbm`.
     lines: [String; LINES],
     /// The text that's on the screen now.
     shown: [String; LINES],

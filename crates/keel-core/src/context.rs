@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use super::address::{Address, Mail};
 use super::bus::{Bus, NodeId, ALL_NODES};
 use super::entry::{log, Severity};
-use super::events::NodeGetter;
+use super::events::NodesGetter;
 use super::handle::Handle;
 use super::messages::{Contents, To};
 use super::params::{ParamChange, ParamInfo, ParamSet, ParamTable, Params};
@@ -64,14 +64,14 @@ struct PeriodParam {
     now: Duration,
 }
 
-/// The node that an event listed with `from` listens to, when that's a param.
+/// Who an event listed with `from` listens to, when that's a param.
 pub(super) struct NodeParam {
     /// The event's number, for `Bus::follow`.
     pub event: usize,
-    /// Gets the node from the params.
-    pub node: NodeGetter,
+    /// Gets them from the params.
+    pub nodes: NodesGetter,
     /// What the hub was last told.
-    pub now: NodeId,
+    pub now: Vec<NodeId>,
 }
 
 /// Making one.
@@ -170,9 +170,9 @@ impl<C: Component> Context<C> {
             }
         }
         for each in &mut self.nodes {
-            let Some(new) = (each.node)(&self.params.now) else { continue };
+            let Some(new) = (each.nodes)(&self.params.now) else { continue };
             if new != each.now {
-                each.now = new;
+                each.now = new.clone();
                 self.bus.follow(each.event, new);
             }
         }

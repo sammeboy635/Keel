@@ -11,6 +11,7 @@ publish = false
 board.workspace = true
 esp-idf-svc.workspace = true
 keel-core.workspace = true
+keel-stream.workspace = true
 libc.workspace = true
 
 [build-dependencies]
