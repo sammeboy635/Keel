@@ -2,13 +2,12 @@ use std::time::Duration;
 
 use keel_core::bus::Bus;
 use keel_core::error::Rejected;
-use keel_core::hub::InstanceStopped;
 use keel_core::params::{unknown, ParamAsk, ParamChange, ParamInfo};
 use keel_core::prelude::*;
 use keel_core::schema::hex;
 use keel_core::system::BUS;
+use keel_support::handles::Handles;
 use keel_support::history::History;
-use keel_support::instances::Instances;
 use keel_support::latest::LatestTlm;
 
 use crate::screen;
@@ -29,7 +28,6 @@ pub const BUILT_IN: &[(&str, &str)] = &[
 
 params! {
     pub struct ConsoleParams {
-        print: bool = true => "Print anything",
         level: Severity = Severity::LO => "Lowest severity to print",
         messages: bool = false => "Print every message between nodes",
         wire: bool = false => "Print the proto3 bytes of each line",
@@ -73,18 +71,16 @@ impl Component for Console {
 
     async fn run(self, mut ctx: Context<Self>) {
         let mut state = State::new(self.keep);
-        state.instances.add(ctx.handle());
+        state.handles.add(ctx.handle());
         send!(ctx, ALL_NODES, ParamAsk {});
 
         while let Some(event) = ctx.next().await {
             match event {
-                ConsoleEvent::Instance(handle) => state.instances.add(handle),
+                ConsoleEvent::Instance(handle) => state.handles.add(handle),
                 ConsoleEvent::Recorded(item) => {
+                    state.handles.update(&item);
                     if let Some(change) = item.open::<ParamChange>() {
-                        state.param_changed(&change);
-                    }
-                    if let Some(stopped) = item.decode::<InstanceStopped>() {
-                        state.instances.instance_stopped(stopped);
+                        state.answer_setting(&change);
                     }
                     state.record(item, &ctx.params());
                 }
@@ -94,7 +90,7 @@ impl Component for Console {
                     state.answer(&words, reply, &ctx);
                 }
                 ConsoleEvent::Cmd(ConsoleCmd::Mute { instance }) => {
-                    if instance == BUS || state.instances.find(&instance).is_some() {
+                    if instance == BUS || state.handles.find(&instance).is_some() {
                         state.muted.push(instance);
                     } else {
                         log!(ctx, WARN, "No instance to mute: {instance}");
@@ -136,7 +132,7 @@ fn running(handle: &Handle) -> Result<&Handle, Rejected> {
 
 struct State {
     /// Including the console itself.
-    instances: Instances,
+    handles: Handles,
     /// Log lines and messages, printed or not.
     history: History,
     tlm: LatestTlm,
@@ -156,7 +152,7 @@ struct Setting {
 impl State {
     fn new(keep: usize) -> Self {
         Self {
-            instances: Instances::default(),
+            handles: Handles::default(),
             history: History::new(keep),
             tlm: LatestTlm::default(),
             muted: Vec::new(),
@@ -192,7 +188,7 @@ impl State {
             [group @ ("param" | "tlm"), ..] => {
                 Err(Rejected(format!("Unknown {group} command (try 'help')")))
             }
-            [name, command @ ..] => match self.instances.find(name) {
+            [name, command @ ..] => match self.handles.find(name) {
                 Some(handle) => running(handle).and_then(|handle| {
                     handle.command(&ctx.bus, command)?;
                     log!(ctx, HI, "Ran {}", words.join(" "));
@@ -227,9 +223,8 @@ impl State {
         }
     }
 
-    /// Notes a param's new value, and tells whoever set it.
-    fn param_changed(&mut self, change: &Msg<ParamChange>) {
-        self.instances.param_changed(change);
+    /// Tells whoever set this param that it's done.
+    fn answer_setting(&mut self, change: &Msg<ParamChange>) {
         let is_done = |s: &Setting| {
             s.instance == change.source && s.name == change.name && s.value == change.value
         };
@@ -242,13 +237,13 @@ impl State {
     /// The instance in `path`, if it's running, and the param's own name.
     fn find_param<'a>(&self, path: &'a str) -> Result<(&Handle, &'a str), Rejected> {
         let (instance, name) = path.split_once('.').ok_or_else(|| unknown(path))?;
-        let handle = self.instances.find(instance).ok_or_else(|| unknown(path))?;
+        let handle = self.handles.find(instance).ok_or_else(|| unknown(path))?;
         Ok((running(handle)?, name))
     }
 
     fn help(&self) -> String {
         let mut lines = vec!["Instance commands:".to_string()];
-        for handle in self.instances.iter() {
+        for handle in self.handles.iter() {
             for c in &handle.commands {
                 let usage = c.usage(handle.name);
                 lines.push(format!("  {usage:<36} {} (code {})", c.doc, c.code));
@@ -265,7 +260,7 @@ impl State {
             format!("{name:<24} {value:<8} {default:<8} {range:<14} {doc}")
         };
         let mut lines = vec![row("NAME", "VALUE", "DEFAULT", "RANGE", "DESC")];
-        for handle in self.instances.iter() {
+        for handle in self.handles.iter() {
             for p in &handle.params {
                 let name = format!("{}.{}", handle.name, p.name);
                 let (value, default) = (p.value.to_string(), p.default.to_string());
@@ -306,8 +301,8 @@ impl State {
         let received = match item.dst {
             _ if item.is_log() || item.is_tlm() => false,
             // A broadcast reached every node.
-            ALL_NODES => self.instances.find(name).is_some(),
-            dst => self.instances.node_name(dst) == name,
+            ALL_NODES => self.handles.find(name).is_some(),
+            dst => self.handles.node_name(dst) == name,
         };
         received || item.source == name
     }
@@ -334,7 +329,7 @@ impl State {
             Some(line) => line.severity >= params.level,
             None => params.messages || item.is_tlm(),
         };
-        wanted && params.print && !self.muted.iter().any(|name| *name == item.source)
+        wanted && !self.muted.iter().any(|name| *name == item.source)
     }
 
     fn print_tlm(&self, at: Duration, params: &ConsoleParams) {
@@ -357,7 +352,7 @@ impl State {
             Some(line) => (line.severity.name(), line.message),
             None if item.is_tlm() => ("TLM", fields()),
             None => {
-                let (dst, name) = (self.instances.node_name(item.dst), item.schema.name);
+                let (dst, name) = (self.handles.node_name(item.dst), item.schema.name);
                 ("MSG", format!("-> {dst} {name}  {}", fields()))
             }
         };
@@ -422,7 +417,7 @@ mod tests {
         let mut system = System::new(Clock::os());
         system.spawn("a", 1, Named(handles.clone()));
         system.spawn("b", 2, Named(handles));
-        instances.iter().for_each(|handle| state.instances.add(handle));
+        instances.iter().for_each(|handle| state.handles.add(handle));
         system.shutdown();
         for item in recorded {
             state.record(item, &ConsoleParams::default());
@@ -472,8 +467,6 @@ mod tests {
         state.muted.push("a".to_string());
         assert!(!prints(&state, &params, "a", Severity::WARN));
         assert!(prints(&state, &params, "b", Severity::WARN));
-        params.print = false;
-        assert!(!prints(&state, &params, "b", Severity::FATAL));
     }
 
     #[test]

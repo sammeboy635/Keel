@@ -1,6 +1,6 @@
 # Plan: one idea, one way
 
-A search of the whole framework for things that are doubled, special, or named two ways. Nothing has been changed yet.
+A search of the whole framework for things that are doubled, special, or named two ways. Rows marked *Done* are in the code, unstaged. The rest hasn't been changed.
 
 **How to use this:** write `yes`, `no`, or a question in the last column. I then do the `yes` rows one at a time, unstaged, in the order at the bottom.
 
@@ -22,8 +22,8 @@ These come first, because someone using keel can run into them.
 |---|---|---|---|---|---|
 | A1 | `on` works for a `bool` param or setting, but a `bool` command argument only takes `true` or `false`. *Tested* | One trait that reads typed text, in place of `ParamType::parse`, `SettingType::parse`, and `FromStr` | Nothing | Medium | |
 | A2 | Each macro takes different types. A number param can only be `u32`. Enums only work in params. Settings take `i32` and `f32`, which messages don't | The same trait as A1, so a type that works in one table works in all | Nothing, but the list of types has to be agreed first | Medium | |
-| A3 | After a param is set, a kept `Handle` has its value as text: `Text("5")`, while its default is `Uint(5)`. So they're never equal, even when it's back at its default. *Tested.* The saver avoids this by comparing text | Read the new value with the check that `Handle` already has | Nothing | Small | |
-| A4 | The console, web page, saver, and `follow` each keep handles their own way. The web page never hears that one stopped. The console and web page also add themselves by hand | `Instances` becomes `Handles`, with one `update(&Msg)` that everyone calls | Nothing | Small | |
+| A3 | After a param is set, a kept `Handle` has its value as text: `Text("5")`, while its default is `Uint(5)`. So they're never equal, even when it's back at its default. *Tested.* The saver avoids this by comparing text | Read the new value with the check that `Handle` already has | Nothing | Small | Done |
+| A4 | The console, web page, saver, and `follow` each keep handles their own way. The web page never hears that one stopped. The console and web page also add themselves by hand | `Instances` becomes `Handles`, with one `update(&Msg)` that everyone calls | Nothing | Small | Done |
 | A5 | If a port's component stops, `Link` notices, but `Septentrio` and `Iim` go on thinking that the port is open | See B2: then all three can list `Stopped(InstanceStopped) from X.port` | Nothing | Small, after B2 | |
 | A6 | The same severity shows as `WARN` in a param, but as `severity=4` in a message. *Tested* | Show the name everywhere; the schema already has it | Nothing | Small | |
 | A7 | A message type can be declared with a number that belongs to commands. It arrives, but also logs "Not one of my commands". *Tested* | `messages!` refuses keel's own numbers while compiling | Nothing | Small | |
@@ -54,7 +54,7 @@ These come first, because someone using keel can run into them.
 
 | # | Now | Problem | Better | You |
 |---|---|---|---|---|
-| C1 | `Instances` | It's a list of `Handle` | `Handles`, part of A4 | |
+| C1 | `Instances` | It's a list of `Handle` | `Handles`, part of A4 | Done |
 | C2 | `Subscription`, `Subscriptions`, `Nodes`, `NodesGetter`, `NodeParam` | `Subscriptions` also has timers and commands. `Nodes` gives subscriptions, not nodes | `Subscription` stays. `Subscriptions` → `Listed`. The rest say `Hears` | |
 | C3 | `Packed`, `Packet`, `LogPacket`, and the radio's `Packet` | Four things that sound alike | `LogPacket` → `LogLine`. Core's `Packet` → `WireMsg` | |
 | C4 | `wire.rs`, `proto_wire.rs`, `Wire` | A file for links, and a file for proto3 | `wire.rs` → `link_format.rs`. `proto_wire.rs` → `proto3.rs` | |
@@ -73,7 +73,7 @@ One change for all of them. None changes what the code does.
 | `hub.rs`, `HubMsg::Message` | Some messages are only to be recorded | There are none like that now |
 | `schema.rs` and `messages.rs`, about `KIND` | 0 means it isn't sent on the bus | 0 is telemetry, which is sent |
 | `messages.rs`, about `KIND` | Numbers from `0xFFFF_FE00` are keel's own | Nothing checks it: A7 |
-| `saver.rs`, on `Saver` | A restart always brings the console back | `console.print = false` is saved, so it stays off. *Tested.* Either the comment or the saver is wrong: **which do you want?** |
+| `saver.rs`, on `Saver` | A restart always brings the console back | `console.print = false` was saved, so it stayed off. **Done:** you said a console shouldn't be turned off, so `console.print` is gone, and the comment too |
 
 ## E. Unused
 
@@ -99,7 +99,7 @@ One change for all of them. None changes what the code does.
 
 Each step is one change, left unstaged, for you to look at before the next. After each: both workspaces compile, and I report the measured change in lines. Steps marked ⏱ also get the speed test, before and after.
 
-1. **A3, A4, C1**: `Handles`
+1. ~~**A3, A4, C1**: `Handles`~~ Done, except that `follow` keeps its plain list: it only looks names up
 2. **A6, A7, A8, A9, B8, B11, B12, B13, D, E**: small and separate
 3. **A1, A2**: one way to read typed values. I show you the trait and the list of types first
 4. **B5** ⏱, **B6**: no more waking or calling for nothing

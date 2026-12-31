@@ -1091,6 +1091,7 @@ name = "keel-saver"
 version = "0.1.0"
 dependencies = [
  "keel-core",
+ "keel-support",
 ]
 
 [[package]]

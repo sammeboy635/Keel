@@ -16,7 +16,7 @@ Useful commands inside the console:
 - `health status` — which instances are answering
 - `tlm list`; `param set console.tlm_ms <MS>` prints it regularly (0 = off)
 - `console show [INSTANCE] [N]` shows recent history, including what wasn't printed
-- `console mute <INSTANCE>` and `unmute` silence one instance until restart; `param set console.print off` silences everything. Both keep recording.
+- `console mute <INSTANCE>` and `unmute` silence one instance until restart. It's still recorded.
 - `param set console.level DIAG|LO|HI|WARN|FATAL`, `param set console.messages on|off`, `param set console.wire on|off`
 - `help`, `quit`
 
@@ -43,7 +43,7 @@ The console is an ordinary component, in [`crates/components/console`](../../cra
 - Any component can run a line by sending the console a `ConsoleLine`: `send!(ctx, CONSOLE, ConsoleLine { number: 1, line: "recorder start".to_string() })`. The answer comes back as a `ConsoleAnswer` with the same number. If its threads type the lines, as the web page's do, a `Typist` remembers which of them waits for which answer.
 - It never waits for an instance, so one that hangs can't hang it. Only the line that needs its answer waits, for up to 5 seconds.
 - Only whoever typed a line gets its answer. What was done is logged for everyone, wherever it was typed: `Ran recorder stop` for commands, and the new value for params.
-- `console.print` off hides the log but not answers, for a terminal with only what you type.
+- It can't be turned off. `param set console.level FATAL` hides all but the worst log lines, for a terminal with little more than what you type.
 - Spawn it first. At shutdown, components that list something `from all` stop last, in reverse order, so it also prints the others' last lines.
 
 ## Web page
@@ -82,8 +82,8 @@ Every `param set` is saved to `params.txt`, relative to where you start the prog
 - A component starts with its defaults and gets its saved values a moment later, as ordinary param changes.
 - A saved value that is no longer allowed is skipped with a warning.
 - A text param holds one word, without spaces.
-- `param reset` saves the default as the value. `saver clear` forgets everything saved.
-- That includes the console's own params: with `console.print` off, the next start is silent too. The prompt still works, so `param set console.print on` brings it back.
+- `param reset` forgets the saved value. `saver clear` forgets everything saved.
+- That includes the console's own params, such as `console.level`.
 - If the file can't be read, saving is off for that run, so that the file isn't replaced.
 
 ## Health

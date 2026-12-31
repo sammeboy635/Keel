@@ -3,6 +3,7 @@ use std::io;
 
 use keel_core::params::{ParamChange, ParamInfo};
 use keel_core::prelude::*;
+use keel_support::handles::Handles;
 
 use crate::store::Store;
 
@@ -33,8 +34,6 @@ events! {
 /// isn't as it starts in the code. With `store: PathBuf::from("params.txt")`, that's where the text goes.
 ///
 /// A saved value always wins over the code's, until `param reset` forgets it.
-///
-/// The log's on/off switches aren't saved, so a restart always brings the console back.
 pub struct Saver<S> {
     pub store: S,
 }
@@ -56,13 +55,13 @@ impl<S: Store> Component for Saver<S> {
             }
         };
         tlm!(ctx, saved = values.len() as u32);
-        let mut instances: Vec<Handle> = Vec::new();
+        let mut handles = Handles::default();
 
         while let Some(event) = ctx.next().await {
             match event {
                 SaverEvent::Instance(handle) => {
                     restore(&handle, &values, &ctx);
-                    instances.push(handle);
+                    handles.add(handle);
                     continue;
                 }
                 SaverEvent::Changed(change) => {
@@ -70,10 +69,9 @@ impl<S: Store> Component for Saver<S> {
                     if change.dst != ALL_NODES {
                         continue;
                     }
-                    let sender = instances.iter().find(|handle| handle.name == change.source);
-                    let Some(handle) = sender else { continue };
+                    let Some(handle) = handles.param_changed(&change) else { continue };
                     let is_start = |param: &ParamInfo| {
-                        param.name == change.name && param.default.to_string() == change.value
+                        param.name == change.name && param.value == param.default
                     };
                     let back_to_start = handle.params.iter().any(is_start);
                     let path = format!("{}.{}", change.source, change.name);

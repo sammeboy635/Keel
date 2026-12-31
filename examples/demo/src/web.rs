@@ -7,10 +7,10 @@ use std::time::Duration;
 
 use keel_console::{ConsoleAnswer, Typed, Typist, BUILT_IN};
 use keel_core::commands::CommandMeta;
-use keel_core::params::{ParamAsk, ParamChange};
+use keel_core::params::ParamAsk;
 use keel_core::prelude::*;
+use keel_support::handles::Handles;
 use keel_support::history::History;
-use keel_support::instances::Instances;
 use keel_support::latest::LatestTlm;
 
 use crate::http::{content_type, listen, respond, stream_events, Request};
@@ -91,9 +91,8 @@ impl Component for Web {
                 WebEvent::Cmd(WebCmd::Address) => log!(ctx, HI, "{address}"),
                 WebEvent::Instance(handle) => feed.add_instance(handle),
                 WebEvent::Recorded(item) => {
-                    if let Some(change) = item.open::<ParamChange>() {
-                        feed.instances.param_changed(&change);
-                        feed.changed.push(change.source.to_string());
+                    if let Some(handle) = feed.handles.update(&item) {
+                        feed.changed.push(handle.name.to_string());
                     }
                     // The page shows those itself, where the line was typed.
                     if item.schema != ConsoleAnswer::SCHEMA {
@@ -161,7 +160,7 @@ fn serve(
 
 /// What the browsers show.
 struct Feed {
-    instances: Instances,
+    handles: Handles,
     /// The names of those that are new or had a param set, since the browsers were last sent anything.
     changed: Vec<String>,
     tlm: LatestTlm,
@@ -175,7 +174,7 @@ struct Feed {
 impl Feed {
     fn new() -> Self {
         Self {
-            instances: Instances::default(),
+            handles: Handles::default(),
             changed: Vec::new(),
             tlm: LatestTlm::default(),
             tlm_sent: 0,
@@ -186,7 +185,7 @@ impl Feed {
 
     fn add_instance(&mut self, handle: Handle) {
         self.changed.push(handle.name.to_string());
-        self.instances.add(handle);
+        self.handles.add(handle);
     }
 
     fn add(&mut self, item: Msg) {
@@ -216,7 +215,7 @@ impl Feed {
     /// came too fast to send.
     fn update(&self, all: bool) -> String {
         let is_changed = |handle: &Handle| self.changed.iter().any(|name| name == handle.name);
-        let instances = self.instances.iter().filter(|handle| all || is_changed(handle));
+        let instances = self.handles.iter().filter(|handle| all || is_changed(handle));
         let instances = list(instances.map(instance_json));
         let tlm = self.tlm.since(if all { 0 } else { self.tlm_sent });
         let tlm = list(tlm.filter_map(tlm_json));
@@ -238,7 +237,7 @@ impl Feed {
         let (severity, text) = match item.decode::<LogPacket>() {
             Some(line) => (line.severity.name(), line.message),
             None => {
-                let (to, name) = (self.instances.node_name(item.dst), item.schema.name);
+                let (to, name) = (self.handles.node_name(item.dst), item.schema.name);
                 let fields = item.schema.format(&item.payload);
                 ("MSG", format!("-> {to} {name}  {fields}"))
             }

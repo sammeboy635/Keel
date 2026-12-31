@@ -6,7 +6,7 @@ use super::bus::{Bus, NodeId};
 use super::commands::CommandMeta;
 use super::error::Rejected;
 use super::messages::Contents;
-use super::params::{ParamInfo, ParamSet, ParamTable, Params};
+use super::params::{ParamChange, ParamInfo, ParamSet, ParamTable, Params};
 use super::schema::Value;
 
 /// Checks a param's name and new value, or its reset, and gives the value it would have.
@@ -15,8 +15,8 @@ type Check = dyn Fn(&str, Option<&str>) -> Result<Value, Rejected> + Send + Sync
 /// Reaches one instance, whatever its type. A component that lists `Instance(Handle)` in
 /// `events!` gets one for every other instance.
 ///
-/// It says how the instance was when it started. Whoever keeps it can bring it up to date, with each
-/// `ParamChange` and `InstanceStopped`.
+/// It says how the instance was when it started. Whoever keeps it can bring it up to date, with
+/// `param_changed` for each `ParamChange`, and by setting `running` after an `InstanceStopped`.
 #[derive(Clone)]
 pub struct Handle {
     /// The instance's name.
@@ -75,5 +75,14 @@ impl Handle {
         let set = ParamSet { name: name.to_string(), value: value.to_string() };
         bus.send_packed(self.id, set.pack());
         Ok(value)
+    }
+
+    /// Notes the new value in a `ParamChange` that the instance sent.
+    pub fn param_changed(&mut self, change: &ParamChange) {
+        // The same check as for setting it, so the value has the param's own type.
+        let Ok(value) = (self.check)(&change.name, Some(&change.value)) else { return };
+        if let Some(param) = self.params.iter_mut().find(|param| param.name == change.name) {
+            param.value = value;
+        }
     }
 }
