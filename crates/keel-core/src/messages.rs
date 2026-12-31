@@ -183,13 +183,7 @@ macro_rules! messages {
                     kind: $kind,
                     name: stringify!($name),
                     fields: &[$(
-                        $crate::schema::FieldDef {
-                            number: $number,
-                            name: stringify!($field),
-                            ty: <$ty as $crate::schema::Field>::TYPE,
-                            doc: "",
-                            log: None,
-                        },
+                        $crate::schema::FieldDef::new::<$ty>($number, stringify!($field)),
                     )*],
                 };
             }

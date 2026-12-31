@@ -216,8 +216,8 @@ impl Feed {
     /// came too fast to send.
     fn update(&self, all: bool) -> String {
         let is_changed = |handle: &Handle| self.changed.iter().any(|name| name == handle.name);
-        let instances = self.instances.iter().filter(|i| all || is_changed(&i.handle));
-        let instances = list(instances.map(|i| instance_json(&i.handle)));
+        let instances = self.instances.iter().filter(|handle| all || is_changed(handle));
+        let instances = list(instances.map(instance_json));
         let tlm = self.tlm.since(if all { 0 } else { self.tlm_sent });
         let tlm = list(tlm.filter_map(tlm_json));
         let first = if all { 0 } else { self.log_sent };
@@ -265,8 +265,9 @@ fn instance_json(instance: &Handle) -> String {
 }
 
 fn command_json(command: &CommandMeta) -> String {
-    let args = command.args.iter();
-    let args = list(args.map(|a| object(&[("name", a.name), ("type", a.ty), ("default", a.default)])));
+    let args = command.schema.fields.iter();
+    let args = args.map(|a| object(&[("name", a.name), ("type", a.ty.name()), ("default", a.default)]));
+    let args = list(args);
     let (name, doc) = (quote(&command.cli_name()), quote(command.doc));
     format!(r#"{{"name":{name},"doc":{doc},"args":{args}}}"#)
 }

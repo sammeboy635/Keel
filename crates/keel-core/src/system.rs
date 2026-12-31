@@ -95,7 +95,8 @@ pub const MAIN: &str = "main";
 /// Names already used by the console or the framework, so no instance can have them.
 const RESERVED: [&str; 8] = ["param", "tlm", "help", "quit", "exit", "all", BUS, MAIN];
 
-struct Instance {
+/// What it takes to stop an instance.
+struct Spawned {
     handle: Handle,
     /// Lists something `from all`, or has a `subscribe::<Msg>()`, so it stops after the others.
     outlasts: bool,
@@ -111,7 +112,7 @@ pub struct System {
     hub: Hub,
     /// For what the program itself sends.
     main: Bus,
-    instances: Vec<Instance>,
+    instances: Vec<Spawned>,
     /// Those that list `Instance` in their events.
     reaching: Vec<Box<dyn Fn(Handle) -> bool + Send>>,
     quit: Sender<()>,
@@ -220,7 +221,7 @@ impl System {
         });
 
         let to = address.clone();
-        self.instances.push(Instance {
+        self.instances.push(Spawned {
             handle,
             outlasts,
             quit: Box::new(move || {
@@ -293,7 +294,7 @@ impl System {
             "instance name is reserved: {name}"
         );
         assert!(id != ALL_NODES, "{name} can't have node ID 0: sending to 0 reaches everyone");
-        for Instance { handle: other, .. } in &self.instances {
+        for Spawned { handle: other, .. } in &self.instances {
             assert!(other.name != name, "duplicate instance name: {name}");
             assert!(other.id != id, "duplicate node ID {id}: {} and {name}", other.name);
         }
@@ -333,9 +334,8 @@ impl System {
     }
 
     /// Stops every instance. From now on, one that has stopped doesn't look like a missing node. Instances
-    /// that list
-    /// something `from all` stop after the others, once they've been sent everything. The last one
-    /// spawned stops first, so the first one spawned hears the final lines of all of them.
+    /// that list something `from all` stop after the others, once they've been sent everything. The last
+    /// one spawned stops first, so the first one spawned hears the final lines of all of them.
     pub fn shutdown(self) {
         self.hub.close_bus();
         self.hub.advance(Advance::Frozen);
@@ -397,7 +397,7 @@ fn not_its_own(name: &str) -> ! {
     panic!("an event of {name} depends on another component's params or fields");
 }
 
-fn stop(instances: Vec<Instance>) {
+fn stop(instances: Vec<Spawned>) {
     instances.iter().for_each(|i| (i.quit)());
     for instance in instances {
         let _ = instance.finished.recv();

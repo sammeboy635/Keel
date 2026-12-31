@@ -8,7 +8,7 @@ use keel_core::prelude::*;
 use keel_core::schema::hex;
 use keel_core::system::BUS;
 use keel_support::history::History;
-use keel_support::instances::{Instance, Instances};
+use keel_support::instances::Instances;
 use keel_support::latest::LatestTlm;
 
 use crate::screen;
@@ -128,10 +128,10 @@ fn is_quit(line: &str) -> bool {
     matches!(line, "quit" | "exit" | "restart")
 }
 
-/// Its handle, if it hasn't stopped.
-fn running(Instance { handle, running }: &Instance) -> Result<&Handle, Rejected> {
+/// The same one, if it hasn't stopped.
+fn running(handle: &Handle) -> Result<&Handle, Rejected> {
     let stopped = || Rejected(format!("Module is not running: {}", handle.name));
-    running.then_some(handle).ok_or_else(stopped)
+    handle.running.then_some(handle).ok_or_else(stopped)
 }
 
 struct State {
@@ -193,7 +193,7 @@ impl State {
                 Err(Rejected(format!("Unknown {group} command (try 'help')")))
             }
             [name, command @ ..] => match self.instances.find(name) {
-                Some(instance) => running(instance).and_then(|handle| {
+                Some(handle) => running(handle).and_then(|handle| {
                     handle.command(&ctx.bus, command)?;
                     log!(ctx, HI, "Ran {}", words.join(" "));
                     Ok(String::new())
@@ -242,13 +242,13 @@ impl State {
     /// The instance in `path`, if it's running, and the param's own name.
     fn find_param<'a>(&self, path: &'a str) -> Result<(&Handle, &'a str), Rejected> {
         let (instance, name) = path.split_once('.').ok_or_else(|| unknown(path))?;
-        let instance = self.instances.find(instance).ok_or_else(|| unknown(path))?;
-        Ok((running(instance)?, name))
+        let handle = self.instances.find(instance).ok_or_else(|| unknown(path))?;
+        Ok((running(handle)?, name))
     }
 
     fn help(&self) -> String {
         let mut lines = vec!["Instance commands:".to_string()];
-        for Instance { handle, .. } in self.instances.iter() {
+        for handle in self.instances.iter() {
             for c in &handle.commands {
                 let usage = c.usage(handle.name);
                 lines.push(format!("  {usage:<36} {} (code {})", c.doc, c.code));
@@ -265,7 +265,7 @@ impl State {
             format!("{name:<24} {value:<8} {default:<8} {range:<14} {doc}")
         };
         let mut lines = vec![row("NAME", "VALUE", "DEFAULT", "RANGE", "DESC")];
-        for Instance { handle, .. } in self.instances.iter() {
+        for handle in self.instances.iter() {
             for p in &handle.params {
                 let name = format!("{}.{}", handle.name, p.name);
                 let (value, default) = (p.value.to_string(), p.default.to_string());

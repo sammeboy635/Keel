@@ -10,21 +10,10 @@ use std::str::FromStr;
 use super::error::Rejected;
 use super::messages::{Contents, Packed};
 use super::proto_wire::Wire;
-use super::schema::{Read, Schema};
+use super::schema::{Field, FieldDef, Read, Schema};
 
 /// Commands have the kinds from this one up: this plus their code.
 pub const COMMANDS: u32 = 0xFFFF_FE00;
-
-/// Describes one argument of a command.
-#[derive(Debug, Clone, Copy)]
-pub struct ArgMeta {
-    /// Name as declared.
-    pub name: &'static str,
-    /// Rust type as declared, such as `u32`.
-    pub ty: &'static str,
-    /// Default as written in the declaration; empty if the argument is required.
-    pub default: &'static str,
-}
 
 /// Describes one command, for help and for ground software.
 #[derive(Debug, Clone, Copy)]
@@ -33,11 +22,9 @@ pub struct CommandMeta {
     pub code: u32,
     /// Variant name as declared; see `cli_name`.
     pub variant: &'static str,
-    /// Arguments, in the order they're typed.
-    pub args: &'static [ArgMeta],
     /// What the command does.
     pub doc: &'static str,
-    /// The message that it's sent as, with a field for each argument.
+    /// The message that it's sent as, with a field for each argument, in the order they're typed.
     pub schema: Schema,
     /// Makes that message from the arguments as typed.
     pub parse: fn(&[&str]) -> Result<Packed, Rejected>,
@@ -47,7 +34,8 @@ impl CommandMeta {
     /// For example `pinger send [count: u32 = 0]`: `<..>` is required, `[..]` optional.
     pub fn usage(&self, module: &str) -> String {
         let mut out = format!("{module} {}", self.cli_name());
-        for ArgMeta { name, ty, default } in self.args {
+        for FieldDef { name, ty, default, .. } in self.schema.fields {
+            let ty = ty.name();
             out += &match *default {
                 "" => format!(" <{name}: {ty}>"),
                 default => format!(" [{name}: {ty} = {default}]"),
@@ -70,10 +58,9 @@ impl CommandMeta {
 }
 
 /// Takes the next positional argument. Used by the code `commands!` generates.
-pub fn next_arg<T: FromStr>(
+pub fn next_arg<T: Field + FromStr>(
     args: &mut &[&str],
     name: &str,
-    ty: &str,
     default: Option<T>,
 ) -> Result<T, Rejected> {
     let Some((raw, rest)) = args.split_first() else {
@@ -81,7 +68,7 @@ pub fn next_arg<T: FromStr>(
     };
     *args = rest;
     raw.parse()
-        .map_err(|_| Rejected(format!("Invalid {ty} for {name}: {raw}")))
+        .map_err(|_| Rejected(format!("Invalid {} for {name}: {raw}", T::TYPE.name())))
 }
 
 /// Refuses what's left after the last argument. Used by the code `commands!` generates.
@@ -152,7 +139,7 @@ fn values<'a>(command: &CommandMeta, args: &'a [String]) -> Result<Vec<&'a str>,
             values.push(word.as_str());
             continue;
         };
-        let expected = command.args.get(values.len()).map(|arg| arg.name);
+        let expected = command.schema.fields.get(values.len()).map(|arg| arg.name);
         if expected != Some(name) {
             return Err(Rejected(format!("Unexpected argument: {word}")));
         }
@@ -167,7 +154,7 @@ fn list_options(commands: &[CommandMeta]) -> String {
     let mut lines = Vec::new();
     for command in commands {
         let mut usage = format!("--{}", command.cli_name());
-        for ArgMeta { name, default, .. } in command.args {
+        for FieldDef { name, default, .. } in command.schema.fields {
             usage += &match *default {
                 "" => format!(" <{name}>"),
                 _ => format!(" [--{name} <{name}>]"),
@@ -219,24 +206,14 @@ macro_rules! commands {
                 $crate::commands::CommandMeta {
                     code: $code,
                     variant: stringify!($variant),
-                    args: &[$( $(
-                        $crate::commands::ArgMeta {
-                            name: stringify!($arg),
-                            ty: stringify!($ty),
-                            default: concat!($( stringify!($default) )?),
-                        },
-                    )* )?],
                     doc: $doc,
                     schema: $crate::schema::Schema {
                         kind: $crate::commands::COMMANDS + $code,
                         name: concat!(stringify!($name), "_", stringify!($variant)),
                         fields: &$crate::schema::number([$( $(
                             $crate::schema::FieldDef {
-                                number: 0,
-                                name: stringify!($arg),
-                                ty: <$ty as $crate::schema::Field>::TYPE,
-                                doc: "",
-                                log: None,
+                                default: concat!($( stringify!($default) )?),
+                                ..$crate::schema::FieldDef::new::<$ty>(0, stringify!($arg))
                             },
                         )* )?]),
                     },
@@ -247,7 +224,6 @@ macro_rules! commands {
                             $arg: $crate::commands::next_arg::<$ty>(
                                 &mut args,
                                 stringify!($arg),
-                                stringify!($ty),
                                 None $( .or(Some($default)) )?,
                             )?,
                         )* } )?;

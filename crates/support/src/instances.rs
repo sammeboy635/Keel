@@ -12,48 +12,40 @@ use keel_core::schema::Value;
 /// Its component adds each `Instance(Handle)`, and passes on every `ParamChange` and `InstanceStopped`. When
 /// it starts, it sends everyone a `ParamAsk`, for what was set before that.
 #[derive(Default)]
-pub struct Instances(Vec<Instance>);
-
-/// One instance as it is now.
-pub struct Instance {
-    /// Its params have the values that they're set to now.
-    pub handle: Handle,
-    /// Whether it hasn't stopped.
-    pub running: bool,
-}
+pub struct Instances(Vec<Handle>);
 
 impl Instances {
     pub fn add(&mut self, handle: Handle) {
-        self.0.push(Instance { handle, running: true });
+        self.0.push(handle);
     }
 
     pub fn param_changed(&mut self, change: &Msg<ParamChange>) {
-        let instance = self.0.iter_mut().find(|instance| instance.handle.name == change.source);
-        let mut params = instance.into_iter().flat_map(|instance| &mut instance.handle.params);
+        let handle = self.0.iter_mut().find(|handle| handle.name == change.source);
+        let mut params = handle.into_iter().flat_map(|handle| &mut handle.params);
         if let Some(param) = params.find(|param| param.name == change.name) {
             param.value = Value::Text(change.value.clone());
         }
     }
 
     pub fn instance_stopped(&mut self, InstanceStopped { id }: InstanceStopped) {
-        if let Some(instance) = self.0.iter_mut().find(|instance| instance.handle.id == id) {
-            instance.running = false;
+        if let Some(handle) = self.0.iter_mut().find(|handle| handle.id == id) {
+            handle.running = false;
         }
     }
 
-    pub fn iter(&self) -> slice::Iter<'_, Instance> {
+    pub fn iter(&self) -> slice::Iter<'_, Handle> {
         self.0.iter()
     }
 
-    pub fn find(&self, name: &str) -> Option<&Instance> {
-        self.iter().find(|instance| instance.handle.name == name)
+    pub fn find(&self, name: &str) -> Option<&Handle> {
+        self.iter().find(|handle| handle.name == name)
     }
 
     /// Names a node, so messages read `-> health` and not `-> 4`.
     pub fn node_name(&self, id: NodeId) -> String {
-        match self.iter().find(|instance| instance.handle.id == id) {
+        match self.iter().find(|handle| handle.id == id) {
             _ if id == ALL_NODES => "all".to_string(),
-            Some(instance) => instance.handle.name.to_string(),
+            Some(handle) => handle.name.to_string(),
             None => format!("node {id}"),
         }
     }

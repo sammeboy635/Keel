@@ -28,6 +28,21 @@ pub enum FieldType {
     Enum(&'static [&'static str]),
 }
 
+impl FieldType {
+    /// The Rust type, for whoever types a value.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Double => "f64",
+            Self::Uint64 => "u64",
+            Self::Bool => "bool",
+            Self::String => "String",
+            Self::Bytes => "Vec<u8>",
+            Self::Uint32 => "u32",
+            Self::Enum(_) => "name",
+        }
+    }
+}
+
 /// A Rust type that can be a message field.
 pub trait Field: Default {
     /// Its proto3 type.
@@ -192,9 +207,16 @@ pub struct FieldDef {
     pub doc: &'static str,
     /// Telemetry only: the severity of the line a change writes to the log, if it writes one.
     pub log: Option<Severity>,
+    /// Commands only: what it is if it's left out, as written in the code. Empty if it's required.
+    pub default: &'static str,
 }
 
 impl FieldDef {
+    /// A field of type `T`.
+    pub const fn new<T: Field>(number: u32, name: &'static str) -> Self {
+        Self { number, name, ty: T::TYPE, doc: "", log: None, default: "" }
+    }
+
     /// The value in `wire`, or the default if the field wasn't sent.
     fn value(&self, wire: Option<Wire>) -> Result<Value, Malformed> {
         fn read<T: Field>(wire: Option<Wire>) -> Result<T, Malformed> {

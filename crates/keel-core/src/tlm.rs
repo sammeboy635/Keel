@@ -146,11 +146,9 @@ macro_rules! telemetry {
                 name: stringify!($name),
                 fields: &$crate::schema::number([$(
                     $crate::schema::FieldDef {
-                        number: 0,
-                        name: stringify!($field),
-                        ty: <$ty as $crate::schema::Field>::TYPE,
                         doc: $doc,
                         log: $crate::telemetry!(@log $( $sev )?),
+                        ..$crate::schema::FieldDef::new::<$ty>(0, stringify!($field))
                     },
                 )*]),
             };
