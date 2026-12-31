@@ -19,7 +19,7 @@ use std::pin::Pin;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::task::{self, Waker};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use super::bus::{Bus, Hears, Listener, NodeId, Router, ALL_NODES};
 use super::clock::{Clock, Time};
@@ -127,6 +127,7 @@ impl Hub {
             bus: Bus::new(BUS, ALL_NODES, time.clone(), tx.clone()),
             components: BTreeMap::new(),
             ready: VecDeque::new(),
+            checked: Duration::ZERO,
             threads: Vec::new(),
             free: Vec::new(),
             time: time.clone(),
@@ -226,7 +227,7 @@ struct Component {
     /// When its next timer is due.
     due: Option<Duration>,
     /// When it was last sent to a thread.
-    sent: Instant,
+    sent: Duration,
     /// Whether everyone was told that it's stuck.
     stuck: bool,
 }
@@ -237,13 +238,6 @@ impl Component {
         let already_ready = self.has_mail;
         self.has_mail = true;
         self.paused.is_some() && !already_ready
-    }
-
-    /// How much longer a thread can have it before it counts as stuck. `None` if no thread has it, or
-    /// everyone was already told.
-    fn time_left(&self) -> Option<Duration> {
-        let is_checked = self.paused.is_none() && !self.stuck;
-        is_checked.then(|| STUCK_AFTER.saturating_sub(self.sent.elapsed()))
     }
 }
 
@@ -256,6 +250,8 @@ struct State {
     components: BTreeMap<NodeId, Component>,
     /// Those here that have something to handle, the longest waiting first.
     ready: VecDeque<NodeId>,
+    /// When it last looked for stuck ones.
+    checked: Duration,
     threads: Vec<Worker>,
     /// Which of those have nothing to run.
     free: Vec<usize>,
@@ -266,10 +262,12 @@ struct State {
 impl State {
     fn run(&mut self) {
         loop {
-            self.wake_due();
-            self.send_to_threads();
-            self.find_stuck();
-            match self.rx.recv_timeout(self.sleep_time()) {
+            // Read once, because that's slow on some chips.
+            let now = self.time.now();
+            self.wake_due(now);
+            self.send_to_threads(now);
+            self.find_stuck(now);
+            match self.rx.recv_timeout(self.sleep_time(now)) {
                 Ok(HubMsg::Stop) | Err(RecvTimeoutError::Disconnected) => return,
                 Ok(msg) => self.handle(msg),
                 Err(RecvTimeoutError::Timeout) => self.skip_ahead(),
@@ -297,7 +295,7 @@ impl State {
                     has_mail: true,
                     in_next: true,
                     due: None,
-                    sent: Instant::now(),
+                    sent: self.time.now(),
                     stuck: false,
                 };
                 self.components.insert(id, new);
@@ -336,8 +334,7 @@ impl State {
         }
     }
 
-    fn wake_due(&mut self) {
-        let now = self.time.now();
+    fn wake_due(&mut self, now: Duration) {
         for (id, component) in &mut self.components {
             if component.due.is_some_and(|due| due <= now) {
                 component.due = None;
@@ -348,7 +345,7 @@ impl State {
         }
     }
 
-    fn send_to_threads(&mut self) {
+    fn send_to_threads(&mut self, now: Duration) {
         if self.time.is_simulated() && matches!(self.advance, Advance::Hold) {
             return;
         }
@@ -358,7 +355,7 @@ impl State {
                 return;
             };
             let Some(component) = self.components.get_mut(&id) else { continue };
-            component.sent = Instant::now();
+            component.sent = now;
             component.has_mail = false;
             component.in_next = false;
             if let Some(paused) = component.paused.take() {
@@ -367,15 +364,19 @@ impl State {
         }
     }
 
-    /// Looks for components that a thread has had for too long. Not in a simulation, where it doesn't
+    /// Looks for components that a thread has had for too long, but only now and then, because going
+    /// through them all each time would slow down every message. Not in a simulation, where it doesn't
     /// matter how long anything takes.
-    fn find_stuck(&mut self) {
-        if self.time.is_simulated() {
+    fn find_stuck(&mut self, now: Duration) {
+        if self.time.is_simulated() || self.until_check(now) > Duration::ZERO {
             return;
         }
+        self.checked = now;
         let mut found = Vec::new();
         for (id, component) in &mut self.components {
-            if component.time_left() == Some(Duration::ZERO) {
+            let is_away = component.paused.is_none();
+            let away_for = self.time.real(now.saturating_sub(component.sent));
+            if is_away && !component.stuck && away_for >= STUCK_AFTER {
                 component.stuck = true;
                 found.push(*id);
             }
@@ -383,6 +384,11 @@ impl State {
         for id in found {
             self.tell_everyone(&InstanceStuck { id });
         }
+    }
+
+    /// How long until it looks for stuck components again.
+    fn until_check(&self, now: Duration) -> Duration {
+        STUCK_AFTER.saturating_sub(self.time.real(now.saturating_sub(self.checked)))
     }
 
     fn take_back(&mut self, id: NodeId, paused: Option<Paused>) {
@@ -406,14 +412,15 @@ impl State {
     }
 
     /// How long the hub can sleep if nothing arrives.
-    fn sleep_time(&self) -> Duration {
+    fn sleep_time(&self, now: Duration) -> Duration {
         if self.time.is_simulated() {
             let can_skip = self.next_skip().is_some();
             return if can_skip { Duration::ZERO } else { Duration::MAX };
         }
-        let due = self.next_due().map(|due| self.time.real(due.saturating_sub(self.time.now())));
-        let stuck = self.components.values().filter_map(Component::time_left).min();
-        due.into_iter().chain(stuck).min().unwrap_or(Duration::MAX)
+        let due = self.next_due().map(|due| self.time.real(due.saturating_sub(now)));
+        // While every component is here, none can be stuck.
+        let check = (!self.all_waiting()).then(|| self.until_check(now));
+        due.into_iter().chain(check).min().unwrap_or(Duration::MAX)
     }
 
     fn next_due(&self) -> Option<Duration> {
