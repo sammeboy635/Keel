@@ -100,12 +100,12 @@ fn main() {
 
     // Those that listen to everything come first, so they don't miss anything.
     // Prints the log over USB. It keeps no old lines, to save memory.
-    let console = system.spawn("console", CONSOLE, Console { prompt: None, keep: 0 });
+    system.spawn("console", CONSOLE, Console { prompt: None, keep: 0 });
     system.spawn("saver", SAVER, Saver { store: Flash { partition: settings } });
     system.spawn("display", DISPLAY, Display { pins: screen, lines });
     system.spawn("log_sender", LOG_SENDER, LogSender { key: UPDATE_KEY });
     system.spawn("updater", UPDATER, Updater { key: UPDATE_KEY });
-    system.spawn("console_server", CONSOLE_SERVER, ConsoleServer { key: UPDATE_KEY, console });
+    system.spawn("console_server", CONSOLE_SERVER, ConsoleServer { key: UPDATE_KEY, console: CONSOLE });
     // After those three, so that they hear when it's up.
     system.spawn("wifi", WIFI, wifi);
     system.spawn("board", BOARD, Board);

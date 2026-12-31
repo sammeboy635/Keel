@@ -16,11 +16,12 @@
 //! port opens or closes, for example to set the device up, it also lists `StreamStatus`.
 
 mod bytes;
-mod common;
+mod connection;
 mod port;
 mod serial;
 mod udp;
 
 pub use bytes::{StreamBytes, StreamStatus};
-pub use serial::{Serial, SerialCmd, SerialEvent, SerialParams, SerialTlm};
-pub use udp::{Udp, UdpCmd, UdpEvent, UdpParams, UdpTlm};
+pub use connection::{StreamCmd, StreamTlm};
+pub use serial::{Serial, SerialEvent, SerialParams};
+pub use udp::{Udp, UdpEvent, UdpParams};

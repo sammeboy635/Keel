@@ -52,7 +52,7 @@ fn health_reports_hangs_recoveries_and_crashes_once_each() {
     let operator = Operator::spawn(&mut system);
     // One started before health and one after.
     system.spawn("ponger", 1, Ponger);
-    system.spawn("health", 2, Health { period: PERIOD });
+    system.spawn("health", 2, Health);
     let (go_on, wait) = mpsc::channel();
     let faulty = system.spawn("faulty", 3, Faulty(wait));
     thread::sleep(PERIOD * 4);

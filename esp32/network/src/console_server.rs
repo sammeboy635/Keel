@@ -2,7 +2,7 @@ use std::io;
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::time::Duration;
 
-use keel_console::ConsoleEvent;
+use keel_console::{ConsoleAnswer, Typed, Typist};
 use keel_core::prelude::*;
 use keel_esp32::remote::{self, Remote};
 
@@ -14,6 +14,9 @@ const PATIENCE: Duration = Duration::from_secs(2);
 events! {
     pub enum ConsoleServerEvent {
         Online(WifiUp) from bus,
+        /// Someone with the key typed a line.
+        Typed(Typed),
+        Answered(ConsoleAnswer) to self,
         /// The listener failed.
         Stopped,
     }
@@ -23,7 +26,7 @@ events! {
 /// first leaves, or has been silent for `remote::SILENCE`.
 pub struct ConsoleServer {
     pub key: &'static str,
-    pub console: Address<ConsoleEvent>,
+    pub console: NodeId,
 }
 
 impl Component for ConsoleServer {
@@ -33,18 +36,19 @@ impl Component for ConsoleServer {
 
     async fn run(self, mut ctx: Context<Self>) {
         let mut listening = None;
+        let mut typist = Typist::new(self.console);
         while let Some(event) = ctx.next().await {
             match event {
                 ConsoleServerEvent::Online(_) if listening.is_none() => {
                     match TcpListener::bind((Ipv4Addr::UNSPECIFIED, remote::PORT)) {
                         Ok(listener) => {
-                            let (key, console) = (self.key, self.console.clone());
+                            let (key, own) = (self.key, ctx.address());
                             // An answer can take a while, so all of it happens on that thread. It
                             // only returns if the listener fails.
                             let serve = move || loop {
                                 let (stream, _) = listener.accept()?;
                                 // Someone without the key, or who left. The next can try.
-                                let _ = answer_lines(stream, key, &console);
+                                let _ = answer_lines(stream, key, &own);
                             };
                             board::name_threads(c"console_server");
                             listening = Some(ctx.source(serve, ConsoleServerEvent::Stopped));
@@ -53,6 +57,8 @@ impl Component for ConsoleServer {
                     }
                 }
                 ConsoleServerEvent::Online(_) => {}
+                ConsoleServerEvent::Typed(typed) => typist.send(typed, &ctx.bus),
+                ConsoleServerEvent::Answered(answer) => typist.answered(answer),
                 ConsoleServerEvent::Stopped => listening = None,
             }
         }
@@ -63,7 +69,7 @@ impl Component for ConsoleServer {
 fn answer_lines(
     mut stream: TcpStream,
     key: &str,
-    console: &Address<ConsoleEvent>,
+    own: &Address<ConsoleServerEvent>,
 ) -> Result<(), String> {
     let text = |error: io::Error| error.to_string();
     stream.set_read_timeout(Some(PATIENCE)).map_err(text)?;
@@ -73,7 +79,10 @@ fn answer_lines(
     stream.set_write_timeout(Some(remote::SILENCE)).map_err(text)?;
     loop {
         let line = remote.next_line(&mut stream)?;
-        let answer = keel_console::run(console, &line).map_err(|refused| refused.to_string());
+        let give = |typed| {
+            own.send(ConsoleServerEvent::Typed(typed));
+        };
+        let answer = keel_console::run(&line, give).map_err(|refused| refused.to_string());
         remote.answer(&mut stream, &answer).map_err(text)?;
     }
 }

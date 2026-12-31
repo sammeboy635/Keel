@@ -12,8 +12,15 @@ use super::error::Rejected;
 use super::schema::Value;
 
 crate::messages! {
-    /// Sent to everyone by a component when one of its params is set. To know about its own, a component
-    /// lists an event with `on` instead.
+    /// Asks a component, or all of them, which params aren't as they started. It answers with a
+    /// `ParamChange` for each, to only whoever asked.
+    ///
+    /// For a component that needs to know everyone's params: a `Handle` has what they started as, and each
+    /// change after this arrives by itself.
+    0xFFFF_FEFF ParamAsk {}
+
+    /// Sent to everyone by a component when one of its params is set, and to whoever sent it a `ParamAsk`.
+    /// To know about its own, a component lists an event with `on` instead.
     0xFFFF_FF00 ParamChange {
         1 name: String,
         2 value: String,

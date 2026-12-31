@@ -62,14 +62,15 @@ stateDiagram-v2
     [*] --> Ready: spawn
     Ready --> Running: a thread is free
     Running --> Waiting: nothing left to handle
-    Running --> Ready: more arrived just as it finished
+    Running --> Ready: there's more for it
     Waiting --> Ready: something arrives, or a timer is due
     Running --> [*]: run returns or panics
 ```
 
 - **Waiting costs no thread.** Ten components can share two threads because most of them are waiting.
-- **The line is first come, first served.** A component keeps its thread until it has handled everything that's there for it.
+- **The line is first come, first served.** After a millisecond, a component with more to handle goes to the back of the line, so a busy one can't keep a thread to itself. An event is never cut short.
 - **A panic only ends that component.** The thread goes on to run the others.
+- **The hub notices what's stuck.** If a component isn't back after a second, the hub sends everyone an `InstanceStuck`, then an `InstanceRecovered` once it is. When one ends, that's an `InstanceStopped`.
 
 ## One event, step by step
 
@@ -108,7 +109,7 @@ flowchart TD
     timer -- yes --> tick["The timer's event"]
     timer -- no --> mail{"What's the oldest<br>in its mail?"}
     mail -- "an event" --> event["That event"]
-    mail -- "someone sets a param,<br>or asks for them all" --> runs["Does it, then<br>looks again"]
+    mail -- "someone sets a param,<br>or asks which were set" --> runs["Does it, then<br>looks again"]
     runs --> param
     mail -- "shutdown" --> none["None, so the loop ends"]
     mail -- "nothing" --> wait["Goes back to the hub<br>until something arrives"]

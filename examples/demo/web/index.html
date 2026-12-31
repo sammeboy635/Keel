@@ -357,10 +357,12 @@
 
   const seconds = (at_us) => (at_us / 1e6).toFixed(3);
 
-  /// What's typed here and its answers show at any level, as lines from the console.
+  /// What's typed here and its answers show at any level, as lines from the console. The messages
+  /// that the console sends are like any others.
   function wanted({ dataset: { source, level, text } }) {
+    const isMessage = Number(level) < 0;
     return (!$("source").value || source === $("source").value)
-      && (source === "console" || Number(level) >= Number($("level").value))
+      && ((source === "console" && !isMessage) || Number(level) >= Number($("level").value))
       && text.includes($("search").value.toLowerCase());
   }
 

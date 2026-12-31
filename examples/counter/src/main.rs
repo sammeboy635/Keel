@@ -51,7 +51,7 @@ impl Component for Counter {
 
 events! {
     enum PrinterEvent {
-        Recorded(Msg) from all,
+        Line(Msg<LogPacket>) from all,
     }
 }
 
@@ -66,11 +66,9 @@ impl Component for Printer {
     async fn run(self, mut ctx: Context<Self>) {
         while let Some(event) = ctx.next().await {
             match event {
-                PrinterEvent::Recorded(message) => {
-                    if let Some(line) = message.decode::<LogPacket>() {
-                        let (time, severity) = (line.timestamp_us.as_secs_f64(), line.severity);
-                        println!("{time:.3} {severity} {}: {}", line.module, line.message);
-                    }
+                PrinterEvent::Line(line) => {
+                    let (time, severity) = (line.at.as_secs_f64(), line.severity);
+                    println!("{time:.3} {severity} {}: {}", line.source, line.message);
                 }
             }
         }

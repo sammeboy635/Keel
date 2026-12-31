@@ -5,9 +5,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use keel_core::bus::Bus;
-use keel_core::hub::Hub;
-use keel_core::messages::Contents;
-use keel_core::params::unknown;
+use keel_core::hub::InstanceStopped;
 use keel_core::prelude::*;
 
 commands! {
@@ -38,8 +36,26 @@ impl Component for Idle {
     }
 }
 
+/// Gives its handle and its end of the bus, then does nothing.
+struct Reachable {
+    reached: mpsc::Sender<(Handle, Bus)>,
+    /// Until shutdown. Otherwise it stops at once.
+    stays: bool,
+}
+
+impl Component for Reachable {
+    type Event = WorkerEvent;
+    type Params = ();
+    type Tlm = ();
+
+    async fn run(self, mut ctx: Context<Self>) {
+        self.reached.send((ctx.handle(), ctx.bus.clone())).unwrap();
+        while self.stays && ctx.next().await.is_some() {}
+    }
+}
+
 /// Passes on every log line.
-struct Listener(mpsc::Sender<LogPacket>);
+struct Listener(mpsc::Sender<Msg<LogPacket>>);
 
 impl Component for Listener {
     type Event = WorkerEvent;
@@ -49,7 +65,7 @@ impl Component for Listener {
     async fn run(self, mut ctx: Context<Self>) {
         while let Some(event) = ctx.next().await {
             if let WorkerEvent::Recorded(message) = event {
-                if let Some(line) = message.decode::<LogPacket>() {
+                if let Some(line) = message.open::<LogPacket>() {
                     let _ = self.0.send(line);
                 }
             }
@@ -60,8 +76,6 @@ impl Component for Listener {
 #[test]
 fn log_packet_proto3_roundtrip() {
     let pkt = LogPacket {
-        timestamp_us: Duration::from_micros(123_456),
-        module: "pinger".into(),
         name: "ReceivedPong".into(),
         severity: Severity::HI,
         message: "Received pong: 43 (5 proto bytes)".into(),
@@ -74,10 +88,12 @@ fn log_packet_proto3_roundtrip() {
 fn typed_commands_are_checked_and_sent() {
     let mut system = System::new(Clock::os());
     let messages = system.tap();
-    system.spawn("worker", 1, Idle);
+    let (reached, reach) = mpsc::channel();
+    system.spawn("worker", 1, Reachable { reached, stays: true });
+    let (worker, bus) = reach.recv().unwrap();
     let run = |line: &str| {
         let words: Vec<&str> = line.split_whitespace().collect();
-        system.command("worker", &words).map_err(|e| e.to_string())
+        worker.command(&bus, &words).map_err(|e| e.to_string())
     };
     run("send 7").unwrap();
     run("send").unwrap();
@@ -95,11 +111,18 @@ fn typed_commands_are_checked_and_sent() {
 }
 
 #[test]
-fn a_command_for_a_stopped_instance_is_refused() {
-    let worker = Handle::new("worker", 1, WorkerCmd::COMMANDS.to_vec(), |name, _| Err(unknown(name)), |_| false);
-    let bus = Hub::new(Clock::os()).bus("test", 2);
-    let error = worker.command(&bus, &["start"]).unwrap_err();
-    assert_eq!(error.to_string(), "Module is not running: worker");
+fn a_command_for_a_stopped_instance_is_logged() {
+    let mut system = System::new(Clock::os());
+    let messages = system.tap();
+    let (reached, reach) = mpsc::channel();
+    system.spawn("worker", 1, Reachable { reached, stays: false });
+    let (worker, bus) = reach.recv().unwrap();
+    let mut messages = messages.iter();
+    assert!(messages.any(|message| message.decode() == Some(InstanceStopped { id: 1 })));
+    worker.command(&bus, &["start"]).unwrap();
+    let mut lines = messages.filter_map(|message| message.decode::<LogPacket>());
+    assert_eq!(lines.next().unwrap().message, "No node 1 (WorkerCmd_Start from worker)");
+    system.shutdown();
 }
 
 #[test]
@@ -168,7 +191,7 @@ fn custom_clock_drives_timers_and_timestamps() {
     assert!(times[2].saturating_sub(times[0]) >= Duration::from_secs(10), "{times:?}");
     system.shutdown();
     let tick = lines.iter().find(|line| line.message == "Tick").unwrap();
-    assert!(tick.timestamp_us >= Duration::from_micros(HOUR_US), "{tick:?}");
+    assert!(tick.at >= Duration::from_micros(HOUR_US), "{tick:?}");
 }
 
 #[test]

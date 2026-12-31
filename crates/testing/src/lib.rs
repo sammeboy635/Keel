@@ -1,6 +1,6 @@
 //! Shared by the tests of several crates: a console to type lines into.
 
-use keel_console::{Console, ConsoleEvent};
+use keel_console::{Answer, Console, ConsoleEvent};
 use keel_core::prelude::*;
 
 pub struct Operator(Address<ConsoleEvent>);
@@ -15,14 +15,20 @@ impl Operator {
         self.0.clone()
     }
 
+    fn type_line(&self, line: &str) -> Answer {
+        keel_console::run(line, |typed| {
+            self.0.send(ConsoleEvent::Typed(typed));
+        })
+    }
+
     /// Runs a line that should work, and returns its answer.
     pub fn run(&self, line: &str) -> String {
-        keel_console::run(&self.0, line).unwrap_or_else(|e| panic!("{line}: {e}"))
+        self.type_line(line).unwrap_or_else(|e| panic!("{line}: {e}"))
     }
 
     /// Runs a line that should be refused, and returns why.
     pub fn refused(&self, line: &str) -> String {
-        keel_console::run(&self.0, line).expect_err(line).to_string()
+        self.type_line(line).expect_err(line).to_string()
     }
 
     /// What the param is now.

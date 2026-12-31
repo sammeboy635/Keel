@@ -1,174 +1,93 @@
-//! Measures how long a ping and its pong take, and what printing adds:
-//! `cargo run --bin latency`. Takes about 20 seconds.
+//! Measures how long messages between components take on the chip, and how many events a busy one can
+//! handle: `cargo run --bin latency`. Takes about half a minute.
+//!
+//! Only then it joins the network, because that would slow down what's measured. It logs the results, and
+//! waits for the next program or a `restart`, which measures again. From the folder above:
+//!
+//! - `cargo run -p keel-esp32 -- --bin latency --to 192.168.1.50` puts it on a board that has an updater,
+//!   and shows the results
+//! - `cargo run -p keel-esp32 -- --bin ping-pong --to 192.168.1.50` replaces it again
 
-use std::sync::mpsc;
-use std::thread;
-use std::time::{Duration, Instant};
+mod busy;
+mod results;
+mod trips;
 
+use std::time::Duration;
+
+use board::name_threads;
+use esp_idf_svc::hal::peripherals::Peripherals;
+use esp_idf_svc::hal::reset;
+use esp_idf_svc::nvs::EspDefaultNvsPartition;
 use esp_idf_svc::sys;
+use keel_console::Console;
 use keel_core::prelude::*;
-use keel_ping_pong::messages::{PingMsg, PongMsg};
-use keel_ping_pong::ponger::{Ponger, PongerCmd};
+use network::{ConsoleServer, LogSender, Updater, Wifi};
+use results::Results;
 
-/// Pings for each measurement.
-const PINGS: usize = 100;
-
-/// Until the ponger answered, and until the answer was back.
-type Trip = (Duration, Duration);
-
-events! {
-    enum ProberEvent {
-        /// Far enough apart for everything about the last ping to have been printed.
-        Tick every 50 ms,
-        Pong(PongMsg) from bus,
-    }
-}
-
-/// Times pings, and logs the same two lines for each as the example's pinger.
-struct Prober {
-    ponger: NodeId,
-    trips: mpsc::Sender<Trip>,
-}
-
-impl Component for Prober {
-    type Event = ProberEvent;
-    type Params = ();
-    type Tlm = ();
-
-    async fn run(self, mut ctx: Context<Self>) {
-        let mut sent = Duration::ZERO;
-        let mut count = 0;
-        while let Some(event) = ctx.next().await {
-            match event {
-                ProberEvent::Tick => {
-                    count += 1;
-                    sent = ctx.now();
-                    send!(ctx, self.ponger, PingMsg { timestamp_us: sent, count });
-                    log!(ctx, LO, "Sent ping #{count}");
-                }
-                ProberEvent::Pong(pong) => {
-                    let back = ctx.now().saturating_sub(sent);
-                    let _ = self.trips.send((pong.timestamp_us.saturating_sub(sent), back));
-                    log!(ctx, LO, "Received pong: {} ({count} total)", pong.count);
-                }
-            }
-        }
-    }
-}
-
-events! {
-    enum PrinterEvent {
-        Line(LogPacket) from all,
-    }
-}
-
-/// Hears every log line, but only prints them if told to.
-struct Printer {
-    print: bool,
-}
-
-impl Component for Printer {
-    type Event = PrinterEvent;
-    type Params = ();
-    type Tlm = ();
-
-    async fn run(self, mut ctx: Context<Self>) {
-        while let Some(event) = ctx.next().await {
-            match event {
-                PrinterEvent::Line(line) if self.print => {
-                    let LogPacket { timestamp_us, severity, module, message, .. } = line;
-                    let time = timestamp_us.as_secs_f64();
-                    println!("{time:.3} {severity} {module}: {message}");
-                }
-                PrinterEvent::Line(_) => {}
-            }
-        }
-    }
-}
+// From `esp32/secrets.txt`, when the program is built.
+const WIFI_NAME: &str = env!("WIFI_NAME");
+const WIFI_PASSWORD: &str = env!("WIFI_PASSWORD");
+/// Whoever has this can update the program, read its log and use its console.
+const UPDATE_KEY: &str = env!("UPDATE_KEY");
 
 nodes! {
-    PRINTER,
-    PONGER,
-    PROBER,
-}
-
-/// With no printer, one that hears lines but doesn't print them, or one that does.
-fn through_keel(printer: Option<Printer>) -> Vec<Trip> {
-    let mut system = System::new(Clock::os());
-    if let Some(printer) = printer {
-        system.spawn("printer", PRINTER, printer);
-    }
-    system.spawn("ponger", PONGER, Ponger);
-    system.send(PONGER, PongerCmd::Start);
-    let (trips, results) = mpsc::channel();
-    system.spawn("prober", PROBER, Prober { ponger: PONGER, trips });
-    let results = results.iter().take(PINGS).collect();
-    system.shutdown();
-    results
-}
-
-/// The least it could be: two threads and two channels, without keel.
-fn through_channels() -> Vec<Trip> {
-    let (ping, pings) = mpsc::channel();
-    let (pong, pongs) = mpsc::channel();
-    let ponger = thread::spawn(move || {
-        for () in pings {
-            let _ = pong.send(Instant::now());
-        }
-    });
-    let trips = (0..PINGS)
-        .map(|_| {
-            thread::sleep(Duration::from_millis(10));
-            let sent = Instant::now();
-            ping.send(()).unwrap();
-            let answered = pongs.recv().unwrap();
-            (answered - sent, sent.elapsed())
-        })
-        .collect();
-    drop(ping);
-    ponger.join().unwrap();
-    trips
-}
-
-fn print_one_line() -> Vec<Trip> {
-    (0..PINGS)
-        .map(|n| {
-            thread::sleep(Duration::from_millis(20));
-            let start = Instant::now();
-            println!("{n:>5} LO aux_pinger: Received pong: 101 (1 total)");
-            (Duration::ZERO, start.elapsed())
-        })
-        .collect()
-}
-
-fn report(what: &str, trips: Vec<Trip>) {
-    let (mut there, mut back): (Vec<_>, Vec<_>) = trips.into_iter().unzip();
-    there.sort();
-    back.sort();
-    let (half, last) = (PINGS / 2, PINGS - 1);
-    println!(
-        "{what:<28} {:>7} {:>9} {:>9}",
-        there[half].as_micros(),
-        back[half].as_micros(),
-        back[last].as_micros(),
-    );
+    CONSOLE,
+    LOG_SENDER,
+    UPDATER,
+    CONSOLE_SERVER,
+    RESULTS,
+    WIFI,
 }
 
 fn main() {
     // Must come first, or parts of ESP-IDF that Rust needs can be left out.
     sys::link_patches();
+    let peripherals = Peripherals::take().expect("taken only here");
+    let settings = EspDefaultNvsPartition::take().expect("taken only here");
+    let wifi = Wifi {
+        modem: peripherals.modem,
+        settings,
+        name: WIFI_NAME,
+        password: WIFI_PASSWORD,
+    };
+    let lines = measure();
+    name_threads(c"keel-hub");
+    // One more than the default, because sending the log can block one for up to 2 seconds.
+    let mut system = System::new(Clock::os()).threads(3);
+    // Those that run the components. They start with the first one.
+    name_threads(c"keel-worker");
 
-    let channels = through_channels();
-    let line = print_one_line();
-    let alone = through_keel(None);
-    let heard = through_keel(Some(Printer { print: false }));
-    let printed = through_keel(Some(Printer { print: true }));
+    // Those that listen to everything come first, so they don't miss anything.
+    // Prints the log over USB. It keeps no old lines, to save memory.
+    system.spawn("console", CONSOLE, Console { prompt: None, keep: 0 });
+    system.spawn("log_sender", LOG_SENDER, LogSender { key: UPDATE_KEY });
+    system.spawn("updater", UPDATER, Updater { key: UPDATE_KEY });
+    system.spawn("console_server", CONSOLE_SERVER, ConsoleServer { key: UPDATE_KEY, console: CONSOLE });
+    system.spawn("results", RESULTS, Results { lines });
+    // After the three that use it, so that they hear when it's up.
+    system.spawn("wifi", WIFI, wifi);
 
-    println!("RESULTS in microseconds       there there+back   slowest");
-    report("plain channels, no keel", channels);
-    report("keel, nobody hears the log", alone);
-    report("keel, log heard, not printed", heard);
-    report("keel, log printed", printed);
-    report("printing one line", line);
-    println!("END");
+    // Until an update has been saved, or someone restarts it from the console.
+    system.wait();
+    system.shutdown();
+    reset::restart();
+}
+
+/// Everything, one after another, as lines to show.
+fn measure() -> Vec<String> {
+    println!("Measuring, which takes about half a minute");
+    let us = Duration::from_micros;
+    vec![
+        trips::HEADER.to_string(),
+        trips::report("plain channels, no keel", trips::through_channels()),
+        trips::report("keel, nobody hears the log", trips::alone()),
+        trips::report("keel, log heard, not printed", trips::with_log(false)),
+        trips::report("keel, log printed", trips::with_log(true)),
+        trips::report("keel, behind 2 busy components", trips::behind_busy()),
+        trips::report("printing one line", trips::print_one_line()),
+        busy::HEADER.to_string(),
+        busy::report("no work", busy::measure(us(0))),
+        busy::report("100 us of work each", busy::measure(us(100))),
+        busy::report("1 ms of work each", busy::measure(us(1000))),
+    ]
 }

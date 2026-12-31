@@ -161,7 +161,7 @@ Instances send each other messages by node ID with `send!(ctx, id, message)`. Se
 
 Commands are messages too: `send!(ctx, PINGER, PingerCmd::Send { count: 5 })` does the same as typing `pinger send 5`. In `main`, which has no `ctx`, it's `system.send(PINGER, PingerCmd::Start)`. A component that gets a command that isn't one of its own logs a warning.
 
-Everything a component sends is a `Msg`, whether it goes to another component, the log, or telemetry: who sent it and when, where it's going, and its contents. It travels packed, as proto3. A `Msg<PingMsg>` has been opened, so you can read its fields. A plain `Msg` can be of any type and is still packed: `message.decode::<PingMsg>()` reads the contents, or gives `None` if it's something else.
+Everything a component sends is a `Msg`, whether it goes to another component, the log, or telemetry: who sent it and when (`line.source` and `line.at` for a log line), where it's going, and its contents. It travels packed, as proto3. A `Msg<PingMsg>` has been opened, so you can read its fields. A plain `Msg` can be of any type and is still packed: `message.decode::<PingMsg>()` reads the contents, or gives `None` if it's something else.
 
 [`docs/sending.md`](docs/sending.md) has charts of how it all travels.
 
@@ -177,11 +177,11 @@ A feature is an ordinary component. What it lists in `events!` decides what it c
 | `Changed(Msg<ParamChange>) from all` | every param change, in any component | [saver](crates/components/saver/src/saver.rs) |
 | `Instance(Handle)` | a handle to every other instance | [health](crates/components/health/src/health.rs), [saver](crates/components/saver/src/saver.rs), [console](crates/components/console/src/console.rs), [web](examples/demo/src/web.rs) |
 
-`handle.command(&ctx.bus, &["send", "5"])` sends the instance a command, as if typed, and `handle.commands` lists them. `handle.set_param(&ctx.bus, "interval_ms", Some("5"))` sets a param, or resets it with `None`. Both check what they're given first, and fail if it's wrong or the instance has stopped. What they send is an ordinary message to its ID. `handle.ask_params(|params| ...)` gets its params, once it's between two events. None of these wait, so a hung component can't hang the feature too. The components being reached need no code for any of this.
+`handle.command(&ctx.bus, &["send", "5"])` sends the instance a command, as if typed, and `handle.commands` lists them. `handle.set_param(&ctx.bus, "interval_ms", Some("5"))` sets a param, or resets it with `None`. Both check what they're given first, and fail if it's wrong. What they send is an ordinary message to its ID, so if the instance has stopped, the log says so. `handle.params` has its params as they started, and a `ParamChange` arrives when one is set. A component that starts later catches up with `send!(ctx, ALL_NODES, ParamAsk {})`. The hub sends everyone `InstanceStuck`, `InstanceRecovered` and `InstanceStopped`. None of these wait, so a hung component can't hang the feature too. The components being reached need no code for any of this.
 
 ## Timers and sequences
 
-For something that happens as long as the component runs, list it in `events!` with how often: `Tick every 1 s`. The time can also be a `Duration`, a field of the component (`Tick every Health.period`), or a param, as in the counter above. Then it changes when the param does. For something that happens once, shortly after it starts: `Begin after 250 ms`.
+For something that happens as long as the component runs, list it in `events!` with how often: `Tick every 1 s`. The time can also be a `Duration`, a field of the component (`Tick every MyComponent.period`), or a param, as in the counter above. Then it changes when the param does. For something that happens once, shortly after it starts: `Begin after 250 ms`.
 
 **Prefer this style.** Then `events!` shows everything that wakes the component, and no branch can forget to start a timer. Often a timer that seems to need different waits doesn't: [`Serial`](crates/components/stream/src/serial.rs) lists `Check every 1 s`, and each time looks whether there's something to do. If you think a component can't be written this way, bring it up and say why before using `ctx.timer`.
 
@@ -211,7 +211,7 @@ The demo's [GNSS receiver](examples/demo/src/septentrio.rs) and [IMU](examples/d
 
 ## Threads
 
-The [hub](crates/keel-core/src/hub.rs) holds every component that's waiting. When something arrives for one, or its timer is due, the hub sends the component to a free thread. It comes back once it waits in `ctx.next()` with nothing left to handle. [`docs/architecture.md`](docs/architecture.md) shows this in charts.
+The [hub](crates/keel-core/src/hub.rs) holds every component that's waiting. When something arrives for one, or its timer is due, the hub sends the component to a free thread. It comes back once `ctx.next()` has nothing left for it. After a millisecond it comes back anyway, and gets in line again. [`docs/architecture.md`](docs/architecture.md) shows this in charts.
 
 - **There are two threads for components,** or as many as you say: `System::new(Clock::os()).threads(4)`. The hub has one of its own, and so does each `Source`.
 - **A component that blocks keeps its thread from the others.** If every thread has one that's blocking, all the others wait until one is done. So have more threads than components that block at the same time, or do the waiting in a `Source`.
@@ -255,7 +255,7 @@ Both work without a simulation too, but then nothing says when the command is do
 |---|---|
 | [`crates/keel-core`](crates/keel-core) | the library |
 | [`crates/components`](crates/components) | components ready to spawn, each a crate of its own, so that a program only builds what it uses: [`console`](crates/components/console) prints the log and runs typed lines, [`health`](crates/components/health) warns when a component hangs or stops, [`recorder`](crates/components/recorder) records everything to files, [`saver`](crates/components/saver) keeps params across restarts, [`stream`](crates/components/stream) connects devices on serial ports and UDP |
-| [`crates/support`](crates/support) | what several components use: [`history`](crates/support/src/history.rs) keeps the latest lines and messages, [`mcap`](crates/support/src/mcap.rs) writes recordings |
+| [`crates/support`](crates/support) | what several components use: [`history`](crates/support/src/history.rs) keeps the latest lines and messages, [`latest`](crates/support/src/latest.rs) the last telemetry from each instance, and [`instances`](crates/support/src/instances.rs) everyone's params; [`mcap`](crates/support/src/mcap.rs) writes recordings |
 | [`crates/testing`](crates/testing) | what the tests of several crates use |
 
 In the library:

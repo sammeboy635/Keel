@@ -63,7 +63,9 @@ impl<S: Store> Component for Saver<S> {
                     continue;
                 }
                 SaverEvent::Changed(change) => {
-                    if !instances.contains(&change.source) {
+                    // One sent to a single node only answers its `ParamAsk`.
+                    let is_new = change.to == To::Node(ALL_NODES);
+                    if !is_new || !instances.contains(&change.source) {
                         continue;
                     }
                     let path = format!("{}.{}", change.source, change.name);

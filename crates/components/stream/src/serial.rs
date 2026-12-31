@@ -1,9 +1,7 @@
-use std::time::Duration;
-
 use keel_core::prelude::*;
 
-use crate::bytes::{StreamBytes, StreamStatus};
-use crate::common::{readable, CLOSED};
+use crate::bytes::StreamBytes;
+use crate::connection::{Connection, StreamCmd, StreamTlm};
 use crate::port::Port;
 
 params! {
@@ -14,24 +12,9 @@ params! {
     }
 }
 
-telemetry! {
-    pub struct SerialTlm {
-        status: String, HI "Port: {status}" => "Whether the port is open, or why not",
-        received: u64 => "Bytes received",
-        sent: u64 => "Bytes sent",
-        unsent: u64 => "Bytes that couldn't be sent, for example because the port wasn't open",
-    }
-}
-
-commands! {
-    pub enum SerialCmd {
-        1 Reopen => "Close the port and open it again",
-    }
-}
-
 events! {
     pub enum SerialEvent {
-        Cmd(SerialCmd) to self,
+        Cmd(StreamCmd) to self,
         PathChanged on SerialParams.path,
         BaudChanged on SerialParams.baud,
         /// Someone sent this port bytes for its device.
@@ -55,92 +38,34 @@ pub struct Serial {
     pub to: NodeId,
 }
 
-/// A port that's open.
-struct Connection {
-    port: Port,
-    /// Reads until it's dropped.
-    _reader: Source,
-}
-
 impl Component for Serial {
     type Event = SerialEvent;
     type Params = SerialParams;
-    type Tlm = SerialTlm;
+    type Tlm = StreamTlm;
 
     async fn run(self, mut ctx: Context<Self>) {
-        let mut connection: Option<Connection> = None;
-        let mut closed_at = Duration::ZERO;
+        let mut connection = Connection::<Port>::new(self.to);
 
         while let Some(event) = ctx.next().await {
+            let SerialParams { path, baud, print } = ctx.params();
             match event {
-                SerialEvent::Read(data) => {
-                    tlm!(ctx, received += data.len() as u64);
-                    if ctx.params().print {
-                        log!(ctx, HI, "{}", readable(&data));
-                    }
-                    send!(ctx, self.to, StreamBytes { data });
-                }
-                SerialEvent::Write(bytes) => write(&mut connection, &bytes.data, &mut ctx),
+                SerialEvent::Read(data) => connection.received(&mut ctx, data, print),
+                SerialEvent::Write(bytes) => connection.write(&mut ctx, &bytes.data),
                 SerialEvent::BaudChanged => {
                     // If it isn't open, it opens with the new speed.
-                    if let Some(open) = &connection {
-                        if let Err(error) = open.port.set_baud(ctx.params().baud) {
-                            log!(ctx, WARN, "Can't change the baud rate: {error}");
-                        }
+                    if let Some(Err(error)) = connection.device().map(|port| port.set_baud(baud)) {
+                        log!(ctx, WARN, "Can't change the baud rate: {error}");
                     }
                 }
-                // The next `Check` opens it again.
                 SerialEvent::PathChanged
                 | SerialEvent::Stopped
-                | SerialEvent::Cmd(SerialCmd::Reopen) => {
-                    if connection.take().is_some() {
-                        send!(ctx, self.to, StreamStatus { open: false });
-                    }
-                    closed_at = ctx.now();
-                    tlm!(ctx, status = "closed".to_string());
-                }
-                SerialEvent::Check => {
-                    if connection.is_none() && ctx.now() - closed_at >= CLOSED {
-                        connection = open(&mut ctx);
-                        if connection.is_some() {
-                            send!(ctx, self.to, StreamStatus { open: true });
-                        }
-                    }
-                }
+                | SerialEvent::Cmd(StreamCmd::Reopen) => connection.close(&mut ctx),
+                SerialEvent::Check => connection.check(&mut ctx, &path, |ctx| {
+                    let (port, mut reader) = Port::open(&path, baud)?;
+                    let read = move || reader.read().map(SerialEvent::Read);
+                    Ok((port, ctx.source(read, SerialEvent::Stopped)))
+                }),
             }
-        }
-    }
-}
-
-/// `None` if no path is set or it can't be opened. Telemetry says which.
-fn open(ctx: &mut Context<Serial>) -> Option<Connection> {
-    let SerialParams { path, baud, .. } = ctx.params();
-    if path.is_empty() {
-        tlm!(ctx, status = "not connected".to_string());
-        return None;
-    }
-    match Port::open(&path, baud) {
-        Ok((port, mut reader)) => {
-            tlm!(ctx, status = format!("open, {path}"));
-            let read = move || reader.read().map(SerialEvent::Read);
-            Some(Connection { port, _reader: ctx.source(read, SerialEvent::Stopped) })
-        }
-        Err(error) => {
-            tlm!(ctx, status = format!("can't open {path}: {error}"));
-            None
-        }
-    }
-}
-
-fn write(connection: &mut Option<Connection>, data: &[u8], ctx: &mut Context<Serial>) {
-    let size = data.len() as u64;
-    // Not logged, because that could be a line for every message. `status` already says it.
-    let Some(open) = connection else { return tlm!(ctx, unsent += size) };
-    match open.port.write(data) {
-        Ok(()) => tlm!(ctx, sent += size),
-        Err(error) => {
-            tlm!(ctx, unsent += size);
-            log!(ctx, WARN, "Can't send: {error}");
         }
     }
 }

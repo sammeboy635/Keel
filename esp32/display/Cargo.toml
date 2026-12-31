@@ -11,6 +11,7 @@ publish = false
 embedded-graphics = "0.8"
 esp-idf-svc.workspace = true
 keel-core.workspace = true
+keel-support.workspace = true
 libc.workspace = true
 ssd1306 = "0.10"
 

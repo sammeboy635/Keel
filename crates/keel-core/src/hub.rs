@@ -1,36 +1,52 @@
 //! Runs every component on a fixed number of threads, by sending the component itself to a thread.
 //!
 //! The hub's own thread holds the components that are waiting. When something arrives for one, or its
-//! timer is due, the hub sends it to a free thread. That runs it until it waits in `ctx.next()` with
-//! nothing left to handle, and sends it back. So a component is only ever in one place, with everything
-//! it owns, and never needs a lock.
+//! timer is due, the hub sends it to a free thread. That runs it until `ctx.next()` has
+//! nothing left for it, or its turn of a millisecond is over, and sends it back. If there's more for it,
+//! it gets in line behind the others. So a component is only ever in one place, with everything it owns,
+//! and never needs a lock.
+//!
+//! One that isn't back after a while is stuck in an event, and the hub tells everyone.
 //!
 //! Everything that components send goes through the hub too. It therefore knows when nobody has
 //! anything left to do, which is when a simulation can skip to the next timer.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
+use std::mem;
 use std::panic::{self, AssertUnwindSafe};
 use std::pin::Pin;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::task::{self, Waker};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::bus::{Bus, Hears, Listener, NodeId, Router, ALL_NODES};
 use super::clock::{Clock, Time};
 use super::entry::Severity;
-use super::messages::Msg;
+use super::messages::{Contents, Msg, To};
 use super::system::BUS;
 
 /// How many threads run components, unless `System::threads` says otherwise.
 const THREADS: usize = 2;
 
+/// How long a component can take for one event before it counts as stuck. In real time.
+const STUCK_AFTER: Duration = Duration::from_secs(1);
+
+crate::messages! {
+    /// The hub sends this to everyone when an instance has taken a second for one event.
+    0xFFFF_FF02 InstanceStuck { 1 id: NodeId }
+    /// It was stuck, but is done with that event.
+    0xFFFF_FF03 InstanceRecovered { 1 id: NodeId }
+    /// Its `run` returned or panicked. Not sent during shutdown, when they all do.
+    0xFFFF_FF04 InstanceStopped { 1 id: NodeId }
+}
+
 /// A component's `run`, stopped at the event it's waiting for.
 type Paused = Pin<Box<dyn Future<Output = ()> + Send>>;
 
-/// Hands a thread a component to run, and its number. Dropping this ends the thread.
-type Worker = Sender<(usize, Paused)>;
+/// Hands a thread a component to run, and its ID. Dropping this ends the thread.
+type Worker = Sender<(NodeId, Paused)>;
 
 /// Everything that the hub's thread reacts to.
 pub(super) enum HubMsg {
@@ -44,14 +60,14 @@ pub(super) enum HubMsg {
     CloseBus,
     /// The threads that run components.
     Threads(Vec<Worker>),
-    /// A new component, and its number.
-    Join(usize, Paused),
+    /// A new component, and its ID.
+    Join(NodeId, Paused),
     /// Something arrived for this component.
-    Wake(usize),
+    Wake(NodeId),
     /// This component is about to wait, until this time if it has a timer.
-    Wait(usize, Option<Duration>),
+    Wait(NodeId, Option<Duration>),
     /// A thread is free again. It sends the component back unless that has finished.
-    Back { thread: usize, number: usize, component: Option<Paused> },
+    Back { thread: usize, id: NodeId, component: Option<Paused> },
     Advance(Advance),
     Sync(Sender<()>),
     Stop,
@@ -72,19 +88,19 @@ pub(super) enum Advance {
 /// One component's place in the hub, for telling the hub about it.
 #[derive(Clone)]
 pub(super) struct Seat {
-    number: usize,
+    id: NodeId,
     hub: Sender<HubMsg>,
 }
 
 impl Seat {
     /// Has the component run, because something arrived for it.
     pub fn wake(&self) {
-        let _ = self.hub.send(HubMsg::Wake(self.number));
+        let _ = self.hub.send(HubMsg::Wake(self.id));
     }
 
     /// Says that the component is about to wait, and when its next timer is due.
     pub fn wait(&self, due: Option<Duration>) {
-        let _ = self.hub.send(HubMsg::Wait(self.number, due));
+        let _ = self.hub.send(HubMsg::Wait(self.id, due));
     }
 }
 
@@ -93,7 +109,6 @@ pub struct Hub {
     time: Time,
     tx: Sender<HubMsg>,
     thread: JoinHandle<()>,
-    seats: usize,
     /// How many threads to start for the first component. `None` once they have been.
     threads: Option<usize>,
 }
@@ -124,7 +139,6 @@ impl Hub {
             time,
             tx,
             thread: thread.expect("failed to start the hub's thread"),
-            seats: 0,
         }
     }
 
@@ -149,9 +163,8 @@ impl Hub {
     }
 
     /// A place for a component that will `join`.
-    pub(super) fn seat(&mut self) -> Seat {
-        self.seats += 1;
-        Seat { number: self.seats, hub: self.tx.clone() }
+    pub(super) fn seat(&self, id: NodeId) -> Seat {
+        Seat { id, hub: self.tx.clone() }
     }
 
     /// Runs components on this many threads. Call it before the first `join`.
@@ -165,7 +178,7 @@ impl Hub {
             let workers = (0..count).map(|thread| self.start_thread(thread)).collect();
             self.send(HubMsg::Threads(workers));
         }
-        self.send(HubMsg::Join(seat.number, Box::pin(component)));
+        self.send(HubMsg::Join(seat.id, Box::pin(component)));
     }
 
     fn start_thread(&self, thread: usize) -> Worker {
@@ -212,6 +225,10 @@ struct Component {
     in_next: bool,
     /// When its next timer is due.
     due: Option<Duration>,
+    /// When it was last sent to a thread.
+    sent: Instant,
+    /// Whether everyone was told that it's stuck.
+    stuck: bool,
 }
 
 impl Component {
@@ -221,6 +238,13 @@ impl Component {
         self.has_mail = true;
         self.paused.is_some() && !already_ready
     }
+
+    /// How much longer a thread can have it before it counts as stuck. `None` if no thread has it, or
+    /// everyone was already told.
+    fn time_left(&self) -> Option<Duration> {
+        let is_checked = self.paused.is_none() && !self.stuck;
+        is_checked.then(|| STUCK_AFTER.saturating_sub(self.sent.elapsed()))
+    }
 }
 
 /// What the hub's thread keeps.
@@ -229,9 +253,9 @@ struct State {
     router: Router,
     /// For what the hub itself has to say.
     bus: Bus,
-    components: BTreeMap<usize, Component>,
+    components: BTreeMap<NodeId, Component>,
     /// Those here that have something to handle, the longest waiting first.
-    ready: VecDeque<usize>,
+    ready: VecDeque<NodeId>,
     threads: Vec<Worker>,
     /// Which of those have nothing to run.
     free: Vec<usize>,
@@ -244,6 +268,7 @@ impl State {
         loop {
             self.wake_due();
             self.send_to_threads();
+            self.find_stuck();
             match self.rx.recv_timeout(self.sleep_time()) {
                 Ok(HubMsg::Stop) | Err(RecvTimeoutError::Disconnected) => return,
                 Ok(msg) => self.handle(msg),
@@ -266,20 +291,27 @@ impl State {
                 self.free = (0..threads.len()).collect();
                 self.threads = threads;
             }
-            HubMsg::Join(number, paused) => {
-                let new = Component { paused: Some(paused), has_mail: true, in_next: true, due: None };
-                self.components.insert(number, new);
-                self.ready.push_back(number);
+            HubMsg::Join(id, paused) => {
+                let new = Component {
+                    paused: Some(paused),
+                    has_mail: true,
+                    in_next: true,
+                    due: None,
+                    sent: Instant::now(),
+                    stuck: false,
+                };
+                self.components.insert(id, new);
+                self.ready.push_back(id);
             }
-            HubMsg::Wake(number) => self.wake(number),
-            HubMsg::Wait(number, due) => {
-                if let Some(component) = self.components.get_mut(&number) {
+            HubMsg::Wake(id) => self.wake(id),
+            HubMsg::Wait(id, due) => {
+                if let Some(component) = self.components.get_mut(&id) {
                     component.in_next = true;
                     component.due = due;
                 }
             }
-            HubMsg::Back { thread, number, component } => {
-                self.take_back(number, component);
+            HubMsg::Back { thread, id, component } => {
+                self.take_back(id, component);
                 self.free.push(thread);
             }
             HubMsg::Advance(advance) => self.advance = advance,
@@ -290,20 +322,27 @@ impl State {
         }
     }
 
-    fn wake(&mut self, number: usize) {
-        let Some(component) = self.components.get_mut(&number) else { return };
+    /// Tells every component about one of them.
+    fn tell_everyone(&self, news: &impl Contents) {
+        if self.router.is_open() {
+            self.bus.send_packed(To::Node(ALL_NODES), news.pack());
+        }
+    }
+
+    fn wake(&mut self, id: NodeId) {
+        let Some(component) = self.components.get_mut(&id) else { return };
         if component.wake() {
-            self.ready.push_back(number);
+            self.ready.push_back(id);
         }
     }
 
     fn wake_due(&mut self) {
         let now = self.time.now();
-        for (number, component) in &mut self.components {
+        for (id, component) in &mut self.components {
             if component.due.is_some_and(|due| due <= now) {
                 component.due = None;
                 if component.wake() {
-                    self.ready.push_back(*number);
+                    self.ready.push_back(*id);
                 }
             }
         }
@@ -314,32 +353,55 @@ impl State {
             return;
         }
         while let Some(thread) = self.free.pop() {
-            let Some(number) = self.ready.pop_front() else {
+            let Some(id) = self.ready.pop_front() else {
                 self.free.push(thread);
                 return;
             };
-            let Some(component) = self.components.get_mut(&number) else { continue };
+            let Some(component) = self.components.get_mut(&id) else { continue };
+            component.sent = Instant::now();
             component.has_mail = false;
             component.in_next = false;
             if let Some(paused) = component.paused.take() {
-                let _ = self.threads[thread].send((number, paused));
+                let _ = self.threads[thread].send((id, paused));
             }
         }
     }
 
-    fn take_back(&mut self, number: usize, paused: Option<Paused>) {
-        let Some(component) = self.components.get_mut(&number) else { return };
-        if paused.is_none() {
-            self.components.remove(&number);
-        } else if !component.in_next {
-            // Nothing would ever wake it.
-            self.bus.log(Severity::WARN, "Stopped a component: it can only await `ctx.next()`");
-            self.components.remove(&number);
-        } else {
-            component.paused = paused;
-            if component.has_mail {
-                self.ready.push_back(number);
+    /// Looks for components that a thread has had for too long. Not in a simulation, where it doesn't
+    /// matter how long anything takes.
+    fn find_stuck(&mut self) {
+        if self.time.is_simulated() {
+            return;
+        }
+        let mut found = Vec::new();
+        for (id, component) in &mut self.components {
+            if component.time_left() == Some(Duration::ZERO) {
+                component.stuck = true;
+                found.push(*id);
             }
+        }
+        for id in found {
+            self.tell_everyone(&InstanceStuck { id });
+        }
+    }
+
+    fn take_back(&mut self, id: NodeId, paused: Option<Paused>) {
+        let Some(component) = self.components.get_mut(&id) else { return };
+        let finished = paused.is_none();
+        if finished || !component.in_next {
+            if !finished {
+                // Nothing would ever wake it.
+                self.bus.log(Severity::WARN, "Stopped a component: it can only await `ctx.next()`");
+            }
+            self.components.remove(&id);
+            return self.tell_everyone(&InstanceStopped { id });
+        }
+        component.paused = paused;
+        if component.has_mail {
+            self.ready.push_back(id);
+        }
+        if mem::take(&mut component.stuck) {
+            self.tell_everyone(&InstanceRecovered { id });
         }
     }
 
@@ -349,10 +411,9 @@ impl State {
             let can_skip = self.next_skip().is_some();
             return if can_skip { Duration::ZERO } else { Duration::MAX };
         }
-        match self.next_due() {
-            Some(due) => self.time.real(due.saturating_sub(self.time.now())),
-            None => Duration::MAX,
-        }
+        let due = self.next_due().map(|due| self.time.real(due.saturating_sub(self.time.now())));
+        let stuck = self.components.values().filter_map(Component::time_left).min();
+        due.into_iter().chain(stuck).min().unwrap_or(Duration::MAX)
     }
 
     fn next_due(&self) -> Option<Duration> {
@@ -393,14 +454,14 @@ impl State {
 }
 
 /// What each thread does.
-fn run_components(thread: usize, components: Receiver<(usize, Paused)>, hub: Sender<HubMsg>) {
-    for (number, mut component) in components {
+fn run_components(thread: usize, components: Receiver<(NodeId, Paused)>, hub: Sender<HubMsg>) {
+    for (id, mut component) in components {
         let mut context = task::Context::from_waker(Waker::noop());
         let run = AssertUnwindSafe(|| component.as_mut().poll(&mut context).is_pending());
         // One that panics is finished, and doesn't take the others with it.
         let waiting = panic::catch_unwind(run).unwrap_or(false);
         let component = waiting.then_some(component);
-        if hub.send(HubMsg::Back { thread, number, component }).is_err() {
+        if hub.send(HubMsg::Back { thread, id, component }).is_err() {
             return;
         }
     }

@@ -129,7 +129,7 @@ impl Msg {
     pub fn topic(&self) -> String {
         match self.to {
             To::Node(_) => format!("/{}/{}", self.source, self.schema.name),
-            To::Log => "/log".to_string(),
+            To::Log => format!("/{}/log", self.source),
             To::Tlm => format!("/{}/tlm", self.source),
         }
     }

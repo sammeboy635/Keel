@@ -5,11 +5,14 @@ use std::sync::mpsc::{self, SyncSender};
 use std::thread;
 use std::time::Duration;
 
-use keel_console::{ConsoleEvent, BUILT_IN};
+use keel_console::{ConsoleAnswer, Typed, Typist, BUILT_IN};
 use keel_core::commands::CommandMeta;
-use keel_core::params::{ParamChange, ParamInfo};
+use keel_core::params::{ParamAsk, ParamChange};
 use keel_core::prelude::*;
 use keel_support::history::History;
+use keel_support::instances::Instances;
+use keel_support::latest::LatestTlm;
+
 use crate::http::{content_type, listen, respond, stream_events, Request};
 
 /// How often to accept connections and send browsers what's new.
@@ -36,8 +39,9 @@ events! {
         Cmd(WebCmd) to self,
         Instance(Handle),
         Recorded(Msg) from all,
-        /// An instance's params, when it starts and whenever one is set.
-        Params((&'static str, Vec<ParamInfo>)),
+        /// Someone typed a line for the console on the page.
+        Typed(Typed),
+        Answered(ConsoleAnswer) to self,
         /// A browser wants updates.
         Viewer(SyncSender<String>),
         /// Time to accept connections and send what's new.
@@ -57,7 +61,8 @@ pub struct Web {
     pub port: u16,
     /// Path and content, such as `("/", include_str!("../web/index.html"))`.
     pub pages: &'static [(&'static str, &'static str)],
-    pub console: Address<ConsoleEvent>,
+    /// The console that runs those lines.
+    pub console: NodeId,
 }
 
 impl Component for Web {
@@ -75,28 +80,28 @@ impl Component for Web {
         let address = format!("Web page at http://127.0.0.1:{port}");
         log!(ctx, HI, "{address}");
 
+        let mut typist = Typist::new(self.console);
         let mut feed = Feed::new();
-        feed.add_instance(ctx.handle(), &ctx);
+        feed.add_instance(ctx.handle());
+        send!(ctx, ALL_NODES, ParamAsk {});
         let mut viewers: Vec<SyncSender<String>> = Vec::new();
 
         while let Some(event) = ctx.next().await {
             match event {
                 WebEvent::Cmd(WebCmd::Address) => log!(ctx, HI, "{address}"),
-                WebEvent::Instance(handle) => feed.add_instance(handle, &ctx),
-                WebEvent::Params((name, params)) => {
-                    if let Some(instance) = feed.find(name) {
-                        instance.params = params;
-                        instance.new = true;
-                    }
-                }
+                WebEvent::Instance(handle) => feed.add_instance(handle),
                 WebEvent::Recorded(item) => {
-                    if item.decode::<ParamChange>().is_some() {
-                        if let Some(instance) = feed.find(item.source) {
-                            ask_params(&instance.handle, &ctx);
-                        }
+                    if let Some(change) = item.open::<ParamChange>() {
+                        feed.instances.param_changed(&change);
+                        feed.changed.push(change.source);
                     }
-                    feed.add(item);
+                    // The page shows those itself, where the line was typed.
+                    if item.schema != ConsoleAnswer::SCHEMA {
+                        feed.add(item);
+                    }
                 }
+                WebEvent::Typed(typed) => typist.send(typed, &ctx.bus),
+                WebEvent::Answered(answer) => typist.answered(answer),
                 WebEvent::Viewer(viewer) => {
                     // The others get what's new first, so that this one doesn't get it twice.
                     feed.send_news(&mut viewers);
@@ -107,9 +112,9 @@ impl Component for Web {
                 WebEvent::Tick => {
                     // Each connection gets a thread, so a slow browser holds up nothing else.
                     while let Ok((stream, _)) = listener.accept() {
-                        let (web, console) = (ctx.address(), self.console.clone());
+                        let web = ctx.address();
                         // An error only means that the browser went away.
-                        thread::spawn(move || serve(&stream, port, self.pages, &web, &console));
+                        thread::spawn(move || serve(&stream, port, self.pages, &web));
                     }
                     feed.send_news(&mut viewers);
                     tlm!(ctx, viewers = viewers.len() as u32);
@@ -119,21 +124,12 @@ impl Component for Web {
     }
 }
 
-/// Has the instance send its params, as an event.
-fn ask_params(handle: &Handle, ctx: &Context<Web>) {
-    let (name, web) = (handle.name, ctx.address());
-    handle.ask_params(move |params| {
-        web.send(WebEvent::Params((name, params)));
-    });
-}
-
 /// Answers one request. For `/events`, that lasts until the browser or the component stops.
 fn serve(
     stream: &TcpStream,
     port: u16,
     pages: &[(&str, &str)],
     web: &Address<WebEvent>,
-    console: &Address<ConsoleEvent>,
 ) -> io::Result<()> {
     let request = Request::read(stream)?;
     let text = |status, body: &str| respond(stream, status, "text/plain", body);
@@ -142,7 +138,10 @@ fn serve(
     }
     match (request.method.as_str(), request.path.as_str()) {
         ("POST", "/console") => {
-            match keel_console::run(console, request.body.trim()) {
+            let give = |typed| {
+                web.send(WebEvent::Typed(typed));
+            };
+            match keel_console::run(request.body.trim(), give) {
                 Ok(answer) => text("200 OK", &answer),
                 Err(error) => text("400 Bad Request", &error.to_string()),
             }
@@ -162,42 +161,37 @@ fn serve(
 
 /// What the browsers show.
 struct Feed {
-    instances: Vec<Instance>,
-    /// The last telemetry from each instance, and whether it's new.
-    tlm: Vec<(Msg, bool)>,
+    instances: Instances,
+    /// The names of those that are new or had a param set, since the browsers were last sent anything.
+    changed: Vec<&'static str>,
+    tlm: LatestTlm,
+    /// How many of those were already sent.
+    tlm_sent: u64,
     /// Log lines and bus messages, for browsers that connect later too.
     log: History,
-    /// How many of those were already sent.
-    sent: u64,
-}
-
-/// What can be done with an instance.
-struct Instance {
-    handle: Handle,
-    params: Vec<ParamInfo>,
-    new: bool,
+    log_sent: u64,
 }
 
 impl Feed {
     fn new() -> Self {
-        Self { instances: Vec::new(), tlm: Vec::new(), log: History::new(KEEP), sent: 0 }
+        Self {
+            instances: Instances::default(),
+            changed: Vec::new(),
+            tlm: LatestTlm::default(),
+            tlm_sent: 0,
+            log: History::new(KEEP),
+            log_sent: 0,
+        }
     }
 
-    fn add_instance(&mut self, handle: Handle, ctx: &Context<Web>) {
-        ask_params(&handle, ctx);
-        self.instances.push(Instance { handle, params: Vec::new(), new: true });
-    }
-
-    fn find(&mut self, name: &str) -> Option<&mut Instance> {
-        self.instances.iter_mut().find(|i| i.handle.name == name)
+    fn add_instance(&mut self, handle: Handle) {
+        self.changed.push(handle.name);
+        self.instances.add(handle);
     }
 
     fn add(&mut self, item: Msg) {
         match item.to {
-            To::Tlm => match self.tlm.iter_mut().find(|(t, _)| t.source == item.source) {
-                Some(old) => *old = (item, true),
-                None => self.tlm.push((item, true)),
-            },
+            To::Tlm => self.tlm.add(item),
             To::Log | To::Node(_) => self.log.add(item),
         }
     }
@@ -205,26 +199,26 @@ impl Feed {
     /// Sends what was added since the last call, if anything. Drops viewers that are gone or
     /// too far behind.
     fn send_news(&mut self, viewers: &mut Vec<SyncSender<String>>) {
-        let changed = self.instances.iter().any(|i| i.new) || self.tlm.iter().any(|(_, new)| *new);
-        if !changed && self.sent == self.log.added() {
+        let sent = (self.tlm_sent, self.log_sent) == (self.tlm.added(), self.log.added());
+        if sent && self.changed.is_empty() {
             return;
         }
         let update = self.update(false);
         viewers.retain(|viewer| viewer.try_send(update.clone()).is_ok());
-        self.instances.iter_mut().for_each(|i| i.new = false);
-        self.tlm.iter_mut().for_each(|(_, new)| *new = false);
-        self.sent = self.log.added();
+        self.changed.clear();
+        self.tlm_sent = self.tlm.added();
+        self.log_sent = self.log.added();
     }
 
     /// Everything or only what's new, as JSON. `built_in` lists the console's own commands.
     /// If it's there, the page starts over with this update. `skipped` is how many log lines
     /// came too fast to send.
     fn update(&self, all: bool) -> String {
-        let instances = self.instances.iter().filter(|i| all || i.new);
-        let instances = list(instances.map(Instance::json));
-        let tlm = self.tlm.iter().filter(|(_, new)| all || *new);
-        let tlm = list(tlm.filter_map(|(item, _)| tlm_json(item)));
-        let first = if all { 0 } else { self.sent };
+        let instances = self.instances.iter().filter(|i| all || self.changed.contains(&i.handle.name));
+        let instances = list(instances.map(|i| instance_json(&i.handle)));
+        let tlm = self.tlm.since(if all { 0 } else { self.tlm_sent });
+        let tlm = list(tlm.filter_map(tlm_json));
+        let first = if all { 0 } else { self.log_sent };
         let kept = self.log.since(first).count() as u64;
         let skipped = if all { 0 } else { self.log.added() - first - kept };
         let log = list(self.log.since(first).filter_map(|item| self.line_json(item)));
@@ -241,7 +235,7 @@ impl Feed {
     fn line_json(&self, item: &Msg) -> Option<String> {
         let (severity, text) = match item.to {
             To::Node(id) => {
-                let (to, name) = (self.node(id), item.schema.name);
+                let (to, name) = (self.instances.node_name(id), item.schema.name);
                 let fields = item.schema.format(&item.payload);
                 ("MSG", format!("-> {to} {name}  {fields}"))
             }
@@ -254,31 +248,21 @@ impl Feed {
             (quote(item.source), item.at.as_micros(), quote(severity), quote(&text));
         Some(format!(r#"{{"name":{name},"at_us":{at},"severity":{severity},"text":{text}}}"#))
     }
-
-    fn node(&self, id: NodeId) -> String {
-        match self.instances.iter().find(|i| i.handle.id == id) {
-            _ if id == ALL_NODES => "all".to_string(),
-            Some(instance) => instance.handle.name.to_string(),
-            None => format!("node {id}"),
-        }
-    }
 }
 
-impl Instance {
-    fn json(&self) -> String {
-        let commands = list(self.handle.commands.iter().map(command_json));
-        let params = list(self.params.iter().map(|p| {
-            object(&[
-                ("name", p.name),
-                ("value", &p.value.to_string()),
-                ("default", &p.default.to_string()),
-                ("range", &p.range),
-                ("doc", p.doc),
-            ])
-        }));
-        let name = quote(self.handle.name);
-        format!(r#"{{"name":{name},"commands":{commands},"params":{params}}}"#)
-    }
+fn instance_json(instance: &Handle) -> String {
+    let commands = list(instance.commands.iter().map(command_json));
+    let params = list(instance.params.iter().map(|p| {
+        object(&[
+            ("name", p.name),
+            ("value", &p.value.to_string()),
+            ("default", &p.default.to_string()),
+            ("range", &p.range),
+            ("doc", p.doc),
+        ])
+    }));
+    let name = quote(instance.name);
+    format!(r#"{{"name":{name},"commands":{commands},"params":{params}}}"#)
 }
 
 fn command_json(command: &CommandMeta) -> String {

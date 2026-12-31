@@ -16,12 +16,11 @@ use super::clock::{Clock, Time};
 use super::commands::{CommandMeta, COMMANDS};
 use super::context::{Context, NodeParam};
 use super::entry::Severity;
-use super::error::Rejected;
 use super::events::{Events, FromNode, Subscriptions};
 use super::handle::Handle;
 use super::hub::{Advance, Hub};
 use super::messages::{Contents, Msg, To};
-use super::params::{ParamSet, ParamTable, Params};
+use super::params::{ParamAsk, ParamSet, ParamTable, Params};
 use super::tlm::TlmTable;
 use super::when::When;
 
@@ -196,20 +195,21 @@ impl System {
         let outlasts = !events.from_all.is_empty();
 
         let (tx, mail) = mpsc::channel();
-        let address = Address { id, tx, seat: self.hub.seat() };
+        let address = Address { id, tx, seat: self.hub.seat(id) };
         if !events.from_all.is_empty() {
             self.hub.listen(Hears::All, address.listener(events.from_all));
         }
         let from_bus = address.listener(events.from_bus);
-        let from_bus = for_node(&address, events.commands, self.hub.bus(name, id), from_bus);
+        let from_bus = for_node(&address, events.commands.clone(), self.hub.bus(name, id), from_bus);
         self.hub.listen(Hears::To(id), from_bus);
         let nodes = self.attach_nodes(name, &address, events.from_node, &component, &params.now);
         // It can be sent messages now, such as its saved params.
-        let handle = address.handle(name, params.clone());
+        let handle = Handle::new(name, id, events.commands, &params);
         self.introduce(&handle, &address, events.instance);
 
         let bus = self.hub.bus(name, id);
-        let mut ctx = Context::new(name, address.clone(), mail, params, bus, self.quit.clone());
+        let (own, quit) = (address.clone(), self.quit.clone());
+        let mut ctx = Context::new(own, handle.clone(), mail, params, bus, quit);
         ctx.listen(events.timed, nodes, &component);
         let run = component.run(ctx);
         let (running, finished) = mpsc::channel();
@@ -294,16 +294,6 @@ impl System {
         }
     }
 
-    /// Sends an instance a command, as an operator would type it: `system.command("pinger", &["send", "5"])`.
-    /// Doesn't wait for the instance to handle it.
-    pub fn command(&self, instance: &str, words: &[&str]) -> Result<(), Rejected> {
-        let found = self.instances.iter().find(|i| i.handle.name == instance);
-        let Some(found) = found else {
-            return Err(Rejected(format!("Unknown instance: {instance}")));
-        };
-        found.handle.command(&self.main, words)
-    }
-
     /// Sends a message or a command to one node, or to all of them with `ALL_NODES`, from the program
     /// itself: `system.send(PINGER, PingerCmd::Start)`. A component uses `send!`.
     ///
@@ -356,8 +346,8 @@ impl System {
     }
 }
 
-/// What an instance does with each message for it. keel itself handles a `ParamSet`; the rest goes to
-/// `deliver`. Logs when it's a command that isn't one of `commands`.
+/// What an instance does with each message for it. keel itself handles a `ParamSet` and a `ParamAsk`; the
+/// rest goes to `deliver`. Logs when it's a command that isn't one of `commands`.
 fn for_node<E: Send + 'static>(
     address: &Address<E>,
     commands: Vec<CommandMeta>,
@@ -368,6 +358,9 @@ fn for_node<E: Send + 'static>(
     move |message| {
         if let Some(set) = message.decode::<ParamSet>() {
             return own.deliver(Mail::Set(set));
+        }
+        if message.decode::<ParamAsk>().is_some() {
+            return own.deliver(Mail::Ask(message.src));
         }
         let is_command = (COMMANDS..COMMANDS + 128).contains(&message.schema.kind);
         let is_known = commands.iter().any(|command| command.schema == message.schema);

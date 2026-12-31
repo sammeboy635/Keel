@@ -1,17 +1,20 @@
 use std::io::{self, Write};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::Receiver;
 use std::thread;
 use std::time::Duration;
 
+use keel_core::bus::Bus;
 use keel_core::error::Rejected;
-use keel_core::params::{unknown, ParamChange, ParamInfo};
+use keel_core::hub::InstanceStopped;
+use keel_core::params::{unknown, ParamAsk, ParamChange, ParamInfo};
 use keel_core::prelude::*;
-use keel_core::schema::{hex, Value};
+use keel_core::schema::hex;
 use keel_core::system::BUS;
 use keel_support::history::History;
+use keel_support::instances::{Instance, Instances};
+use keel_support::latest::LatestTlm;
 
-/// How long to wait for an answer, such as an instance's param.
-const TIMEOUT: Duration = Duration::from_secs(5);
+use crate::typist::{typed, wait, Answer, ConsoleAnswer, ConsoleLine, Typed, Typist};
 
 /// How to type each line that isn't an instance's own command, and what it does.
 pub const BUILT_IN: &[(&str, &str)] = &[
@@ -47,10 +50,12 @@ events! {
         Cmd(ConsoleCmd) to self,
         Instance(Handle),
         Recorded(Msg) from all,
-        /// An instance's params, when it starts.
-        Params((&'static str, Vec<ParamInfo>)),
-        /// Someone typed a line; see `run`.
-        Line((String, Sender<Answer>)),
+        /// Someone sent a line, which can be the console itself.
+        Line(Msg<ConsoleLine>) to self,
+        /// The answer to a line from its own terminal.
+        Answered(ConsoleAnswer) to self,
+        /// A line from the terminal, or from `run`.
+        Typed(Typed),
         /// The terminal can't be read any more.
         Stopped,
         /// Time to print telemetry.
@@ -58,11 +63,8 @@ events! {
     }
 }
 
-/// The answer to a line. It can be empty.
-pub type Answer = Result<String, Rejected>;
-
-/// Prints what every instance sends, and runs typed lines, from the terminal and from
-/// anything else that calls `run`. Only whoever typed a line gets its answer, but everyone sees
+/// Prints what every instance sends, and runs typed lines, from the terminal and from any component
+/// that sends it a `ConsoleLine`. Only whoever typed a line gets its answer, but everyone sees
 /// what was done: commands that ran are logged, as are param changes.
 ///
 /// It never waits for an instance, so a hung one can't hang it.
@@ -81,30 +83,34 @@ impl Component for Console {
     async fn run(self, mut ctx: Context<Self>) {
         let _terminal =
             self.prompt.map(|prompt| ctx.source(read_lines(prompt), ConsoleEvent::Stopped));
+        // Its terminal types into it as any other component would.
+        let mut typist = Typist::new(ctx.address().id);
         let mut state = State::new(self.keep);
-        state.add(ctx.handle(), &ctx);
+        state.instances.add(ctx.handle());
+        send!(ctx, ALL_NODES, ParamAsk {});
 
         while let Some(event) = ctx.next().await {
             match event {
-                ConsoleEvent::Instance(handle) => state.add(handle, &ctx),
-                ConsoleEvent::Params((name, params)) => {
-                    if let Some(instance) = state.find_mut(name) {
-                        instance.params = params;
-                    }
-                }
+                ConsoleEvent::Instance(handle) => state.instances.add(handle),
                 ConsoleEvent::Recorded(item) => {
                     if let Some(change) = item.open::<ParamChange>() {
                         state.param_changed(&change);
                     }
+                    if let Some(stopped) = item.decode::<InstanceStopped>() {
+                        state.instances.instance_stopped(stopped);
+                    }
                     state.record(item, &ctx.params());
                 }
-                ConsoleEvent::Line((line, reply)) => {
-                    let words: Vec<&str> = line.split_whitespace().collect();
+                ConsoleEvent::Typed(typed) => typist.send(typed, &ctx.bus),
+                ConsoleEvent::Answered(answer) => typist.answered(answer),
+                ConsoleEvent::Line(line) => {
+                    let words: Vec<&str> = line.line.split_whitespace().collect();
+                    let reply = Reply { bus: ctx.bus.clone(), node: line.src, number: line.number };
                     state.answer(&words, reply, &ctx);
                 }
                 ConsoleEvent::Stopped => ctx.quit(),
                 ConsoleEvent::Cmd(ConsoleCmd::Mute { instance }) => {
-                    if instance == BUS || state.find(&instance).is_some() {
+                    if instance == BUS || state.instances.find(&instance).is_some() {
                         state.muted.push(instance);
                     } else {
                         log!(ctx, WARN, "No instance to mute: {instance}");
@@ -119,22 +125,19 @@ impl Component for Console {
     }
 }
 
-/// Runs `line` as if typed in the terminal, and waits for the answer. Not for a component's
-/// own thread, which shouldn't wait: send `ConsoleEvent::Line` there.
-pub fn run(console: &Address<ConsoleEvent>, line: &str) -> Answer {
-    let (reply, answer) = mpsc::channel();
-    console.send(ConsoleEvent::Line((line.to_string(), reply)));
-    wait(&answer)
+/// Where an answer goes: to whoever sent the line with this number.
+struct Reply {
+    bus: Bus,
+    node: NodeId,
+    number: u32,
 }
 
-fn wait(answer: &Receiver<Answer>) -> Answer {
-    answer.recv_timeout(TIMEOUT).unwrap_or_else(|error| {
-        let text = match error {
-            RecvTimeoutError::Timeout => "No answer yet, but it may still happen",
-            RecvTimeoutError::Disconnected => "Not running",
-        };
-        Err(Rejected(text.to_string()))
-    })
+impl Reply {
+    fn send(self, answer: Answer) {
+        let worked = answer.is_ok();
+        let text = answer.unwrap_or_else(|Rejected(why)| why);
+        self.bus.send(self.node, &ConsoleAnswer { number: self.number, worked, text });
+    }
 }
 
 /// Waits for the next line typed in the terminal each time it's called, after printing the answer
@@ -160,9 +163,9 @@ fn read_lines(prompt: &'static str) -> impl FnMut() -> io::Result<ConsoleEvent> 
         if io::stdin().read_line(&mut line)? == 0 {
             line = "quit".to_string();
         }
-        let (reply, answer) = mpsc::channel();
-        asked = Some((line.clone(), answer));
-        Ok(ConsoleEvent::Line((line, reply)))
+        let (typed, answer) = typed(line.trim().to_string());
+        asked = Some((line, answer));
+        Ok(ConsoleEvent::Typed(typed))
     }
 }
 
@@ -170,33 +173,18 @@ fn is_quit(line: &str) -> bool {
     matches!(line, "quit" | "exit")
 }
 
-/// Has the instance send its params, as an event.
-fn ask_params(handle: &Handle, ctx: &Context<Console>) {
-    let (name, console) = (handle.name, ctx.address());
-    handle.ask_params(move |params| {
-        console.send(ConsoleEvent::Params((name, params)));
-    });
-}
-
-/// Says what the param at `path` is, from all those of its instance.
-fn describe(path: &str, name: &str, params: Vec<ParamInfo>) -> Answer {
-    let param = params.into_iter().find(|param| param.name == name);
-    let ParamInfo { value, default, range, .. } = param.ok_or_else(|| unknown(path))?;
-    Ok(format!("{path} = {value} (default: {default}, range: {range})"))
-}
-
-struct Instance {
-    handle: Handle,
-    params: Vec<ParamInfo>,
+/// Its handle, if it hasn't stopped.
+fn running(Instance { handle, running }: &Instance) -> Result<&Handle, Rejected> {
+    let stopped = || Rejected(format!("Module is not running: {}", handle.name));
+    running.then_some(handle).ok_or_else(stopped)
 }
 
 struct State {
     /// Including the console itself.
-    instances: Vec<Instance>,
+    instances: Instances,
     /// Log lines and messages, printed or not.
     history: History,
-    /// The last telemetry from each instance.
-    tlm: Vec<Msg>,
+    tlm: LatestTlm,
     muted: Vec<String>,
     /// Params being set, for those who typed that.
     setting: Vec<Setting>,
@@ -207,15 +195,15 @@ struct Setting {
     instance: &'static str,
     name: String,
     value: String,
-    reply: Sender<Answer>,
+    reply: Reply,
 }
 
 impl State {
     fn new(keep: usize) -> Self {
         Self {
-            instances: Vec::new(),
+            instances: Instances::default(),
             history: History::new(keep),
-            tlm: Vec::new(),
+            tlm: LatestTlm::default(),
             muted: Vec::new(),
             setting: Vec::new(),
         }
@@ -224,26 +212,17 @@ impl State {
 
 /// Running lines.
 impl State {
-    fn answer(&mut self, words: &[&str], reply: Sender<Answer>, ctx: &Context<Console>) {
+    fn answer(&mut self, words: &[&str], reply: Reply, ctx: &Context<Console>) {
         let answer = match words {
             [] => Ok(String::new()),
             [word] if is_quit(word) => {
-                ctx.quit();
-                Ok("Stopping".to_string())
+                // In this order, or the answer may be too late.
+                reply.send(Ok("Stopping".to_string()));
+                return ctx.quit();
             }
             ["help"] => Ok(self.help()),
             ["param", "list"] => Ok(self.list_params()),
-            ["param", "get", path] => match self.find_param(path) {
-                // The instance replies. If it has stopped, this drops `reply`, which also tells whoever waits.
-                Ok((instance, name)) => {
-                    let (path, name) = (path.to_string(), name.to_string());
-                    instance.handle.ask_params(move |params| {
-                        let _ = reply.send(describe(&path, &name, params));
-                    });
-                    return;
-                }
-                Err(error) => Err(error),
-            },
+            ["param", "get", path] => self.get(path),
             ["param", "set", path, value] => return self.set(path, Some(value), reply, ctx),
             ["param", "reset", path] => return self.set(path, None, reply, ctx),
             ["tlm", "list"] => Ok(self.list_tlm()),
@@ -258,58 +237,63 @@ impl State {
             [group @ ("param" | "tlm"), ..] => {
                 Err(Rejected(format!("Unknown {group} command (try 'help')")))
             }
-            [name, command @ ..] => match self.find(name) {
-                Some(instance) => instance.handle.command(&ctx.bus, command).map(|()| {
+            [name, command @ ..] => match self.instances.find(name) {
+                Some(instance) => running(instance).and_then(|handle| {
+                    handle.command(&ctx.bus, command)?;
                     log!(ctx, HI, "Ran {}", words.join(" "));
-                    String::new()
+                    Ok(String::new())
                 }),
                 None => Err(Rejected(format!("Unknown command: {name} (try 'help')"))),
             },
         };
-        let _ = reply.send(answer);
+        reply.send(answer);
+    }
+
+    /// Says what the param at `path` is, such as `imu.baud`.
+    fn get(&self, path: &str) -> Answer {
+        let (handle, name) = self.find_param(path)?;
+        let param = handle.params.iter().find(|param| param.name == name);
+        let ParamInfo { value, default, range, .. } = param.ok_or_else(|| unknown(path))?;
+        Ok(format!("{path} = {value} (default: {default}, range: {range})"))
     }
 
     /// Sets the param at `path`, such as `imu.baud`, or resets it without a value. Replies once the
     /// instance has, or right away if it can't be set to that.
-    fn set(&mut self, path: &str, value: Option<&str>, reply: Sender<Answer>, ctx: &Context<Console>) {
-        let sent = self.find_param(path).and_then(|(instance, name)| {
-            let value = instance.handle.set_param(&ctx.bus, name, value)?;
-            Ok((instance.handle.name, name.to_string(), value.to_string()))
+    fn set(&mut self, path: &str, value: Option<&str>, reply: Reply, ctx: &Context<Console>) {
+        let sent = self.find_param(path).and_then(|(handle, name)| {
+            let value = handle.set_param(&ctx.bus, name, value)?;
+            Ok((handle.name, name.to_string(), value.to_string()))
         });
         match sent {
             Ok((instance, name, value)) => {
                 self.setting.push(Setting { instance, name, value, reply });
             }
-            Err(error) => {
-                let _ = reply.send(Err(error));
-            }
+            Err(error) => reply.send(Err(error)),
         }
     }
 
     /// Notes a param's new value, and tells whoever set it.
     fn param_changed(&mut self, change: &Msg<ParamChange>) {
-        let Some(instance) = self.find_mut(change.source) else { return };
-        if let Some(param) = instance.params.iter_mut().find(|param| param.name == change.name) {
-            param.value = Value::Text(change.value.clone());
-        }
+        self.instances.param_changed(change);
         let is_done = |s: &Setting| {
             s.instance == change.source && s.name == change.name && s.value == change.value
         };
         if let Some(n) = self.setting.iter().position(is_done) {
             let answer = format!("{}.{} = {}", change.source, change.name, change.value);
-            let _ = self.setting.remove(n).reply.send(Ok(answer));
+            self.setting.remove(n).reply.send(Ok(answer));
         }
     }
 
-    /// The instance in `path`, and the param's own name.
-    fn find_param<'a>(&self, path: &'a str) -> Result<(&Instance, &'a str), Rejected> {
+    /// The instance in `path`, if it's running, and the param's own name.
+    fn find_param<'a>(&self, path: &'a str) -> Result<(&Handle, &'a str), Rejected> {
         let (instance, name) = path.split_once('.').ok_or_else(|| unknown(path))?;
-        Ok((self.find(instance).ok_or_else(|| unknown(path))?, name))
+        let instance = self.instances.find(instance).ok_or_else(|| unknown(path))?;
+        Ok((running(instance)?, name))
     }
 
     fn help(&self) -> String {
         let mut lines = vec!["Instance commands:".to_string()];
-        for Instance { handle, .. } in &self.instances {
+        for Instance { handle, .. } in self.instances.iter() {
             for c in &handle.commands {
                 let usage = c.usage(handle.name);
                 lines.push(format!("  {usage:<36} {} (code {})", c.doc, c.code));
@@ -326,9 +310,9 @@ impl State {
             format!("{name:<24} {value:<8} {default:<8} {range:<14} {doc}")
         };
         let mut lines = vec![row("NAME", "VALUE", "DEFAULT", "RANGE", "DESC")];
-        for instance in &self.instances {
-            for p in &instance.params {
-                let name = format!("{}.{}", instance.handle.name, p.name);
+        for Instance { handle, .. } in self.instances.iter() {
+            for p in &handle.params {
+                let name = format!("{}.{}", handle.name, p.name);
                 let (value, default) = (p.value.to_string(), p.default.to_string());
                 lines.push(row(&name, &value, &default, &p.range, p.doc));
             }
@@ -341,7 +325,7 @@ impl State {
             format!("{name:<24} {value:<12} {level:<5} {doc}")
         };
         let mut lines = vec![row("NAME", "VALUE", "LOG", "DESC")];
-        for item in &self.tlm {
+        for item in self.tlm.since(0) {
             let values = item.schema.decode(&item.payload).unwrap_or_default();
             for (field, value) in item.schema.fields.iter().zip(values) {
                 let name = format!("{}.{}", item.source, field.name);
@@ -366,8 +350,8 @@ impl State {
     fn involves(&self, item: &Msg, name: &str) -> bool {
         let received = match item.to {
             // A broadcast reached every node.
-            To::Node(ALL_NODES) => self.find(name).is_some(),
-            To::Node(dst) => self.node(dst) == name,
+            To::Node(ALL_NODES) => self.instances.find(name).is_some(),
+            To::Node(dst) => self.instances.node_name(dst) == name,
             To::Log | To::Tlm => false,
         };
         received || item.source == name
@@ -377,15 +361,13 @@ impl State {
 /// Printing.
 impl State {
     fn record(&mut self, item: Msg, params: &ConsoleParams) {
+        // Whoever typed the line shows it. `console show` would also repeat its own earlier answers.
+        if item.schema == ConsoleAnswer::SCHEMA {
+            return;
+        }
         match item.to {
             To::Node(_) | To::Log => {}
-            To::Tlm => {
-                match self.tlm.iter_mut().find(|old| old.source == item.source) {
-                    Some(old) => *old = item,
-                    None => self.tlm.push(item),
-                }
-                return;
-            }
+            To::Tlm => return self.tlm.add(item),
         }
         if self.prints(&item, params) {
             self.print(&item, params);
@@ -403,7 +385,7 @@ impl State {
     }
 
     fn print_tlm(&self, at: Duration, params: &ConsoleParams) {
-        for item in self.tlm.iter().filter(|item| self.prints(item, params)) {
+        for item in self.tlm.since(0).filter(|item| self.prints(item, params)) {
             self.print(&Msg { at, ..item.clone() }, params);
         }
     }
@@ -420,7 +402,7 @@ impl State {
         let fields = || item.schema.format(&item.payload);
         let (tag, text) = match item.to {
             To::Node(dst) => {
-                let (dst, name) = (self.node(dst), item.schema.name);
+                let (dst, name) = (self.instances.node_name(dst), item.schema.name);
                 ("MSG", format!("-> {dst} {name}  {}", fields()))
             }
             To::Tlm => ("TLM", fields()),
@@ -432,38 +414,17 @@ impl State {
         let (time, source) = (item.at.as_secs_f64(), item.source);
         format!("{time:>9.3} {tag:<5} {source:<12} {text}")
     }
-
-    /// Names a node, so messages read `-> health` and not `-> 4`.
-    fn node(&self, id: NodeId) -> String {
-        match self.instances.iter().find(|i| i.handle.id == id) {
-            _ if id == ALL_NODES => "all".to_string(),
-            Some(instance) => instance.handle.name.to_string(),
-            None => format!("node {id}"),
-        }
-    }
-}
-
-impl State {
-    fn add(&mut self, handle: Handle, ctx: &Context<Console>) {
-        ask_params(&handle, ctx);
-        self.instances.push(Instance { handle, params: Vec::new() });
-    }
-
-    fn find(&self, name: &str) -> Option<&Instance> {
-        self.instances.iter().find(|i| i.handle.name == name)
-    }
-
-    fn find_mut(&mut self, name: &str) -> Option<&mut Instance> {
-        self.instances.iter_mut().find(|i| i.handle.name == name)
-    }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc;
+
     use super::*;
     use keel_core::hub::Hub;
-    use keel_core::bus::{Bus, Hears};
+    use keel_core::bus::Hears;
     use keel_core::messages::Packed;
+    use keel_core::schema::Value;
     use keel_core::tlm::Tlm;
 
     const KEEP: usize = 100;
@@ -480,6 +441,23 @@ mod tests {
         9 Note { 1 n: u32 }
     }
 
+    events! {
+        enum NamedEvent {}
+    }
+
+    /// Only gives its handle.
+    struct Named(mpsc::Sender<Handle>);
+
+    impl Component for Named {
+        type Event = NamedEvent;
+        type Params = ();
+        type Tlm = ();
+
+        async fn run(self, ctx: Context<Self>) {
+            self.0.send(ctx.handle()).unwrap();
+        }
+    }
+
     /// What a console with instances a (node 1) and b (node 2) has after `send`.
     fn after(send: impl FnOnce(&dyn Fn(&'static str) -> Bus)) -> State {
         let hub = Hub::new(Clock::os());
@@ -491,10 +469,12 @@ mod tests {
         send(&|name| hub.bus(name, 1));
         hub.stop();
         let mut state = State::new(KEEP);
-        for (name, id) in [("a", 1), ("b", 2)] {
-            let handle = Handle::new(name, id, Vec::new(), |name, _| Err(unknown(name)), |_| false);
-            state.instances.push(Instance { handle, params: Vec::new() });
-        }
+        let (handles, instances) = mpsc::channel();
+        let mut system = System::new(Clock::os());
+        system.spawn("a", 1, Named(handles.clone()));
+        system.spawn("b", 2, Named(handles));
+        instances.iter().for_each(|handle| state.instances.add(handle));
+        system.shutdown();
         for item in recorded {
             state.record(item, &ConsoleParams::default());
         }
@@ -581,9 +561,9 @@ mod tests {
         ];
         assert_eq!(text(state.show(None, 10)), expected);
 
-        let sources: Vec<_> = state.tlm.iter().map(|item| item.source).collect();
+        let sources: Vec<_> = state.tlm.since(0).map(|item| item.source).collect();
         assert_eq!(sources, ["a", "b"]);
-        let Packed { schema, payload } = &state.tlm[0].contents;
+        let Packed { schema, payload } = &state.tlm.of("a").unwrap().contents;
         // n is 0, so it isn't sent.
         assert_eq!(payload[..], [0x08, 1, 0x19, 0, 0, 0, 0, 0, 0, 0x04, 0x40]);
         let values = [Value::Bool(true), Value::Uint(0), Value::Float(2.5)];

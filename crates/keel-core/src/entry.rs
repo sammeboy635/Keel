@@ -1,11 +1,10 @@
 //! Log lines: `log!`, and the proto3 message that each one is.
 //!
 //! A line goes on the bus like anything else, but isn't addressed to anyone. keel keeps and prints none
-//! itself: that's up to the components that list `Line(LogPacket) from all`, or any `Msg`, as the console
+//! itself: that's up to the components that list `Line(Msg<LogPacket>) from all`, or any `Msg`, as the console
 //! and the recorder do.
 
 use std::fmt;
-use std::time::Duration;
 
 /// Lowest to highest. `LO` and `HI` are normal activity.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -53,12 +52,10 @@ impl fmt::Display for Severity {
 }
 
 crate::messages! {
-    /// One line of the log. `module` is the name of the component instance that logged it.
+    /// One line of the log. Who logged it and when is in the `Msg` that it arrives in.
     ///
-    /// Don't reuse field number 6: it was the event ID.
+    /// Don't reuse field numbers 1, 2, and 6: they were the time, the instance, and the event ID.
     0 LogPacket {
-        1 timestamp_us: Duration,
-        2 module: String,
         3 name: String,
         4 severity: Severity,
         5 message: String,

@@ -1,6 +1,4 @@
-use std::sync::mpsc;
-use std::time::Duration;
-
+use keel_core::hub::{InstanceRecovered, InstanceStopped, InstanceStuck};
 use keel_core::prelude::*;
 
 telemetry! {
@@ -20,16 +18,15 @@ events! {
     pub enum HealthEvent {
         Cmd(HealthCmd) to self,
         Instance(Handle),
-        /// Time to check everyone.
-        Tick every Health.period,
+        Stuck(InstanceStuck) from bus,
+        Recovered(InstanceRecovered) from bus,
+        Stopped(InstanceStopped) from bus,
     }
 }
 
-/// Warns when an instance hangs or stops, and says when it recovers.
-pub struct Health {
-    /// How often to check, and so how long an instance has to answer.
-    pub period: Duration,
-}
+/// Warns when an instance hangs or stops, and says when it recovers. The hub notices that, and tells
+/// everyone. Spawn this first, or it doesn't hear about those that stop before.
+pub struct Health;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Status {
@@ -41,8 +38,6 @@ enum Status {
 struct Watched {
     handle: Handle,
     status: Status,
-    /// What the check that's under way has found so far.
-    found: Status,
 }
 
 impl Component for Health {
@@ -51,36 +46,22 @@ impl Component for Health {
     type Tlm = HealthTlm;
 
     async fn run(self, mut ctx: Context<Self>) {
-        let (answer, answers) = mpsc::channel();
         let mut watched: Vec<Watched> = Vec::new();
 
         while let Some(event) = ctx.next().await {
             match event {
                 HealthEvent::Instance(handle) => {
-                    // Counts as having passed a check, and joins in from the next one.
-                    let (status, found) = (Status::Answering, Status::Answering);
-                    watched.push(Watched { handle, status, found });
+                    watched.push(Watched { handle, status: Status::Answering });
                     tlm!(ctx, watched += 1);
                 }
-                HealthEvent::Tick => {
-                    for n in answers.try_iter() {
-                        let w: &mut Watched = &mut watched[n];
-                        w.found = Status::Answering;
-                    }
-                    for (n, w) in watched.iter_mut().enumerate() {
-                        if w.status != w.found {
-                            w.status = w.found;
-                            ctx.bus.log(w.severity(), w.text());
-                        }
-                        // It only answers if it isn't stuck. What its params are doesn't matter.
-                        let answer = answer.clone();
-                        let sent = w.handle.ask_params(move |_| {
-                            let _ = answer.send(n);
-                        });
-                        w.found = if sent { Status::NotAnswering } else { Status::Stopped };
-                    }
-                    let failing = watched.iter().filter(|w| w.status != Status::Answering).count();
-                    tlm!(ctx, failing = failing as u32);
+                HealthEvent::Stuck(InstanceStuck { id }) => {
+                    changed(&mut watched, id, Status::NotAnswering, &mut ctx);
+                }
+                HealthEvent::Recovered(InstanceRecovered { id }) => {
+                    changed(&mut watched, id, Status::Answering, &mut ctx);
+                }
+                HealthEvent::Stopped(InstanceStopped { id }) => {
+                    changed(&mut watched, id, Status::Stopped, &mut ctx);
                 }
                 HealthEvent::Cmd(HealthCmd::Status) => {
                     for w in &watched {
@@ -90,6 +71,16 @@ impl Component for Health {
             }
         }
     }
+}
+
+/// Notes and logs an instance's new status.
+fn changed(watched: &mut [Watched], id: NodeId, status: Status, ctx: &mut Context<Health>) {
+    if let Some(w) = watched.iter_mut().find(|w| w.handle.id == id) {
+        w.status = status;
+        ctx.bus.log(w.severity(), w.text());
+    }
+    let failing = watched.iter().filter(|w| w.status != Status::Answering).count();
+    tlm!(ctx, failing = failing as u32);
 }
 
 impl Watched {

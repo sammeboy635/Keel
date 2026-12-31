@@ -7,7 +7,7 @@ use std::mem;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::task::Poll;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::address::{Address, Mail};
 use super::bus::{Bus, NodeId, ALL_NODES};
@@ -15,30 +15,36 @@ use super::entry::{log, Severity};
 use super::events::NodeGetter;
 use super::handle::Handle;
 use super::messages::{Contents, To};
-use super::params::{ParamChange, ParamSet, ParamTable, Params};
+use super::params::{ParamChange, ParamInfo, ParamSet, ParamTable, Params};
 use super::sequence::{Sequence, Timetable};
 use super::system::Component;
 use super::timer::{Timer, Timers};
 use super::tlm::Tlm;
 use super::when::{Period, When};
 
+/// How long a component keeps its thread while there's more for it. Then the others in line get a turn.
+/// Shorter is fairer, but each turn costs a few microseconds.
+const TURN: Duration = Duration::from_millis(1);
+
 /// What a running instance gets from the system. It belongs to the component alone.
 ///
 /// `while let Some(event) = ctx.next().await` gives the component its events.
 pub struct Context<C: Component> {
-    /// The instance's name.
-    pub name: &'static str,
     /// The instance's end of the bus: what `send!` and `log!` use.
     pub bus: Bus,
     /// The instance's telemetry. Read its fields directly; change them with `update`.
     pub tlm: Tlm<C::Tlm>,
     own: Address<C::Event>,
+    handle: Handle,
     mail: Receiver<Mail<C::Event>>,
     quit: Sender<()>,
 
     timers: Timers<C::Event>,
     /// Whether the last event was a timer's. Then mail goes first, so that a fast timer can't hold it up.
     timer_went_last: bool,
+
+    /// When a thread last got the component, in real time.
+    turn_start: Instant,
 
     params: Params<C::Params>,
     /// The events for params that were set, which go before anything else.
@@ -71,21 +77,22 @@ pub(super) struct NodeParam {
 /// Making one.
 impl<C: Component> Context<C> {
     pub(super) fn new(
-        name: &'static str,
         own: Address<C::Event>,
+        handle: Handle,
         mail: Receiver<Mail<C::Event>>,
         params: Params<C::Params>,
         bus: Bus,
         quit: Sender<()>,
     ) -> Self {
         Self {
-            name,
             tlm: Tlm::new(bus.clone()),
             own,
+            handle,
             mail,
             quit,
             timers: Timers::new(bus.clone()),
             timer_went_last: false,
+            turn_start: Instant::now(),
             params,
             next: VecDeque::new(),
             on_params: Vec::new(),
@@ -131,8 +138,7 @@ impl<C: Component> Context<C> {
             Err(error) => return log!(self, WARN, "Can't set {name}: {error}"),
         };
         log!(self, HI, "{name} = {}", param.value);
-        let change = ParamChange { name: name.clone(), value: param.value.to_string() };
-        self.bus.send_packed(To::Node(ALL_NODES), change.pack());
+        self.send_param(ALL_NODES, &param);
 
         for (names, event) in &self.on_params {
             if names.contains(&param.name) {
@@ -140,6 +146,18 @@ impl<C: Component> Context<C> {
             }
         }
         self.apply_params();
+    }
+
+    fn send_param(&self, to: NodeId, param: &ParamInfo) {
+        let change = ParamChange { name: param.name.to_string(), value: param.value.to_string() };
+        self.bus.send_packed(To::Node(to), change.pack());
+    }
+
+    /// Tells one node about each param that isn't as it started.
+    fn answer_ask(&self, node: NodeId) {
+        for param in self.params.list().iter().filter(|param| param.value != param.default) {
+            self.send_param(node, param);
+        }
     }
 
     /// Brings timers and the hub up to date with the params.
@@ -164,15 +182,21 @@ impl<C: Component> Context<C> {
 /// Events.
 impl<C: Component> Context<C> {
     /// The next event, or `None` once the system shuts down. The component waits in the hub, without a
-    /// thread, until there is one.
+    /// thread, until there is one. If it has had its thread for a millisecond, the
+    /// others in line go first.
     ///
     /// Params are set in here, so they never change in the middle of handling an event.
     pub async fn next(&mut self) -> Option<C::Event> {
         loop {
             match self.take() {
-                Taken::Event(event) => return Some(event),
+                Taken::Event(event) => {
+                    if self.turn_is_over() {
+                        self.wait(Some(Duration::ZERO)).await;
+                    }
+                    return Some(event);
+                }
                 Taken::Quit => return None,
-                Taken::Nothing => self.wait().await,
+                Taken::Nothing => self.wait(self.timers.next_due()).await,
             }
         }
     }
@@ -194,7 +218,7 @@ impl<C: Component> Context<C> {
             match self.mail.try_recv() {
                 Ok(Mail::Event(event)) => return Taken::Event(event),
                 Ok(Mail::Set(set)) => self.set_param(&set),
-                Ok(Mail::Ask(answer)) => answer(self.params.list()),
+                Ok(Mail::Ask(node)) => self.answer_ask(node),
                 Ok(Mail::Quit) | Err(TryRecvError::Disconnected) => return Taken::Quit,
                 // Back to the timers.
                 Err(TryRecvError::Empty) if mail_first => {}
@@ -203,9 +227,10 @@ impl<C: Component> Context<C> {
         }
     }
 
-    /// Pauses `run` here, which frees the thread. It goes on once the hub has something for it.
-    async fn wait(&mut self) {
-        self.own.seat.wait(self.timers.next_due());
+    /// Pauses `run` here, which frees the thread. It goes on once something arrives, or at the time `due`:
+    /// zero is as soon as it's its turn.
+    async fn wait(&mut self, due: Option<Duration>) {
+        self.own.seat.wait(due);
         let mut paused = false;
         poll_fn(move |_| {
             if mem::replace(&mut paused, true) {
@@ -215,6 +240,12 @@ impl<C: Component> Context<C> {
             }
         })
         .await;
+        self.turn_start = Instant::now();
+    }
+
+    /// Never in a simulation, where real time must not change the order of things.
+    fn turn_is_over(&self) -> bool {
+        !self.bus.time.is_simulated() && self.turn_start.elapsed() >= TURN
     }
 }
 
@@ -300,7 +331,7 @@ impl<C: Component> Context<C> {
 
     /// Reaches the component itself, as `Instance(Handle)` does the others.
     pub fn handle(&self) -> Handle {
-        self.own.handle(self.name, self.params.clone())
+        self.handle.clone()
     }
 
     /// Asks for the whole program to stop: ends `System::wait`.

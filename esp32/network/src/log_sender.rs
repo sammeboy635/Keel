@@ -15,7 +15,7 @@ const KEPT: usize = 100;
 
 events! {
     pub enum LogSenderEvent {
-        Line(LogPacket) from all,
+        Line(Msg<LogPacket>) from all,
         Online(WifiUp) from bus,
         Connected(Reader),
         /// The listener failed.
@@ -57,9 +57,8 @@ impl Component for LogSender {
             // come back here.
             match event {
                 LogSenderEvent::Line(line) => {
-                    let LogPacket { timestamp_us, severity, module, message, .. } = line;
-                    let time = timestamp_us.as_secs_f64();
-                    let text = format!("{time:.3} {severity} {module}: {message}");
+                    let (time, severity) = (line.at.as_secs_f64(), line.severity);
+                    let text = format!("{time:.3} {severity} {}: {}", line.source, line.message);
                     count += 1;
                     reader = reader.and_then(|mut r| r.send(count, &text).is_ok().then_some(r));
                     if kept.len() == KEPT {

@@ -40,7 +40,7 @@ The console is an ordinary component, in [`crates/components/console`](../../cra
 
 - `Console { prompt: Some("keel"), keep: 1000 }` reads the terminal; the end of the input counts as `quit`. With `None`, it only prints.
 - `keep` is how many lines and messages `console show` can go back. It can be 0.
-- Any thread can run a line with `keel_console::run(&console, "recorder start")`, where `console` is the address that `spawn` returned. The web page and the tests do.
+- Any component can run a line by sending the console a `ConsoleLine`: `send!(ctx, CONSOLE, ConsoleLine { number: 1, line: "recorder start".to_string() })`. The answer comes back as a `ConsoleAnswer` with the same number. If its threads type the lines, as the web page's do, a `Typist` remembers which of them waits for which answer.
 - It never waits for an instance, so one that hangs can't hang it. Only the line that needs its answer waits, for up to 5 seconds.
 - Only whoever typed a line gets its answer. What was done is logged for everyone, wherever it was typed: `Ran recorder stop` for commands, and the new value for params.
 - `console.print` off hides the log but not answers, for a terminal with only what you type.
@@ -68,7 +68,7 @@ Recording is off by default. Turn it on with `recorder start`, or with `param se
 | `/<instance>/<message>` | bus messages that instance sent, such as `/imu/ImuSample` |
 | `/<instance>/tlm` | its telemetry, one field per value, whenever one changes |
 | `/<instance>/ParamChange` | the name and new value, each time one of its params is set |
-| `/log` | every log line, including those the console hides |
+| `/<instance>/log` | its log lines, including those the console hides |
 
 - Data is written out every second, so a crash or power loss can lose about the last second and leaves the file without its ending. The rest is still readable.
 - Files have no index or compression, and old ones are never deleted.
@@ -88,7 +88,7 @@ Every `param set` is saved to `params.txt`, relative to where you start the prog
 
 ## Health
 
-`health` warns when an instance stops or doesn't answer within its period. It covers components, not the hub. An instance also counts as not answering if its inbox takes longer than the period to work through.
+`health` warns when an instance stops, or takes longer than a second for one event. It covers components, not the hub.
 
 ## Devices
 

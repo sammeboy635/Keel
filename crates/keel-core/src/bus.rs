@@ -96,23 +96,13 @@ impl Bus {
 
     /// Logs one line. `name` is what kind it is, for ground software.
     pub fn log_as(&self, name: &str, severity: Severity, message: String) {
-        let packet = LogPacket {
-            timestamp_us: self.now(),
-            module: self.source.to_string(),
-            name: name.to_string(),
-            severity,
-            message,
-        };
-        self.send_at(packet.timestamp_us, To::Log, packet.pack());
+        let packet = LogPacket { name: name.to_string(), severity, message };
+        self.send_packed(To::Log, packet.pack());
     }
 
     /// Sends anything, unchecked.
     pub(super) fn send_packed(&self, to: To, contents: Packed) -> bool {
-        self.send_at(self.now(), to, contents)
-    }
-
-    fn send_at(&self, at: Duration, to: To, contents: Packed) -> bool {
-        let message = Msg { at, source: self.source, src: self.node, to, contents };
+        let message = Msg { at: self.now(), source: self.source, src: self.node, to, contents };
         self.hub.send(HubMsg::Message(message)).is_ok()
     }
 
@@ -230,6 +220,10 @@ impl Router {
                 _ => {}
             }
         }
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.open
     }
 
     /// From now on, only `Hears::All` hears anything.

@@ -1,11 +1,10 @@
 use std::io::{self, ErrorKind};
 use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
-use std::time::Duration;
 
 use keel_core::prelude::*;
 
-use crate::bytes::{StreamBytes, StreamStatus};
-use crate::common::{readable, CLOSED, QUIET};
+use crate::bytes::StreamBytes;
+use crate::connection::{Connection, Device, StreamCmd, StreamTlm, QUIET};
 
 /// The most bytes in one datagram.
 const LARGEST: usize = 65_507;
@@ -19,24 +18,9 @@ params! {
     }
 }
 
-telemetry! {
-    pub struct UdpTlm {
-        status: String, HI "Port: {status}" => "Whether the port is open, or why not",
-        received: u64 => "Bytes received",
-        sent: u64 => "Bytes sent",
-        unsent: u64 => "Bytes that couldn't be sent, for example because the port wasn't open",
-    }
-}
-
-commands! {
-    pub enum UdpCmd {
-        1 Reopen => "Close the port and open it again",
-    }
-}
-
 events! {
     pub enum UdpEvent {
-        Cmd(UdpCmd) to self,
+        Cmd(StreamCmd) to self,
         SettingsChanged on UdpParams.{listen, ip, port},
         /// Someone sent this port bytes for its device.
         Write(StreamBytes) to self,
@@ -59,91 +43,65 @@ pub struct Udp {
     pub to: NodeId,
 }
 
-/// A port that's open.
-struct Connection {
-    socket: UdpSocket,
-    /// `None` if it only receives.
-    device: Option<SocketAddrV4>,
-    /// Receives until it's dropped.
-    _reader: Source,
-}
-
 impl Component for Udp {
     type Event = UdpEvent;
     type Params = UdpParams;
-    type Tlm = UdpTlm;
+    type Tlm = StreamTlm;
 
     async fn run(self, mut ctx: Context<Self>) {
-        let mut connection: Option<Connection> = None;
-        let mut closed_at = Duration::ZERO;
+        let mut connection = Connection::new(self.to);
 
         while let Some(event) = ctx.next().await {
+            let params = ctx.params();
             match event {
-                UdpEvent::Read(data) => {
-                    tlm!(ctx, received += data.len() as u64);
-                    if ctx.params().print {
-                        log!(ctx, HI, "{}", readable(&data));
-                    }
-                    send!(ctx, self.to, StreamBytes { data });
-                }
-                UdpEvent::Write(bytes) => write(&connection, &bytes.data, &mut ctx),
-                // The next `Check` opens it again.
+                UdpEvent::Read(data) => connection.received(&mut ctx, data, params.print),
+                UdpEvent::Write(bytes) => connection.write(&mut ctx, &bytes.data),
                 UdpEvent::SettingsChanged
                 | UdpEvent::Stopped
-                | UdpEvent::Cmd(UdpCmd::Reopen) => {
-                    if connection.take().is_some() {
-                        send!(ctx, self.to, StreamStatus { open: false });
-                    }
-                    closed_at = ctx.now();
-                    tlm!(ctx, status = "closed".to_string());
-                }
+                | UdpEvent::Cmd(StreamCmd::Reopen) => connection.close(&mut ctx),
                 UdpEvent::Check => {
-                    if connection.is_none() && ctx.now() - closed_at >= CLOSED {
-                        connection = open(&mut ctx);
-                        if connection.is_some() {
-                            send!(ctx, self.to, StreamStatus { open: true });
-                        }
-                    }
+                    let name = match params.listen {
+                        0 => String::new(),
+                        port => port.to_string(),
+                    };
+                    connection.check(&mut ctx, &name, |ctx| {
+                        let socket = Socket::open(&params)?;
+                        let read = reader(socket.socket.try_clone()?);
+                        Ok((socket, ctx.source(read, UdpEvent::Stopped)))
+                    });
                 }
             }
         }
     }
 }
 
-/// `None` if `listen` isn't set or it can't be opened. Telemetry says which.
-fn open(ctx: &mut Context<Udp>) -> Option<Connection> {
-    let params = ctx.params();
-    if params.listen == 0 {
-        tlm!(ctx, status = "not connected".to_string());
-        return None;
-    }
-    match bind(&params) {
-        Ok((socket, device, input)) => {
-            tlm!(ctx, status = format!("open, {}", params.listen));
-            let _reader = ctx.source(reader(input), UdpEvent::Stopped);
-            Some(Connection { socket, device, _reader })
-        }
-        Err(error) => {
-            tlm!(ctx, status = format!("can't open {}: {error}", params.listen));
+struct Socket {
+    socket: UdpSocket,
+    /// `None` if it only receives.
+    device: Option<SocketAddrV4>,
+}
+
+impl Socket {
+    fn open(params: &UdpParams) -> io::Result<Self> {
+        let device = if params.ip.is_empty() {
             None
-        }
+        } else {
+            let wrong = |_| io::Error::other(format!("{} isn't an IP address", params.ip));
+            let ip: Ipv4Addr = params.ip.parse().map_err(wrong)?;
+            Some(SocketAddrV4::new(ip, params.port as u16))
+        };
+        let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, params.listen as u16))?;
+        socket.set_read_timeout(Some(QUIET))?;
+        socket.set_broadcast(true)?;
+        Ok(Self { socket, device })
     }
 }
 
-/// The socket, where to send, and the socket again for receiving.
-fn bind(params: &UdpParams) -> io::Result<(UdpSocket, Option<SocketAddrV4>, UdpSocket)> {
-    let device = if params.ip.is_empty() {
-        None
-    } else {
-        let ip: Ipv4Addr =
-            params.ip.parse().map_err(|_| io::Error::other(format!("{} isn't an IP address", params.ip)))?;
-        Some(SocketAddrV4::new(ip, params.port as u16))
-    };
-    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, params.listen as u16))?;
-    socket.set_read_timeout(Some(QUIET))?;
-    socket.set_broadcast(true)?;
-    let input = socket.try_clone()?;
-    Ok((socket, device, input))
+impl Device for Socket {
+    fn send(&mut self, data: &[u8]) -> io::Result<()> {
+        let device = self.device.ok_or(ErrorKind::NotConnected)?;
+        self.socket.send_to(data, device).map(|_| ())
+    }
 }
 
 /// Waits for the next datagram each time it's called. `Interrupted` if none came for a while.
@@ -155,20 +113,5 @@ fn reader(socket: UdpSocket) -> impl FnMut() -> io::Result<UdpEvent> {
             Err(ErrorKind::Interrupted.into())
         }
         Err(error) => Err(error),
-    }
-}
-
-fn write(connection: &Option<Connection>, data: &[u8], ctx: &mut Context<Udp>) {
-    let size = data.len() as u64;
-    // Not logged, because that could be a line for every message. `status` and `ip` already say it.
-    let Some(Connection { socket, device: Some(device), .. }) = connection else {
-        return tlm!(ctx, unsent += size);
-    };
-    match socket.send_to(data, device) {
-        Ok(_) => tlm!(ctx, sent += size),
-        Err(error) => {
-            tlm!(ctx, unsent += size);
-            log!(ctx, WARN, "Can't send: {error}");
-        }
     }
 }

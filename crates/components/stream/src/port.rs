@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::Instant;
 
-use crate::common::QUIET;
+use crate::connection::{Device, QUIET};
 
 /// The most bytes to read at once.
 const LARGEST_READ: usize = 1024;
@@ -40,8 +40,10 @@ impl Port {
         }
         Ok(())
     }
+}
 
-    pub fn write(&mut self, data: &[u8]) -> io::Result<()> {
+impl Device for Port {
+    fn send(&mut self, data: &[u8]) -> io::Result<()> {
         self.file.write_all(data)
     }
 }

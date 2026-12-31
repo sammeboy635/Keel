@@ -2,6 +2,7 @@
 
 use keel_core::prelude::*;
 use keel_core::schema::Value;
+use keel_support::latest::LatestTlm;
 
 use crate::screen::{Error, Screen, ScreenPins, COLUMNS, LINES};
 
@@ -61,7 +62,7 @@ impl Component for Display {
             screen,
             lines: self.lines.map(str::to_string),
             shown: Default::default(),
-            latest: Vec::new(),
+            latest: LatestTlm::default(),
         };
         page.switch(&mut ctx);
 
@@ -71,7 +72,8 @@ impl Component for Display {
                 DisplayEvent::Cmd(DisplayCmd::Clear { line }) => {
                     page.set(line, String::new(), &ctx);
                 }
-                DisplayEvent::Recorded(item) => page.keep(item),
+                DisplayEvent::Recorded(item) if item.to == To::Tlm => page.latest.add(item),
+                DisplayEvent::Recorded(_) => {}
                 DisplayEvent::Switched => page.switch(&mut ctx),
                 DisplayEvent::Draw if ctx.tlm.working => {
                     if let Err(error) = page.draw() {
@@ -91,8 +93,7 @@ struct Page {
     lines: [String; LINES],
     /// The text that's on the screen now.
     shown: [String; LINES],
-    /// The last telemetry from each instance.
-    latest: Vec<Msg>,
+    latest: LatestTlm,
 }
 
 impl Page {
@@ -118,16 +119,6 @@ impl Page {
         match line.checked_sub(1).and_then(|index| self.lines.get_mut(index as usize)) {
             Some(old) => *old = what,
             None => log!(ctx, WARN, "No line {line}: they go from 1 to {LINES}"),
-        }
-    }
-
-    fn keep(&mut self, item: Msg) {
-        if item.to != To::Tlm {
-            return;
-        }
-        match self.latest.iter_mut().find(|old| old.source == item.source) {
-            Some(old) => *old = item,
-            None => self.latest.push(item),
         }
     }
 
@@ -161,7 +152,7 @@ impl Page {
     }
 
     fn value(&self, instance: &str, name: &str) -> Option<Value> {
-        let latest = self.latest.iter().find(|item| item.source == instance)?;
+        let latest = self.latest.of(instance)?;
         let index = latest.schema.fields.iter().position(|field| field.name == name)?;
         latest.schema.decode(&latest.payload).ok()?.into_iter().nth(index)
     }

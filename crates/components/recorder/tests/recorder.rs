@@ -75,7 +75,11 @@ fn records_messages_tlm_and_log_until_the_end() {
     // sent, received, last_pong; the others are 0, so they aren't sent.
     let last = on("/pinger/tlm").last().unwrap().to_vec();
     assert_eq!(last, [0x18, 1, 0x28, 1, 0x30, 42]);
-    let log: Vec<LogPacket> = on("/log").iter().map(|m| LogPacket::decode(m).unwrap()).collect();
+    let log: Vec<LogPacket> = messages
+        .iter()
+        .filter(|(topic, _)| topic.ends_with("/log"))
+        .map(|(_, m)| LogPacket::decode(m).unwrap())
+        .collect();
     for text in ["Replying to pings: true", "Sent ping #1", "Goodbye"] {
         assert_eq!(log.iter().filter(|l| l.message == text).count(), 1, "{text}");
     }
@@ -105,7 +109,7 @@ fn ponger_starts(enabled: bool, during: impl Fn(&dyn Fn(&str))) -> Vec<usize> {
     files.sort();
     let count = |file| {
         let messages = read(&fs::read(file).unwrap());
-        let log = messages.iter().filter(|(topic, _)| topic == "/log");
+        let log = messages.iter().filter(|(topic, _)| topic == "/ponger/log");
         let texts = log.map(|(_, m)| LogPacket::decode(m).unwrap().message);
         texts.filter(|text| text == "Replying to pings: true").count()
     };

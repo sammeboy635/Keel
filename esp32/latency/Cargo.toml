@@ -13,10 +13,14 @@ name = "latency"
 harness = false
 
 [dependencies]
+board.workspace = true
 esp-idf-svc.workspace = true
+keel-console.workspace = true
 keel-core.workspace = true
 keel-ping-pong.workspace = true
 libc.workspace = true
+network.workspace = true
 
 [build-dependencies]
 embuild.workspace = true
+keel-esp32.workspace = true

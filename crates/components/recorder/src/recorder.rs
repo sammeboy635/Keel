@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use keel_core::prelude::*;
+use keel_support::latest::LatestTlm;
 use keel_support::mcap::McapWriter;
 
 /// How long to hold messages before deciding whether to record, because the saver sets
@@ -52,7 +53,7 @@ events! {
 ///
 /// - `/<instance>/<message>`: messages it sent, with a `ParamChange` for each param set
 /// - `/<instance>/tlm`: its telemetry
-/// - `/log`: every log line
+/// - `/<instance>/log`: its log lines
 pub struct Recorder {
     pub dir: PathBuf,
 }
@@ -63,8 +64,8 @@ impl Component for Recorder {
     type Tlm = RecorderTlm;
 
     async fn run(self, mut ctx: Context<Self>) {
-        // The last telemetry from each instance, so that a new file starts complete.
-        let mut latest: Vec<Msg> = Vec::new();
+        // So that a new file starts complete.
+        let mut latest = LatestTlm::default();
         let mut recording = None;
         // Everything so far, until it's decided whether to record it.
         let mut held = Some(Vec::new());
@@ -104,8 +105,7 @@ impl Component for Recorder {
                         held.push(item.clone());
                     }
                     if item.to == To::Tlm {
-                        latest.retain(|old| old.source != item.source);
-                        latest.push(item);
+                        latest.add(item);
                     }
                     result
                 }
@@ -145,11 +145,11 @@ impl Recorder {
     }
 }
 
-/// Copies of `items` with the current time.
-fn sent_now(ctx: &Context<Recorder>, items: &[Msg]) -> Vec<Msg> {
+/// Copies of `latest` with the current time.
+fn sent_now(ctx: &Context<Recorder>, latest: &LatestTlm) -> Vec<Msg> {
     let at = ctx.now();
     let copy = |item: &Msg| Msg { at, ..item.clone() };
-    items.iter().map(copy).collect()
+    latest.since(0).map(copy).collect()
 }
 
 fn close(ctx: &Context<Recorder>, recording: Option<Recording>) {

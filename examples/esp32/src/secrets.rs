@@ -36,3 +36,15 @@ impl Secrets {
         Ok(secrets)
     }
 }
+
+/// For the `build.rs` of a program in `esp32`: gives it what's in `esp32/secrets.txt`, for `env!`.
+pub fn give_to_program() -> Result<(), String> {
+    const FILE: &str = "../secrets.txt";
+    println!("cargo:rerun-if-changed={FILE}");
+    let secrets = Secrets::read(Path::new(FILE))
+        .map_err(|error| format!("{error}. Fill in a copy of esp32/secrets.example.txt"))?;
+    println!("cargo:rustc-env=WIFI_NAME={}", secrets.wifi_name);
+    println!("cargo:rustc-env=WIFI_PASSWORD={}", secrets.wifi_password);
+    println!("cargo:rustc-env=UPDATE_KEY={}", secrets.update_key);
+    Ok(())
+}
