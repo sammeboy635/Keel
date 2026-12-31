@@ -17,11 +17,10 @@ use std::task::{self, Waker};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use super::bus::{Attached, Following, NodeId, Router, ALL_NODES};
+use super::bus::{Attached, Bus, Following, NodeId, Router, ALL_NODES};
 use super::channel::Listener;
 use super::clock::{Clock, Time};
 use super::entry::Severity;
-use super::log::Emitter;
 use super::messages::Msg;
 use super::system::BUS;
 
@@ -103,7 +102,7 @@ pub struct Hub {
 }
 
 impl Hub {
-    /// A hub without components, for only its log and bus.
+    /// A hub without components, for only its bus.
     pub fn new(clock: Clock) -> Self {
         Self::start(Time::Real(clock))
     }
@@ -113,7 +112,7 @@ impl Hub {
         let mut state = State {
             rx,
             router: Router::new(),
-            log: Emitter::new(BUS, ALL_NODES, time.clone(), tx.clone()),
+            bus: Bus::new(BUS, ALL_NODES, time.clone(), tx.clone()),
             components: BTreeMap::new(),
             ready: VecDeque::new(),
             threads: Vec::new(),
@@ -137,8 +136,8 @@ impl Hub {
     }
 
     /// For the instance `source`, on node `node`, to send with.
-    pub fn emitter(&self, source: &'static str, node: NodeId) -> Emitter {
-        Emitter::new(source, node, self.time.clone(), self.tx.clone())
+    pub fn bus(&self, source: &'static str, node: NodeId) -> Bus {
+        Bus::new(source, node, self.time.clone(), self.tx.clone())
     }
 
     /// Calls `deliver` with everything that anyone sends from now on, until it returns `false`.
@@ -151,7 +150,7 @@ impl Hub {
         self.send(HubMsg::Attach(Attached { id, from: None, deliver: Box::new(deliver) }));
     }
 
-    /// The same, but only for messages from the node that `from` says, which `Port::follow` changes.
+    /// The same, but only for messages from the node that `from` says, which `Bus::follow` changes.
     pub(super) fn attach_from(
         &self,
         id: NodeId,
@@ -247,7 +246,7 @@ struct State {
     rx: Receiver<HubMsg>,
     router: Router,
     /// For what the hub itself has to say.
-    log: Emitter,
+    bus: Bus,
     components: BTreeMap<usize, Component>,
     /// Those here that have something to handle, the longest waiting first.
     ready: VecDeque<usize>,
@@ -275,7 +274,7 @@ impl State {
         match msg {
             HubMsg::Message(message) => {
                 if let Err(problem) = self.router.route(&message) {
-                    self.log.write(Severity::WARN, problem);
+                    self.bus.log(Severity::WARN, problem);
                 }
             }
             HubMsg::Attach(node) => self.router.attach(node),
@@ -353,7 +352,7 @@ impl State {
             self.components.remove(&number);
         } else if !component.in_next {
             // Nothing would ever wake it.
-            self.log.write(Severity::WARN, "Stopped a component: it can only await `ctx.next()`");
+            self.bus.log(Severity::WARN, "Stopped a component: it can only await `ctx.next()`");
             self.components.remove(&number);
         } else {
             component.paused = paused;

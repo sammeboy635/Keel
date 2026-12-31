@@ -4,9 +4,8 @@ use std::sync::{mpsc, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use keel_core::bus::Port;
+use keel_core::bus::Bus;
 use keel_core::hub::Hub;
-use keel_core::log::Emitter;
 use keel_core::messages::Contents;
 use keel_core::prelude::*;
 
@@ -97,7 +96,7 @@ fn typed_commands_are_checked_and_sent() {
 #[test]
 fn a_command_for_a_stopped_instance_is_refused() {
     let worker = Handle::new("worker", 1, WorkerCmd::COMMANDS.to_vec(), |_| false);
-    let bus = Port::new(Hub::new(Clock::os()).emitter("test", 2));
+    let bus = Hub::new(Clock::os()).bus("test", 2);
     let error = worker.command(&bus, &["start"]).unwrap_err();
     assert_eq!(error.to_string(), "Module is not running: worker");
 }
@@ -325,7 +324,7 @@ messages! {
 }
 
 /// Hands out what it can do, so that a test can do it instead.
-struct Puppet(mpsc::Sender<(Port, Emitter)>);
+struct Puppet(mpsc::Sender<Bus>);
 
 impl Component for Puppet {
     type Event = WorkerEvent;
@@ -333,12 +332,12 @@ impl Component for Puppet {
     type Tlm = ();
 
     async fn run(self, mut ctx: Context<Self>) {
-        let _ = self.0.send((ctx.bus.clone(), ctx.log.clone()));
+        let _ = self.0.send(ctx.bus.clone());
         while ctx.next().await.is_some() {}
     }
 }
 
-fn spawn_puppet(system: &mut System, name: &'static str, id: NodeId) -> (Port, Emitter) {
+fn spawn_puppet(system: &mut System, name: &'static str, id: NodeId) -> Bus {
     let (tx, rx) = mpsc::channel();
     system.spawn(name, id, Puppet(tx));
     rx.recv_timeout(Duration::from_secs(5)).unwrap()
@@ -389,8 +388,8 @@ impl Component for Follower {
 #[test]
 fn from_a_param_or_field_hears_only_that_node() {
     let mut system = System::new(Clock::os());
-    let (one, _) = spawn_puppet(&mut system, "one", 1);
-    let (two, _) = spawn_puppet(&mut system, "two", 2);
+    let one = spawn_puppet(&mut system, "one", 1);
+    let two = spawn_puppet(&mut system, "two", 2);
     let (handle, handles) = mpsc::channel();
     let (heard, rx) = mpsc::channel();
     system.spawn("follower", 3, Follower { fixed: 2, handle, heard });
@@ -504,13 +503,13 @@ fn from_all_hears_one_type_from_anyone_to_anyone() {
     let mut system = System::new(Clock::os());
     let (tx, rx) = mpsc::channel();
     system.spawn("auditor", 3, Auditor(tx));
-    let (one, one_log) = spawn_puppet(&mut system, "one", 1);
-    let (_, two_log) = spawn_puppet(&mut system, "two", 2);
+    let one = spawn_puppet(&mut system, "one", 1);
+    let two = spawn_puppet(&mut system, "two", 2);
 
-    one_log.write(Severity::LO, "hello");
+    one.log(Severity::LO, "hello");
     // Not addressed to the auditor.
     assert!(one.send(2, &Note { n: 7 }));
-    two_log.write(Severity::LO, "bye");
+    two.log(Severity::LO, "bye");
     system.shutdown();
     let heard: Vec<_> = rx.iter().collect();
     assert_eq!(heard, ["one logged hello", "one sent 7", "two logged bye"]);

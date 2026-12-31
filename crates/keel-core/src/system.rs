@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::address::{Address, Mail};
-use super::bus::{Following, NodeId, Port, ALL_NODES};
+use super::bus::{Bus, Following, NodeId, ALL_NODES};
 use super::channel::Deliver;
 use super::clock::{Clock, Time};
 use super::commands::{CommandMeta, COMMANDS};
@@ -21,7 +21,6 @@ use super::error::Rejected;
 use super::events::{Events, FromNode, Subscriptions};
 use super::handle::Handle;
 use super::hub::{Advance, Hub};
-use super::log::Emitter;
 use super::messages::{Contents, Msg, To};
 use super::params::{ParamTable, Params};
 use super::tlm::TlmTable;
@@ -113,7 +112,7 @@ struct Instance {
 pub struct System {
     hub: Hub,
     /// For what the program itself sends.
-    main: Port,
+    main: Bus,
     instances: Vec<Instance>,
     /// Those that list `Instance` in their events.
     reaching: Vec<Deliver<Handle>>,
@@ -155,7 +154,7 @@ impl System {
         let (quit, quits) = mpsc::channel();
         let hub = Hub::start(time);
         Self {
-            main: Port::new(hub.emitter(MAIN, ALL_NODES)),
+            main: hub.bus(MAIN, ALL_NODES),
             hub,
             instances: Vec::new(),
             reaching: Vec::new(),
@@ -205,11 +204,11 @@ impl System {
         let handle = address.handle(name);
         self.introduce(&handle, &address, events.instance);
         let from_bus = address.listener(events.from_bus);
-        self.hub.attach(id, warn_of_others(events.commands, self.hub.emitter(name, id), from_bus));
+        self.hub.attach(id, warn_of_others(events.commands, self.hub.bus(name, id), from_bus));
         let nodes = self.attach_nodes(name, &address, events.from_node, &component, &params.now);
 
-        let log = self.hub.emitter(name, id);
-        let mut ctx = Context::new(name, address.clone(), mail, params, log, self.quit.clone());
+        let bus = self.hub.bus(name, id);
+        let mut ctx = Context::new(name, address.clone(), mail, params, bus, self.quit.clone());
         ctx.listen(events.timed, nodes, &component);
         let run = component.run(ctx);
         let (running, finished) = mpsc::channel();
@@ -359,7 +358,7 @@ impl System {
 /// Hands on every message, and logs when it's a command for this instance that isn't one of `commands`.
 fn warn_of_others(
     commands: Vec<CommandMeta>,
-    log: Emitter,
+    bus: Bus,
     deliver: impl Fn(&Msg) -> bool + Send + 'static,
 ) -> impl Fn(&Msg) -> bool + Send + 'static {
     move |message| {
@@ -367,7 +366,7 @@ fn warn_of_others(
         let is_known = commands.iter().any(|command| command.schema == message.schema);
         if is_command && !is_known && message.to != To::Node(ALL_NODES) {
             let (name, source) = (message.schema.name, message.source);
-            log.write(Severity::WARN, format!("Not one of my commands: {name} from {source}"));
+            bus.log(Severity::WARN, format!("Not one of my commands: {name} from {source}"));
         }
         deliver(message)
     }

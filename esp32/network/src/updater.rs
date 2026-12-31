@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use esp_idf_svc::ota::{EspOta, SlotState};
 use esp_idf_svc::sys::EspError;
-use keel_core::log::Emitter;
+use keel_core::bus::Bus;
 use keel_core::prelude::*;
 use keel_esp32::reply;
 use keel_esp32::upload::{self, Offer};
@@ -47,7 +47,7 @@ impl Component for Updater {
                     Ok(listener) => {
                         log!(ctx, HI, "Ready for updates on port {}", upload::PORT);
                         keep_program(&ctx);
-                        let uploads = Uploads { listener, key: self.key, log: ctx.log.clone() };
+                        let uploads = Uploads { listener, key: self.key, bus: ctx.bus.clone() };
                         let receive = move || uploads.next().map(UpdaterEvent::Received);
                         board::name_threads(c"uploads");
                         listening = Some(ctx.source(receive, UpdaterEvent::Stopped));
@@ -101,7 +101,7 @@ fn go_back_if_new(ctx: &Context<Updater>) {
 struct Uploads {
     listener: TcpListener,
     key: &'static str,
-    log: Emitter,
+    bus: Bus,
 }
 
 impl Uploads {

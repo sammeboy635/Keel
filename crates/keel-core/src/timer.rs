@@ -5,8 +5,8 @@
 use std::collections::VecDeque;
 use std::time::Duration;
 
+use super::bus::Bus;
 use super::entry::Severity;
-use super::log::Emitter;
 use super::sequence::{Sequence, Timetable};
 
 /// The least time between two warnings about the same timer, so that they don't flood the log.
@@ -20,7 +20,7 @@ pub struct Timer(usize);
 /// Every timer and sequence of one instance.
 pub(super) struct Timers<E> {
     entries: Vec<Entry<E>>,
-    log: Emitter,
+    bus: Bus,
 }
 
 struct Entry<E> {
@@ -43,8 +43,8 @@ enum Gives<E> {
 }
 
 impl<E> Timers<E> {
-    pub fn new(log: Emitter) -> Self {
-        Self { entries: Vec::new(), log }
+    pub fn new(bus: Bus) -> Self {
+        Self { entries: Vec::new(), bus }
     }
 
     pub fn add(&mut self, event: impl Fn() -> E + Send + 'static) -> Timer {
@@ -79,7 +79,7 @@ impl<E> Timers<E> {
     }
 
     fn set(&mut self, timer: &Timer, time: Duration, repeats: bool) {
-        let now = self.log.time.now();
+        let now = self.bus.time.now();
         let stops = repeats && time.is_zero();
         let entry = &mut self.entries[timer.0];
         entry.latest = Some((time, repeats));
@@ -87,7 +87,7 @@ impl<E> Timers<E> {
     }
 
     pub fn play(&mut self, sequence: &Sequence, timetable: Timetable<E>) {
-        let now = self.log.time.now();
+        let now = self.bus.time.now();
         let entry = &mut self.entries[sequence.0 .0];
         entry.due = timetable.0.front().and_then(|(at, _)| now.checked_add(*at));
         entry.gives = Gives::Sequence(timetable.0);
@@ -111,23 +111,23 @@ impl<E> Timers<E> {
 
     /// The event of the one that has been due the longest, if any is.
     pub fn take_due(&mut self) -> Option<E> {
-        let now = self.log.time.now();
+        let now = self.bus.time.now();
         let is_due = |entry: &&mut Entry<E>| entry.due.is_some_and(|due| due <= now);
         let entry = self.entries.iter_mut().filter(is_due).min_by_key(|entry| entry.due)?;
-        entry.fire(now, &self.log)
+        entry.fire(now, &self.bus)
     }
 }
 
 impl<E> Entry<E> {
     /// Gives its event, and sets when it fires next.
-    fn fire(&mut self, now: Duration, log: &Emitter) -> Option<E> {
+    fn fire(&mut self, now: Duration, bus: &Bus) -> Option<E> {
         let due = self.due.take()?;
         match &mut self.gives {
             Gives::Event(make) => {
                 let event = make();
                 if let Some((period, true)) = self.latest {
                     self.due = next_due(due, period, now);
-                    self.count_missed(now.saturating_sub(due), period, now, log);
+                    self.count_missed(now.saturating_sub(due), period, now, bus);
                 }
                 Some(event)
             }
@@ -140,17 +140,17 @@ impl<E> Entry<E> {
     }
 
     /// Counts the periods missed by firing this `late`, and warns about them.
-    fn count_missed(&mut self, late: Duration, period: Duration, now: Duration, log: &Emitter) {
+    fn count_missed(&mut self, late: Duration, period: Duration, now: Duration, bus: &Bus) {
         self.missed += late.as_nanos() / period.as_nanos();
 
         let warned_recently = match self.warned {
-            Some(warned) => log.time.real(now.saturating_sub(warned)) < WARN_EVERY,
+            Some(warned) => bus.time.real(now.saturating_sub(warned)) < WARN_EVERY,
             None => false,
         };
         if self.missed == 0 || warned_recently {
             return;
         }
-        log.write(Severity::WARN, format!("Too late for a {period:?} timer: {} missed", self.missed));
+        bus.log(Severity::WARN, format!("Too late for a {period:?} timer: {} missed", self.missed));
         self.missed = 0;
         self.warned = Some(now);
     }
@@ -183,7 +183,7 @@ mod tests {
     fn independent_timers_share_one_inbox() {
         let clock = Clock::os();
         let hub = Hub::new(clock);
-        let mut timers = Timers::new(hub.emitter("test", 1));
+        let mut timers = Timers::new(hub.bus("test", 1));
         let [fast, slow, once, idle, stopped] =
             ["fast", "slow", "once", "idle", "stopped"].map(|name| timers.add(move || name));
 

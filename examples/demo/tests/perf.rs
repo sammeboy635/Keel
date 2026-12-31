@@ -262,7 +262,7 @@ impl Component for Reporter {
         };
         time("Telemetry update", &mut |n| tlm!(ctx, a = n));
         time("Telemetry update with log text", &mut |n| tlm!(ctx, logged = n));
-        time("Log line", &mut |n| ctx.log.write(Severity::DIAG, format!("Line {n}")));
+        time("Log line", &mut |n| ctx.bus.log(Severity::DIAG, format!("Line {n}")));
         drop(self);
         while ctx.next().await.is_some() {}
     }

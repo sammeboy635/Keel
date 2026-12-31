@@ -123,7 +123,6 @@ pub mod error;
 pub mod events;
 pub mod handle;
 pub mod hub;
-pub mod log;
 pub mod messages;
 pub mod params;
 pub mod prelude;

@@ -14,7 +14,7 @@ pub use super::timer::Timer;
 
 // What a component does with its `ctx`.
 pub use super::bus::send;
-pub use super::log::log;
+pub use super::entry::log;
 pub use super::tlm::tlm;
 
 // The tables, and what `messages!` ones arrive in.

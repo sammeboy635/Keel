@@ -267,13 +267,12 @@ In the library:
 | `src/address.rs` | `Address`: where to reach a component |
 | `src/system.rs` | `Component`, `System`: instances, wiring, and shutdown |
 | `src/hub.rs` | the hub: runs the components, and gets everything they send |
-| `src/bus.rs` | `Port`, who hears which message, and `Frame` for links |
-| `src/log.rs` | `ctx.log`, `log!`, and the stream of everything sent |
+| `src/bus.rs` | `Bus`: what a component sends with; who hears which message, and `Frame` for links |
 | `src/params.rs`, `tlm.rs`, `commands.rs`, `events.rs`, `messages.rs` | the tables; `Msg` is in `messages.rs` |
 | `src/handle.rs` | `Handle`: reaches another instance |
 | `src/timer.rs`, `clock.rs` | timers, and where time comes from |
 | `src/sequence.rs` | `Sequence` and `timetable!`: events at set times |
-| `src/entry.rs` | `Severity`, `LogPacket` |
+| `src/entry.rs` | log lines: `log!`, `Severity`, `LogPacket` |
 | `src/schema.rs`, `proto_wire.rs` | field types, message descriptions, and the wire format |
 | `src/error.rs` | `Malformed` (bad bytes) and `Rejected` (a refused command or param) |
 

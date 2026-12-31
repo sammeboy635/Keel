@@ -2,7 +2,7 @@
 
 use std::sync::mpsc;
 
-use keel_core::bus::{Frame, Port};
+use keel_core::bus::Frame;
 use keel_core::hub::Hub;
 use keel_core::prelude::*;
 
@@ -45,10 +45,10 @@ fn addressing_rules() {
         rx
     });
 
-    let port = |id| Port::new(hub.emitter("test", id));
-    assert!(port(2).send(1, &Note { n: 10 }));
-    assert!(port(2).send(ALL_NODES, &Note { n: 20 }));
-    assert!(port(2).send(77, &Note { n: 30 }));
+    let bus = |id| hub.bus("test", id);
+    assert!(bus(2).send(1, &Note { n: 10 }));
+    assert!(bus(2).send(ALL_NODES, &Note { n: 20 }));
+    assert!(bus(2).send(77, &Note { n: 30 }));
     hub.stop();
 
     let heard = inboxes.map(|rx| {

@@ -2,10 +2,10 @@
 
 use std::sync::Arc;
 
-use super::bus::{NodeId, Port, ALL_NODES};
+use super::bus::{Bus, NodeId, ALL_NODES};
 use super::commands::CommandMeta;
+use super::entry::log;
 use super::error::Rejected;
-use super::log::{log, Emitter};
 use super::messages::{Contents, To};
 use super::params::{unknown, ParamChange, ParamTable};
 use super::schema::Value;
@@ -39,7 +39,7 @@ impl Handle {
 
     /// Sends a command as an operator would type it, `[command, args..]`, from whoever `bus` belongs to.
     /// Doesn't wait for the instance to handle it.
-    pub fn command(&self, bus: &Port, words: &[&str]) -> Result<(), Rejected> {
+    pub fn command(&self, bus: &Bus, words: &[&str]) -> Result<(), Rejected> {
         let instance = self.name;
         let [name, args @ ..] = words else {
             return Err(Rejected(format!("Missing {instance} command (try 'help')")));
@@ -54,7 +54,7 @@ impl Handle {
         if !self.call(|_| {}) {
             return Err(Rejected(format!("Module is not running: {instance}")));
         }
-        bus.send_packed(self.id, command);
+        bus.send_packed(To::Node(self.id), command);
         Ok(())
     }
 
@@ -72,8 +72,8 @@ impl Handle {
 pub struct Host<'a> {
     /// Its params. To change one, use `set_param`, which also tells everyone.
     pub params: &'a mut dyn ParamTable,
-    /// Its log.
-    pub log: &'a Emitter,
+    /// Its end of the bus.
+    pub bus: &'a Bus,
     /// Params set so far, for telling the component.
     pub(super) set: &'a mut Vec<&'static str>,
 }
@@ -88,7 +88,7 @@ impl Host<'_> {
         log!(self, HI, "{name} = {}", param.value);
 
         let change = ParamChange { name: name.to_string(), value: param.value.to_string() };
-        self.log.send(self.log.now(), To::Node(ALL_NODES), change.pack());
+        self.bus.send_packed(To::Node(ALL_NODES), change.pack());
 
         self.set.push(param.name);
         Ok(param.value)

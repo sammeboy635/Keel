@@ -1,4 +1,8 @@
-//! A line in the log, as a proto3 message.
+//! Log lines: `log!`, and the proto3 message that each one is.
+//!
+//! A line goes on the bus like anything else, but isn't addressed to anyone. keel keeps and prints none
+//! itself: that's up to the components that list `Line(LogPacket) from all`, or any `Msg`, as the console
+//! and the recorder do.
 
 use std::fmt;
 use std::time::Duration;
@@ -60,3 +64,17 @@ crate::messages! {
         5 message: String,
     }
 }
+
+/// Logs one line, with the severity's name and text as for `format!`:
+/// `log!(ctx, WARN, "Can't send: {error}")`.
+///
+/// `ctx` is anything with a `bus` field that's a `Bus`, such as a `Context` or a `Host`. If the severity
+/// is only known at run time, use `ctx.bus.log`.
+#[macro_export]
+macro_rules! log {
+    ($ctx:expr, $severity:ident, $($text:tt)+) => {
+        $ctx.bus.log($crate::entry::Severity::$severity, ::std::format!($($text)+))
+    };
+}
+
+pub use log;

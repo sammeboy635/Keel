@@ -6,14 +6,14 @@
 
 use std::ops::Deref;
 
-use super::log::Emitter;
+use super::bus::Bus;
 use super::messages::{Contents, Packed, To};
 use super::schema::Schema;
 
 /// A component's telemetry: a message with all of its values. Implemented by `telemetry!`.
 pub trait TlmTable: Contents + Default + Clone + Send {
     /// Logs the text of each field that has one and is different from `old`.
-    fn log_changes(&self, old: &Self, log: &Emitter);
+    fn log_changes(&self, old: &Self, bus: &Bus);
 }
 
 /// For components without telemetry.
@@ -30,7 +30,7 @@ impl Contents for () {
 }
 
 impl TlmTable for () {
-    fn log_changes(&self, _: &Self, _: &Emitter) {}
+    fn log_changes(&self, _: &Self, _: &Bus) {}
 }
 
 /// A component's telemetry, `ctx.tlm`.
@@ -41,15 +41,15 @@ pub struct Tlm<T> {
     table: T,
     /// The table as it was last sent.
     sent: Packed,
-    log: Emitter,
+    bus: Bus,
 }
 
 impl<T: TlmTable> Tlm<T> {
     /// Starts from defaults and sends them.
-    pub fn new(log: Emitter) -> Self {
+    pub fn new(bus: Bus) -> Self {
         let table = T::default();
         let sent = table.pack();
-        let tlm = Self { table, sent, log };
+        let tlm = Self { table, sent, bus };
         tlm.send();
         tlm
     }
@@ -60,7 +60,7 @@ impl<T: TlmTable> Tlm<T> {
     pub fn update(&mut self, change: impl FnOnce(&mut T)) {
         let old = self.table.clone();
         change(&mut self.table);
-        self.table.log_changes(&old, &self.log);
+        self.table.log_changes(&old, &self.bus);
         let new = self.table.pack();
         if new.payload != self.sent.payload {
             self.sent = new;
@@ -70,7 +70,7 @@ impl<T: TlmTable> Tlm<T> {
 
     fn send(&self) {
         if !self.sent.schema.fields.is_empty() {
-            self.log.send(self.log.now(), To::Tlm, self.sent.clone());
+            self.bus.send_packed(To::Tlm, self.sent.clone());
         }
     }
 }
@@ -155,12 +155,12 @@ macro_rules! telemetry {
 
         impl $crate::tlm::TlmTable for $name {
             #[allow(unused_variables)]
-            fn log_changes(&self, old: &Self, log: &$crate::log::Emitter) {
+            fn log_changes(&self, old: &Self, bus: &$crate::bus::Bus) {
                 let Self { $( $field ),* } = self;
                 $( $(
                     if *$field != old.$field {
                         let severity = $crate::entry::Severity::$sev;
-                        log.line(stringify!($field), severity, format!($text));
+                        bus.log_as(stringify!($field), severity, format!($text));
                     }
                 )? )*
             }

@@ -70,7 +70,7 @@ impl Component for Health {
                     for (n, w) in watched.iter_mut().enumerate() {
                         if w.status != w.found {
                             w.status = w.found;
-                            ctx.log.write(w.severity(), w.text());
+                            ctx.bus.log(w.severity(), w.text());
                         }
                         // Runs on the instance's thread, so only if that isn't stuck.
                         let answer = answer.clone();
@@ -84,7 +84,7 @@ impl Component for Health {
                 }
                 HealthEvent::Cmd(HealthCmd::Status) => {
                     for w in &watched {
-                        ctx.log.write(w.severity(), w.text());
+                        ctx.bus.log(w.severity(), w.text());
                     }
                 }
             }

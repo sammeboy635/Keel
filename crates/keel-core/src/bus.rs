@@ -6,10 +6,14 @@
 //!
 //! `Frame` is how a message would travel over a UDP or serial link.
 
+use std::sync::mpsc::Sender;
+use std::time::Duration;
+
 use super::channel::Listener;
+use super::clock::Time;
+use super::entry::{LogPacket, Severity};
 use super::error::Malformed;
 use super::hub::HubMsg;
-use super::log::Emitter;
 use super::messages::{Contents, Msg, Packed, To};
 use super::params::ParamChange;
 
@@ -55,37 +59,67 @@ impl Frame {
     }
 }
 
-/// One node's end of the bus.
+/// One instance's end of the bus, `ctx.bus`. Everything that it sends goes through here, stamped with
+/// its name, its ID, and the time.
 #[derive(Clone)]
-pub struct Port {
-    /// Says who sends.
-    log: Emitter,
+pub struct Bus {
+    source: &'static str,
+    node: NodeId,
+    pub(super) time: Time,
+    hub: Sender<HubMsg>,
 }
 
-impl Port {
-    /// For whoever `log` belongs to.
-    pub fn new(log: Emitter) -> Self {
-        Self { log }
+impl Bus {
+    pub(super) fn new(source: &'static str, node: NodeId, time: Time, hub: Sender<HubMsg>) -> Self {
+        Self { source, node, time, hub }
+    }
+
+    /// The time since the system's clock read zero.
+    pub fn now(&self) -> Duration {
+        self.time.now()
     }
 
     /// Sends `msg` to one node, or to every other node if `dst` is `ALL_NODES`.
     ///
-    /// Returns whether the bus took it, not whether it arrived.
+    /// Returns whether the bus took it, not whether it arrived: `false` if the system has shut down.
     pub fn send<M: Contents>(&self, dst: NodeId, msg: &M) -> bool {
         const { assert!(M::KIND.is_some(), "only a type declared with `messages!` or `commands!` can be sent") };
         const { assert!(!is_kept(M::KIND), "messages of kind 0 aren't sent on the bus") };
         const { assert!(!is_keels(M::KIND), "only keel sends messages of this kind") };
-        self.send_packed(dst, msg.pack())
+        self.send_packed(To::Node(dst), msg.pack())
     }
 
-    pub(super) fn send_packed(&self, dst: NodeId, contents: Packed) -> bool {
-        self.log.send(self.log.now(), To::Node(dst), contents)
+    /// Logs one line without keeping any value. If the ground should be able to ask for the
+    /// value later, use telemetry instead.
+    pub fn log(&self, severity: Severity, text: impl Into<String>) {
+        self.log_as("LogLine", severity, text.into());
+    }
+
+    /// Logs one line. `name` is what kind it is, for ground software.
+    pub fn log_as(&self, name: &str, severity: Severity, message: String) {
+        let packet = LogPacket {
+            timestamp_us: self.now(),
+            module: self.source.to_string(),
+            name: name.to_string(),
+            severity,
+            message,
+        };
+        self.send_at(packet.timestamp_us, To::Log, packet.pack());
+    }
+
+    /// Sends anything, unchecked.
+    pub(super) fn send_packed(&self, to: To, contents: Packed) -> bool {
+        self.send_at(self.now(), to, contents)
+    }
+
+    fn send_at(&self, at: Duration, to: To, contents: Packed) -> bool {
+        let message = Msg { at, source: self.source, src: self.node, to, contents };
+        self.hub.send(HubMsg::Message(message)).is_ok()
     }
 
     /// From now on, `event` only hears from `node`, or from everyone if that's `ALL_NODES`.
     pub(super) fn follow(&self, event: usize, node: NodeId) {
-        let instance = self.log.source();
-        self.log.tell(HubMsg::Follow(Following { instance, event, node }));
+        let _ = self.hub.send(HubMsg::Follow(Following { instance: self.source, event, node }));
     }
 }
 
@@ -93,7 +127,7 @@ impl Port {
 /// `send!(ctx, ALL_NODES, Position { latitude, longitude })`.
 ///
 /// `ctx` is the `Context`. The message is only borrowed, so it can still be used afterwards.
-/// Returns the same as `Port::send`: whether the bus took it.
+/// Returns the same as `Bus::send`: whether the bus took it.
 #[macro_export]
 macro_rules! send {
     ($ctx:expr, $to:expr, $message:expr $(,)?) => {

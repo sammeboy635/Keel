@@ -10,11 +10,10 @@ use std::thread;
 use std::time::Duration;
 
 use super::address::{Address, Mail};
-use super::bus::{NodeId, Port};
+use super::bus::{Bus, NodeId};
 use super::entry::Severity;
 use super::events::NodeGetter;
 use super::handle::{Handle, Host};
-use super::log::Emitter;
 use super::params::Params;
 use super::sequence::{Sequence, Timetable};
 use super::system::Component;
@@ -28,10 +27,8 @@ use super::when::{Period, When};
 pub struct Context<C: Component> {
     /// The instance's name.
     pub name: &'static str,
-    /// Writes log lines.
-    pub log: Emitter,
-    /// Sends messages to other nodes.
-    pub bus: Port,
+    /// The instance's end of the bus: what `send!` and `log!` use.
+    pub bus: Bus,
     /// The instance's telemetry. Read its fields directly; change them with `update`.
     pub tlm: Tlm<C::Tlm>,
     own: Address<C::Event>,
@@ -62,7 +59,7 @@ struct PeriodParam {
 
 /// The node that an event listed with `from` listens to, when that's a param.
 pub(super) struct NodeParam {
-    /// The event's number, for `Port::follow`.
+    /// The event's number, for `Bus::follow`.
     pub event: usize,
     /// Gets the node from the params.
     pub node: NodeGetter,
@@ -77,24 +74,23 @@ impl<C: Component> Context<C> {
         own: Address<C::Event>,
         mail: Receiver<Mail<C::Event>>,
         params: Params<C::Params>,
-        log: Emitter,
+        bus: Bus,
         quit: Sender<()>,
     ) -> Self {
         Self {
             name,
-            bus: Port::new(log.clone()),
-            tlm: Tlm::new(log.clone()),
+            tlm: Tlm::new(bus.clone()),
             own,
             mail,
             quit,
-            timers: Timers::new(log.clone()),
+            timers: Timers::new(bus.clone()),
             timer_went_last: false,
             params,
             next: VecDeque::new(),
             on_params: Vec::new(),
             periods: Vec::new(),
             nodes: Vec::new(),
-            log,
+            bus,
         }
     }
 
@@ -187,7 +183,7 @@ impl<C: Component> Context<C> {
                 Ok(Mail::Event(event)) => return Taken::Event(event),
                 Ok(Mail::Call(call)) => {
                     let mut set = Vec::new();
-                    call(&mut Host { params: &mut self.params, log: &self.log, set: &mut set });
+                    call(&mut Host { params: &mut self.params, bus: &self.bus, set: &mut set });
                     self.apply_params(&set);
                 }
                 Ok(Mail::Quit) | Err(TryRecvError::Disconnected) => return Taken::Quit,
@@ -280,7 +276,7 @@ impl<C: Component> Context<C> {
 impl<C: Component> Context<C> {
     /// The time since the system's clock read zero.
     pub fn now(&self) -> Duration {
-        self.log.now()
+        self.bus.now()
     }
 
     /// The current param values.
@@ -313,7 +309,7 @@ impl<C: Component> Context<C> {
         mut read: impl FnMut() -> io::Result<C::Event> + Send + 'static,
         stopped: C::Event,
     ) -> Source {
-        let (own, log) = (self.own.clone(), self.log.clone());
+        let (own, bus) = (self.own.clone(), self.bus.clone());
         let (keep, dropped) = mpsc::channel();
         thread::spawn(move || loop {
             let result = read();
@@ -326,7 +322,7 @@ impl<C: Component> Context<C> {
                 }
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                 Err(error) => {
-                    log.write(Severity::WARN, format!("Stopped reading: {error}"));
+                    bus.log(Severity::WARN, format!("Stopped reading: {error}"));
                     own.send(stopped);
                     return;
                 }

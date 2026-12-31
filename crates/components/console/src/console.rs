@@ -430,7 +430,7 @@ impl State {
 mod tests {
     use super::*;
     use keel_core::hub::Hub;
-    use keel_core::log::Emitter;
+    use keel_core::bus::Bus;
     use keel_core::messages::Packed;
     use keel_core::schema::Value;
     use keel_core::tlm::Tlm;
@@ -450,14 +450,14 @@ mod tests {
     }
 
     /// What a console with instances a (node 1) and b (node 2) has after `send`.
-    fn after(send: impl FnOnce(&dyn Fn(&'static str) -> Emitter)) -> State {
+    fn after(send: impl FnOnce(&dyn Fn(&'static str) -> Bus)) -> State {
         let hub = Hub::new(Clock::os());
         for id in [1, 2] {
             hub.attach(id, |_| true);
         }
         let (tx, recorded) = mpsc::channel();
         hub.listen(move |item| tx.send(item.clone()).is_ok());
-        send(&|name| hub.emitter(name, 1));
+        send(&|name| hub.bus(name, 1));
         hub.stop();
         let mut state = State::new(KEEP);
         for (name, id) in [("a", 1), ("b", 2)] {
@@ -477,15 +477,11 @@ mod tests {
 
     #[test]
     fn shows_what_was_not_printed() {
-        let state = after(|log| {
-            log("a").write(Severity::DIAG, "Step 1");
-            let send = |from, to, payload| {
-                let from = log(from);
-                from.send(from.now(), To::Node(to), Packed { schema: Note::SCHEMA, payload });
-            };
-            send("a", 2, Note { n: 7 }.to_bytes());
-            log("b").write(Severity::WARN, "Step 2");
-            send("c", ALL_NODES, vec![]);
+        let state = after(|bus| {
+            bus("a").log(Severity::DIAG, "Step 1");
+            bus("a").send(2, &Note { n: 7 });
+            bus("b").log(Severity::WARN, "Step 2");
+            bus("c").send(ALL_NODES, &Note { n: 0 });
         });
         let step1 = "DIAG  a            Step 1";
         let frame = "MSG   a            -> b Note  n=7";
@@ -522,9 +518,9 @@ mod tests {
 
     #[test]
     fn history_is_bounded() {
-        let state = after(|log| {
+        let state = after(|bus| {
             for n in 0..KEEP + 5 {
-                log("a").write(Severity::DIAG, format!("Step {n}"));
+                bus("a").log(Severity::DIAG, format!("Step {n}"));
             }
         });
         let lines = state.show(None, usize::MAX);
@@ -534,9 +530,9 @@ mod tests {
 
     #[test]
     fn tlm_keeps_latest_and_logs_changes_that_have_text() {
-        let state = after(|log| {
-            let mut a = Tlm::<TestTlm>::new(log("a"));
-            let b = Tlm::<TestTlm>::new(log("b"));
+        let state = after(|bus| {
+            let mut a = Tlm::<TestTlm>::new(bus("a"));
+            let b = Tlm::<TestTlm>::new(bus("b"));
             a.update(|t| t.on = true);
             a.update(|t| t.on = true);
             a.update(|t| {
