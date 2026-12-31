@@ -85,9 +85,9 @@ impl Component for Lora {
             sending: false,
             settings_changed: false,
         };
-        board::name_threads(c"lora_radio");
         let wait = move || event_pin.wait().map(|()| LoraEvent::Radio).map_err(io::Error::other);
-        let _source = ctx.source(wait, LoraEvent::Stopped);
+        let _source =
+            board::with_thread_name(c"lora_radio", || ctx.source(wait, LoraEvent::Stopped));
         station.switch(&mut ctx);
 
         while let Some(event) = ctx.next().await {

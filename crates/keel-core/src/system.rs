@@ -211,7 +211,8 @@ impl System {
         let (own, quit) = (address.clone(), self.quit.clone());
         let mut ctx = Context::new(own, handle.clone(), mail, params, bus, quit);
         ctx.listen(events.timed, nodes, &component);
-        let run = component.run(ctx);
+        // In a box, or the `async` below would set aside room for it twice.
+        let run = Box::pin(component.run(ctx));
         let (running, finished) = mpsc::channel();
         self.hub.join(&address.seat, async move {
             // Dropped when `run` returns or panics, which is what `finished` waits for.
@@ -358,7 +359,7 @@ fn for_node<E: Send + 'static>(
     let own = address.clone();
     move |message| {
         if let Some(set) = message.decode::<ParamSet>() {
-            return own.deliver(Mail::Set(set));
+            return own.deliver(Mail::Set(Box::new(set)));
         }
         if message.decode::<ParamAsk>().is_some() {
             return own.deliver(Mail::Ask(message.src));

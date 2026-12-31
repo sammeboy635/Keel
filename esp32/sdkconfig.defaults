@@ -1,6 +1,6 @@
-# Bytes of stack for `main`. Each `spawn` needs some, and `ping-pong` needs more than 8 KB. After changing
-# this file, `cargo clean -p esp-idf-sys` if a build doesn't notice.
-CONFIG_ESP_MAIN_TASK_STACK_SIZE=16384
+# Bytes of stack for `main`. `ping-pong` uses about 5 KB of it: see `board threads`. After changing this
+# file, `cargo clean -p esp-idf-sys` if a build doesn't notice.
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
 # The same for the hub, and each thread that runs components.
 CONFIG_PTHREAD_TASK_STACK_SIZE_DEFAULT=8192
 # Ticks per second. A timer can be a tick late; the default is 100.

@@ -14,15 +14,16 @@ use esp_idf_svc::hal::reset;
 use esp_idf_svc::nvs::EspDefaultNvsPartition;
 use esp_idf_svc::sys;
 use flash::Flash;
-use keel_console::Console;
+use keel_console::{Console, ConsoleAnswer, ConsoleLine};
 use keel_core::prelude::*;
 use keel_link::{forward, Link};
 use keel_ping_pong::messages::{PingMsg, PongMsg};
 use keel_ping_pong::pinger::Pinger;
 use keel_ping_pong::ponger::Ponger;
 use keel_saver::Saver;
+use keel_secure::{SecureTcp, Side};
 use lora::{AmplifierPins, HeltecV4, Lora};
-use network::{ConsoleServer, LogSender, Updater, Wifi};
+use network::{LogSender, Updater, Wifi};
 
 // From `esp32/secrets.txt`, when the program is built.
 const WIFI_NAME: &str = env!("WIFI_NAME");
@@ -36,19 +37,21 @@ nodes! {
     RADIO_PINGER,
     BOARD,
     LORA_PORT,
-    LINK,
+    RADIO_LINK,
     DISPLAY,
     SAVER,
     CONSOLE,
     LOG_SENDER,
     UPDATER,
-    CONSOLE_SERVER,
+    CONSOLE_LINK,
+    CONSOLE_PORT,
     WIFI,
 }
 
 fn main() {
     // Must come first, or parts of ESP-IDF that Rust needs can be left out.
     sys::link_patches();
+    network::prepare();
     let peripherals = Peripherals::take().expect("taken only here");
     // The part of the flash for settings. Params are kept there, and what Wi-Fi remembers.
     let settings = EspDefaultNvsPartition::take().expect("taken only here");
@@ -85,19 +88,29 @@ fn main() {
             kct8103l_transmit: pins.gpio5,
         },
     };
-    let lora_port = Lora { board: radio, to: LINK }.with(|params| {
+    let lora_port = Lora { board: radio, to: RADIO_LINK }.with(|params| {
         // The same on both boards, and allowed where you are.
         params.frequency_khz = 915_000;
         params.spreading_factor = 7;
         params.power_dbm = 14;
     });
     // Both ways of the game, so that either board can start it.
-    let link = Link {
+    let radio_link = Link {
         port: LORA_PORT,
         forward: vec![
             forward::<PingMsg>().from(RADIO_PINGER),
             forward::<PongMsg>().from(PONGER),
         ],
+    };
+    // Lets `--console` on a computer type into this console.
+    let console_link = Link {
+        port: CONSOLE_PORT,
+        forward: vec![forward::<ConsoleLine>(), forward::<ConsoleAnswer>().from(CONSOLE)],
+    };
+    let console_port = SecureTcp {
+        to: CONSOLE_LINK,
+        key: UPDATE_KEY.to_string(),
+        side: Side::Listen { port: network::CONSOLE_PORT },
     };
     let wifi = Wifi {
         modem: peripherals.modem,
@@ -114,30 +127,33 @@ fn main() {
 
     // Those that listen to everything come first, so they don't miss anything.
     // Prints the log over USB. It keeps no old lines, to save memory.
-    system.spawn("console", CONSOLE, Console { prompt: None, keep: 0 });
+    system.spawn("console", CONSOLE, Console { keep: 0 });
     system.spawn("saver", SAVER, Saver { store: Flash { partition: settings } });
     system.spawn("display", DISPLAY, Display { pins: screen, lines });
     system.spawn("log_sender", LOG_SENDER, LogSender { key: UPDATE_KEY });
     system.spawn("updater", UPDATER, Updater { key: UPDATE_KEY });
-    system.spawn("console_server", CONSOLE_SERVER, ConsoleServer { key: UPDATE_KEY, console: CONSOLE });
-    // After those three, so that they hear when it's up.
+    system.spawn("console_link", CONSOLE_LINK, console_link);
+    system.spawn("console_port", CONSOLE_PORT, console_port);
+    // After those that wait for it, so that they hear when it's up.
     system.spawn("wifi", WIFI, wifi);
     system.spawn("board", BOARD, Board);
     // Before its port, so that it hears when that's open.
-    system.spawn("link", LINK, link);
+    system.spawn("radio_link", RADIO_LINK, radio_link);
     // Off until `param set lora_port.enabled on`, and then it only listens until something tells it to send.
     system.spawn("lora_port", LORA_PORT, lora_port);
     // These three do nothing until they're started from the console.
     system.spawn("ponger", PONGER, Ponger);
     system.spawn("nav_pinger", NAV_PINGER, Pinger { ponger: PONGER });
     // The same, but its pings go to the link, and so to the other board's ponger.
-    system.spawn("radio_pinger", RADIO_PINGER, Pinger { ponger: LINK });
+    system.spawn("radio_pinger", RADIO_PINGER, Pinger { ponger: RADIO_LINK });
 
     thread::sleep(Duration::from_secs(5));
     println!("Free memory: {free_before} bytes before keel started, {} while it runs", free_bytes());
 
     // Until an update has been saved, or someone restarts it from the console.
     system.wait();
+    // For the last answer, which says that it's stopping, to get out.
+    thread::sleep(Duration::from_millis(200));
     system.shutdown();
     reset::restart();
 }

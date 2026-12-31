@@ -1063,6 +1063,10 @@ version = "0.1.0"
 dependencies = [
  "chacha20",
  "hmac",
+ "keel-console",
+ "keel-core",
+ "keel-link",
+ "keel-secure",
  "sha2",
 ]
 
@@ -1086,6 +1090,18 @@ name = "keel-saver"
 version = "0.1.0"
 dependencies = [
  "keel-core",
+]
+
+[[package]]
+name = "keel-secure"
+version = "0.1.0"
+dependencies = [
+ "chacha20",
+ "getrandom",
+ "hmac",
+ "keel-core",
+ "keel-stream",
+ "sha2",
 ]
 
 [[package]]
@@ -1127,7 +1143,9 @@ dependencies = [
  "keel-console",
  "keel-core",
  "keel-esp32",
+ "keel-link",
  "keel-ping-pong",
+ "keel-secure",
  "libc",
  "network",
 ]
@@ -1231,9 +1249,9 @@ dependencies = [
  "board",
  "embuild",
  "esp-idf-svc",
- "keel-console",
  "keel-core",
  "keel-esp32",
+ "keel-secure",
  "libc",
 ]
 
@@ -1326,6 +1344,7 @@ dependencies = [
  "keel-link",
  "keel-ping-pong",
  "keel-saver",
+ "keel-secure",
  "libc",
  "lora",
  "network",

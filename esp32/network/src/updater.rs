@@ -6,10 +6,10 @@ use esp_idf_svc::ota::{EspOta, SlotState};
 use esp_idf_svc::sys::EspError;
 use keel_core::bus::Bus;
 use keel_core::prelude::*;
-use keel_esp32::reply;
 use keel_esp32::upload::{self, Offer};
+use keel_secure::channel::{random, reply};
 
-use crate::{random, WifiUp};
+use crate::WifiUp;
 
 /// How long the sender may be silent. Nobody else can send an update until then.
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -49,8 +49,9 @@ impl Component for Updater {
                         keep_program(&ctx);
                         let uploads = Uploads { listener, key: self.key, bus: ctx.bus.clone() };
                         let receive = move || uploads.next().map(UpdaterEvent::Received);
-                        board::name_threads(c"uploads");
-                        listening = Some(ctx.source(receive, UpdaterEvent::Stopped));
+                        listening = Some(board::with_thread_name(c"uploads", || {
+                            ctx.source(receive, UpdaterEvent::Stopped)
+                        }));
                     }
                     Err(error) => log!(ctx, WARN, "Can't listen: {error}"),
                 },
@@ -120,7 +121,7 @@ impl Uploads {
     fn receive(&self, stream: &mut TcpStream) -> Result<(), String> {
         stream.set_read_timeout(Some(PATIENCE)).map_err(|e| e.to_string())?;
         stream.set_write_timeout(Some(PATIENCE)).map_err(|e| e.to_string())?;
-        let offer = Offer::read(stream, self.key, random())?;
+        let offer = Offer::read(stream, self.key, random()?)?;
         log!(self, HI, "Receiving {} bytes", offer.size);
 
         // Erases that much, and fails if it doesn't fit.

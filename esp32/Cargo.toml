@@ -15,6 +15,7 @@ keel-core = { path = "../crates/keel-core" }
 keel-esp32 = { path = "../examples/esp32" }
 keel-link = { path = "../crates/components/link" }
 keel-ping-pong = { path = "../examples/ping-pong" }
+keel-secure = { path = "../crates/components/secure" }
 keel-saver = { path = "../crates/components/saver" }
 keel-stream = { path = "../crates/components/stream" }
 keel-support = { path = "../crates/support" }

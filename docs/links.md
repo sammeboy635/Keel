@@ -8,7 +8,7 @@ Each side has two components for it. The `Link` knows which messages to forward.
 flowchart LR
     subgraph a [One board]
         pinger[radio_pinger]
-        link_a["<b>link</b><br>messages ⇄ packets"]
+        link_a["<b>radio_link</b><br>messages ⇄ packets"]
         port_a["<b>lora_port</b><br>packets ⇄ radio"]
         pinger -- PingMsg --> link_a
         link_a -- PongMsg --> pinger
@@ -17,7 +17,7 @@ flowchart LR
 
     subgraph b [The other board]
         port_b["<b>lora_port</b><br>packets ⇄ radio"]
-        link_b["<b>link</b><br>messages ⇄ packets"]
+        link_b["<b>radio_link</b><br>messages ⇄ packets"]
         ponger
         port_b <-- StreamBytes --> link_b
         link_b -- PingMsg --> ponger
@@ -34,19 +34,19 @@ Everything inside a board goes through its hub as usual, which is left out here.
 Both sides list the same messages:
 
 ```rust
-let link = Link {
+let radio_link = Link {
     port: LORA_PORT,
     forward: vec![
         forward::<PingMsg>().from(RADIO_PINGER),
         forward::<PongMsg>().from(PONGER),
     ],
 };
-system.spawn("link", LINK, link);
-system.spawn("lora_port", LORA_PORT, Lora { board: radio, to: LINK });
-system.spawn("radio_pinger", RADIO_PINGER, Pinger { ponger: LINK });
+system.spawn("radio_link", RADIO_LINK, radio_link);
+system.spawn("lora_port", LORA_PORT, Lora { board: radio, to: RADIO_LINK });
+system.spawn("radio_pinger", RADIO_PINGER, Pinger { ponger: RADIO_LINK });
 ```
 
-To use the network instead, spawn a `Udp { to: LINK }` as the port. Nothing else changes.
+To use the network instead, spawn a `Udp { to: RADIO_LINK }` as the port. Nothing else changes.
 
 ## Example: a ping over the radio
 
@@ -56,12 +56,12 @@ The pinger was given the link's ID as its ponger. On the other board the ping co
 sequenceDiagram
     box One board
         participant pinger as radio_pinger
-        participant link_a as link
+        participant link_a as radio_link
         participant port_a as lora_port
     end
     box The other board
         participant port_b as lora_port
-        participant link_b as link
+        participant link_b as radio_link
         participant ponger
     end
 
@@ -102,6 +102,37 @@ The other side looks for the kind on its own list. If it's there, the link knows
 - **Commands can't be forwarded.** Nothing is signed, so whoever can reach the port could send them.
 - **Not over `Serial` yet.** Each `StreamBytes` must be one whole packet. A serial port's can hold part of one, or several.
 
+## The board's console, from a computer
+
+`cargo run -p keel-esp32 -- --console 192.168.1.50` is a small keel program on your computer, linked to the board like two boards are to each other. Only the messages and the port are different:
+
+```mermaid
+flowchart LR
+    subgraph computer ["Your computer"]
+        terminal
+        link_c["link"]
+        board_port["board_port<br>SecureTcp"]
+        terminal -- ConsoleLine --> link_c
+        link_c -- ConsoleAnswer --> terminal
+        link_c <-- StreamBytes --> board_port
+    end
+
+    subgraph board ["The board"]
+        console_port["console_port<br>SecureTcp"]
+        console_link
+        console
+        console_port <-- StreamBytes --> console_link
+        console_link -- ConsoleLine --> console
+        console -- ConsoleAnswer --> console_link
+    end
+
+    board_port <-- "TCP over Wi-Fi,<br>encrypted" --> console_port
+```
+
+The `Terminal` only knows the ID that it sends lines to. With `console: LINK` that's the board's console, and with `console: CONSOLE` it would be its own program's.
+
+**Only forward `ConsoleLine` over a `SecureTcp`.** Whoever can send one can change every param and restart the program, and `Udp` and `Lora` take packets from anyone.
+
 ## In the code
 
 | Part | File |
@@ -109,4 +140,4 @@ The other side looks for the kind on its own list. If it's there, the link knows
 | `Link` and `forward` | [`link.rs`](../crates/components/link/src/link.rs) |
 | `Frame` | [`bus.rs`](../crates/keel-core/src/bus.rs) |
 | `StreamBytes` and `StreamStatus` | [`bytes.rs`](../crates/components/stream/src/bytes.rs) |
-| The ports | [`lora.rs`](../esp32/lora/src/lora.rs), [`udp.rs`](../crates/components/stream/src/udp.rs) |
+| The ports | [`lora.rs`](../esp32/lora/src/lora.rs), [`udp.rs`](../crates/components/stream/src/udp.rs), [`tcp.rs`](../crates/components/secure/src/tcp.rs) |

@@ -174,6 +174,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e6d5a32815ae3f33302d95fdcb2ce17862f8c65363dcfd29360480ba1001fc9c"
 
 [[package]]
+name = "getrandom"
+version = "0.4.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5f75376cdd048a779756122d303fbc591883b726d51683b0d6f681990d188f3f"
+dependencies = [
+ "cfg-if",
+ "libc",
+ "r-efi",
+]
+
+[[package]]
 name = "hashbrown"
 version = "0.17.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -273,6 +284,10 @@ version = "0.1.0"
 dependencies = [
  "chacha20",
  "hmac",
+ "keel-console",
+ "keel-core",
+ "keel-link",
+ "keel-secure",
  "sha2",
 ]
 
@@ -325,6 +340,18 @@ dependencies = [
  "keel-core",
  "keel-ping-pong",
  "keel-testing",
+]
+
+[[package]]
+name = "keel-secure"
+version = "0.1.0"
+dependencies = [
+ "chacha20",
+ "getrandom",
+ "hmac",
+ "keel-core",
+ "keel-stream",
+ "sha2",
 ]
 
 [[package]]
@@ -396,6 +423,12 @@ checksum = "1fbf4db142a473a8d80c26bbf18454ed458bf8d26c8219c331daecfdbd079001"
 dependencies = [
  "proc-macro2",
 ]
+
+[[package]]
+name = "r-efi"
+version = "7.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
 
 [[package]]
 name = "radium"

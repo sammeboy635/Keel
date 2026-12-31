@@ -38,7 +38,7 @@ The console, the recorder, the saver, the health checks, and the serial ports ar
 
 The console is an ordinary component, in [`crates/components/console`](../../crates/components/console). It prints what the others send and runs typed lines. Without one, nothing is printed.
 
-- `Console { prompt: Some("keel"), keep: 1000 }` reads the terminal; the end of the input counts as `quit`. With `None`, it only prints.
+- `Console { keep: 1000 }` prints the log and runs lines. `Terminal { prompt: "keel", console: CONSOLE }` reads what's typed and sends it there; the end of the input counts as `quit`.
 - `keep` is how many lines and messages `console show` can go back. It can be 0.
 - Any component can run a line by sending the console a `ConsoleLine`: `send!(ctx, CONSOLE, ConsoleLine { number: 1, line: "recorder start".to_string() })`. The answer comes back as a `ConsoleAnswer` with the same number. If its threads type the lines, as the web page's do, a `Typist` remembers which of them waits for which answer.
 - It never waits for an instance, so one that hangs can't hang it. Only the line that needs its answer waits, for up to 5 seconds.

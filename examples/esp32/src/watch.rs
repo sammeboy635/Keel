@@ -6,7 +6,7 @@
 use std::io::{self, Read, Write};
 use std::time::Duration;
 
-use crate::link::{Proved, Random, Sealed};
+use keel_secure::channel::{Proved, Random, Sealed};
 
 /// Where the chip listens.
 pub const PORT: u16 = 3233;

@@ -15,7 +15,7 @@ use chacha20::ChaCha20;
 use hmac::Mac;
 use sha2::{Digest, Sha256};
 
-use crate::link::{cipher, derive, lost, read_array, read_hello, read_reply, Random};
+use keel_secure::channel::{cipher, derive, lost, read_array, read_hello, read_reply, Random};
 
 /// Where the chip listens.
 pub const PORT: u16 = 3232;

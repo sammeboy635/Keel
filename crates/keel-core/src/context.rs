@@ -216,7 +216,7 @@ impl<C: Component> Context<C> {
                 }
             }
             match self.mail.try_recv() {
-                Ok(Mail::Event(event)) => return Taken::Event(event),
+                Ok(Mail::Event(event)) => return Taken::Event(*event),
                 Ok(Mail::Set(set)) => self.set_param(&set),
                 Ok(Mail::Ask(node)) => self.answer_ask(node),
                 Ok(Mail::Quit) | Err(TryRecvError::Disconnected) => return Taken::Quit,

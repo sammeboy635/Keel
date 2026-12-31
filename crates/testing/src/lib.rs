@@ -1,23 +1,50 @@
 //! Shared by the tests of several crates: a console to type lines into.
 
-use keel_console::{Answer, Console, ConsoleEvent};
+use keel_console::{Answer, Console, ConsoleAnswer, Typed, Typist};
 use keel_core::prelude::*;
 
-pub struct Operator(Address<ConsoleEvent>);
+/// Node IDs that no test uses.
+const TYPING: NodeId = 98;
+const CONSOLE: NodeId = 99;
+
+events! {
+    pub enum TypingEvent {
+        Typed(Typed),
+        Answered(ConsoleAnswer) to self,
+    }
+}
+
+/// Types the test's lines into the console.
+struct Typing;
+
+impl Component for Typing {
+    type Event = TypingEvent;
+    type Params = ();
+    type Tlm = ();
+
+    async fn run(self, mut ctx: Context<Self>) {
+        let mut typist = Typist::new(CONSOLE);
+        while let Some(event) = ctx.next().await {
+            match event {
+                TypingEvent::Typed(typed) => typist.send(typed, &ctx.bus),
+                TypingEvent::Answered(answer) => typist.answered(answer),
+            }
+        }
+    }
+}
+
+pub struct Operator(Address<TypingEvent>);
 
 impl Operator {
-    /// Spawns the console, on a node ID that no test uses. It doesn't read the terminal.
+    /// Spawns the console, and what types into it.
     pub fn spawn(system: &mut System) -> Self {
-        Self(system.spawn("console", 99, Console { prompt: None, keep: 1000 }))
-    }
-
-    pub fn console(&self) -> Address<ConsoleEvent> {
-        self.0.clone()
+        system.spawn("console", CONSOLE, Console { keep: 1000 });
+        Self(system.spawn("typing", TYPING, Typing))
     }
 
     fn type_line(&self, line: &str) -> Answer {
         keel_console::run(line, |typed| {
-            self.0.send(ConsoleEvent::Typed(typed));
+            self.0.send(TypingEvent::Typed(typed));
         })
     }
 

@@ -10,4 +10,8 @@ publish = false
 [dependencies]
 chacha20 = "0.10"
 hmac = "0.13"
+keel-console = { path = "../../crates/components/console" }
+keel-core = { path = "../../crates/keel-core" }
+keel-link = { path = "../../crates/components/link" }
+keel-secure = { path = "../../crates/components/secure" }
 sha2 = "0.11"

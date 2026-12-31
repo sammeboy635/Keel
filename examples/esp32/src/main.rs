@@ -11,19 +11,22 @@
 //! own because it needs another compiler, so this runs `cargo` there and passes on its arguments.
 
 use std::env;
-use std::fs::{self, File};
-use std::io::{self, Read, Write};
+use std::fs;
+use std::io::{self, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::Path;
 use std::process::{self, Command};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::Duration;
 
-use keel_esp32::remote::{self, Remote};
+use keel_console::{Console, ConsoleAnswer, ConsoleLine, Terminal};
+use keel_core::prelude::*;
 use keel_esp32::secrets::Secrets;
 use keel_esp32::watch::{self, Watch};
-use keel_esp32::{upload, Random};
+use keel_esp32::{upload, CONSOLE_PORT};
+use keel_link::{forward, Link};
+use keel_secure::channel::random;
+use keel_secure::{SecureTcp, Side};
 
 const PROJECT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../esp32");
 const DEFAULT_PROGRAM: &str = "ping-pong";
@@ -31,9 +34,14 @@ const DEFAULT_PROGRAM: &str = "ping-pong";
 const PATIENCE: Duration = Duration::from_secs(60);
 /// Between attempts to reach the log of a board that's restarting.
 const PAUSE: Duration = Duration::from_secs(1);
-/// Between empty lines that show the board's console that you're still there.
-const ALIVE: Duration = Duration::from_secs(5);
-const PROMPT: &str = "keel> ";
+const PROMPT: &str = "keel";
+
+nodes! {
+    CONSOLE,
+    TERMINAL,
+    LINK,
+    BOARD_PORT,
+}
 
 fn main() {
     let mut args: Vec<String> = env::args().skip(1).collect();
@@ -117,68 +125,28 @@ fn update(board: &str, args: &mut Vec<String>, key: &str) -> Result<(), String> 
     Ok(())
 }
 
-/// Runs what's typed on the board, until `quit`.
+/// Runs what's typed on the board, until `quit`: a program of its own, whose terminal is linked to the
+/// board's console.
 fn console(board: &str, key: String) -> Result<(), String> {
-    let mut session = Some(open_console(board, &key)?);
-    println!("Connected to {board}. 'help' lists what it knows. Only lines from HI up are shown.");
-    println!("'quit' leaves it running, and 'restart' restarts it.");
-    let typed = typed_lines();
+    let side = Side::Connect { address: format!("{board}:{CONSOLE_PORT}") };
+    let link = Link {
+        port: BOARD_PORT,
+        forward: vec![forward::<ConsoleLine>().from(TERMINAL), forward::<ConsoleAnswer>()],
+    };
     let (log_of, log_key) = (board.to_string(), key.clone());
+    println!("'quit' leaves the board running, and 'restart' restarts it. Only lines from HI up are shown.");
+
+    let mut system = System::new(Clock::os());
+    // Prints this program's own log, which says whether it's connected.
+    system.spawn("console", CONSOLE, Console { keep: 0 });
+    system.spawn("terminal", TERMINAL, Terminal { prompt: PROMPT, console: LINK });
+    system.spawn("link", LINK, link);
+    system.spawn("board_port", BOARD_PORT, SecureTcp { to: LINK, key, side });
+
     thread::spawn(move || show_log(&log_of, &log_key, Screen::Console));
-    Screen::Console.prompt();
-    loop {
-        let line = match typed.recv_timeout(ALIVE) {
-            Ok(line) => Some(line.trim().to_string()),
-            Err(RecvTimeoutError::Timeout) => None,
-            Err(RecvTimeoutError::Disconnected) => break,
-        };
-        let command = match line.as_deref() {
-            Some("quit" | "exit") => break,
-            // What stops a program on the board also restarts it.
-            Some("restart") => "quit",
-            Some(command) => command,
-            None => "",
-        };
-        let connected = session.take().map_or_else(|| open_console(board, &key), Ok);
-        let answer = connected.and_then(|(mut stream, mut remote)| {
-            let answer = remote.ask(&mut stream, command)?;
-            session = Some((stream, remote));
-            Ok(answer)
-        });
-        if line.is_none() {
-            continue;
-        }
-        match answer {
-            Ok(Ok(text)) if text.is_empty() => {}
-            Ok(Ok(text) | Err(text)) => println!("{text}"),
-            // It can be gone before it has answered.
-            Err(_) if command == "quit" => println!("Restarting"),
-            Err(error) => println!("{error}. If it was connected, that may have run anyway"),
-        }
-        Screen::Console.prompt();
-    }
-    println!();
+    system.wait();
+    system.shutdown();
     Ok(())
-}
-
-fn open_console(board: &str, key: &str) -> Result<(TcpStream, Remote), String> {
-    let random = random()?;
-    let mut stream = connect(board, remote::PORT, remote::SILENCE)?;
-    let remote = Remote::start(&mut stream, key, random)?;
-    Ok((stream, remote))
-}
-
-/// Reads the terminal on a thread of its own, until it ends.
-fn typed_lines() -> Receiver<String> {
-    let (typed, lines) = mpsc::channel();
-    thread::spawn(move || {
-        for line in io::stdin().lines().map_while(Result::ok) {
-            if typed.send(line).is_err() {
-                break;
-            }
-        }
-    });
-    lines
 }
 
 /// What the terminal is used for.
@@ -202,7 +170,7 @@ impl Screen {
     }
 
     fn prompt(self) {
-        print!("{PROMPT}");
+        print!("{PROMPT}> ");
         let _ = io::stdout().flush();
     }
 
@@ -259,11 +227,4 @@ fn connect(board: &str, port: u16, patience: Duration) -> Result<TcpStream, Stri
         Ok(stream)
     };
     connect().map_err(|e: io::Error| format!("can't reach {board}: {e}"))
-}
-
-fn random() -> Result<Random, String> {
-    let mut random = Random::default();
-    let read = File::open("/dev/urandom").and_then(|mut file| file.read_exact(&mut random));
-    read.map_err(|e| format!("no random numbers: {e}"))?;
-    Ok(random)
 }

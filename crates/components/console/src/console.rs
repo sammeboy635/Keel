@@ -1,6 +1,3 @@
-use std::io::{self, Write};
-use std::sync::mpsc::Receiver;
-use std::thread;
 use std::time::Duration;
 
 use keel_core::bus::Bus;
@@ -14,7 +11,7 @@ use keel_support::history::History;
 use keel_support::instances::{Instance, Instances};
 use keel_support::latest::LatestTlm;
 
-use crate::typist::{typed, wait, Answer, ConsoleAnswer, ConsoleLine, Typed, Typist};
+use crate::typist::{Answer, ConsoleAnswer, ConsoleLine};
 
 /// How to type each line that isn't an instance's own command, and what it does.
 pub const BUILT_IN: &[(&str, &str)] = &[
@@ -25,7 +22,8 @@ pub const BUILT_IN: &[(&str, &str)] = &[
     ("tlm list", "Show the latest tlm from every instance"),
     ("console show [INSTANCE] [N]", "Last N lines and messages, even hidden ones"),
     ("help", "Show this help"),
-    ("quit", "Stop the program"),
+    ("quit", "Stop the program, or leave it if it's another one's"),
+    ("restart", "Stop the program. What it runs on may start it again, as a board does"),
 ];
 
 params! {
@@ -50,27 +48,19 @@ events! {
         Cmd(ConsoleCmd) to self,
         Instance(Handle),
         Recorded(Msg) from all,
-        /// Someone sent a line, which can be the console itself.
-        Line(Msg<ConsoleLine>) to self,
-        /// The answer to a line from its own terminal.
-        Answered(ConsoleAnswer) to self,
-        /// A line from the terminal, or from `run`.
-        Typed(Typed),
-        /// The terminal can't be read any more.
-        Stopped,
+        /// Someone sent a line. A link sends those from another program to everyone.
+        Line(Msg<ConsoleLine>) from bus,
         /// Time to print telemetry.
         PrintTlm every ConsoleParams.tlm_ms ms,
     }
 }
 
-/// Prints what every instance sends, and runs typed lines, from the terminal and from any component
-/// that sends it a `ConsoleLine`. Only whoever typed a line gets its answer, but everyone sees
+/// Prints what every instance sends, and runs the lines that a `Terminal`, or any other component, sends
+/// it as a `ConsoleLine`. Only whoever typed a line gets its answer, but everyone sees
 /// what was done: commands that ran are logged, as are param changes.
 ///
 /// It never waits for an instance, so a hung one can't hang it.
 pub struct Console {
-    /// Goes before each line typed in the terminal. With `None`, it doesn't read the terminal.
-    pub prompt: Option<&'static str>,
     /// How many lines and messages to keep for `console show`. It can be 0.
     pub keep: usize,
 }
@@ -81,10 +71,6 @@ impl Component for Console {
     type Tlm = ();
 
     async fn run(self, mut ctx: Context<Self>) {
-        let _terminal =
-            self.prompt.map(|prompt| ctx.source(read_lines(prompt), ConsoleEvent::Stopped));
-        // Its terminal types into it as any other component would.
-        let mut typist = Typist::new(ctx.address().id);
         let mut state = State::new(self.keep);
         state.instances.add(ctx.handle());
         send!(ctx, ALL_NODES, ParamAsk {});
@@ -101,14 +87,11 @@ impl Component for Console {
                     }
                     state.record(item, &ctx.params());
                 }
-                ConsoleEvent::Typed(typed) => typist.send(typed, &ctx.bus),
-                ConsoleEvent::Answered(answer) => typist.answered(answer),
                 ConsoleEvent::Line(line) => {
                     let words: Vec<&str> = line.line.split_whitespace().collect();
                     let reply = Reply { bus: ctx.bus.clone(), node: line.src, number: line.number };
                     state.answer(&words, reply, &ctx);
                 }
-                ConsoleEvent::Stopped => ctx.quit(),
                 ConsoleEvent::Cmd(ConsoleCmd::Mute { instance }) => {
                     if instance == BUS || state.instances.find(&instance).is_some() {
                         state.muted.push(instance);
@@ -140,37 +123,8 @@ impl Reply {
     }
 }
 
-/// Waits for the next line typed in the terminal each time it's called, after printing the answer
-/// to the last one. The end of the input counts as `quit`.
-fn read_lines(prompt: &'static str) -> impl FnMut() -> io::Result<ConsoleEvent> {
-    println!("{prompt} ready. Type 'help' for commands.");
-    let mut asked: Option<(String, Receiver<Answer>)> = None;
-    move || {
-        if let Some((line, answer)) = asked.take() {
-            match wait(&answer) {
-                Ok(text) if text.is_empty() => {}
-                Ok(text) => println!("{text}"),
-                Err(error) => println!("{error}"),
-            }
-            // The program is stopping, so don't ask for another line.
-            while is_quit(line.trim()) {
-                thread::park();
-            }
-        }
-        print!("{prompt}> ");
-        let _ = io::stdout().flush();
-        let mut line = String::new();
-        if io::stdin().read_line(&mut line)? == 0 {
-            line = "quit".to_string();
-        }
-        let (typed, answer) = typed(line.trim().to_string());
-        asked = Some((line, answer));
-        Ok(ConsoleEvent::Typed(typed))
-    }
-}
-
 fn is_quit(line: &str) -> bool {
-    matches!(line, "quit" | "exit")
+    matches!(line, "quit" | "exit" | "restart")
 }
 
 /// Its handle, if it hasn't stopped.

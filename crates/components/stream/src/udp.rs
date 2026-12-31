@@ -1,5 +1,6 @@
 use std::io::{self, ErrorKind};
 use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
+use std::sync::Arc;
 
 use keel_core::prelude::*;
 
@@ -66,7 +67,7 @@ impl Component for Udp {
                     };
                     connection.check(&mut ctx, &name, |ctx| {
                         let socket = Socket::open(&params)?;
-                        let read = reader(socket.socket.try_clone()?);
+                        let read = reader(socket.socket.clone());
                         Ok((socket, ctx.source(read, UdpEvent::Stopped)))
                     });
                 }
@@ -76,7 +77,8 @@ impl Component for Udp {
 }
 
 struct Socket {
-    socket: UdpSocket,
+    /// Shared with the reader, because an ESP32 can't make a second handle with `try_clone`.
+    socket: Arc<UdpSocket>,
     /// `None` if it only receives.
     device: Option<SocketAddrV4>,
 }
@@ -93,7 +95,7 @@ impl Socket {
         let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, params.listen as u16))?;
         socket.set_read_timeout(Some(QUIET))?;
         socket.set_broadcast(true)?;
-        Ok(Self { socket, device })
+        Ok(Self { socket: Arc::new(socket), device })
     }
 }
 
@@ -105,7 +107,7 @@ impl Device for Socket {
 }
 
 /// Waits for the next datagram each time it's called. `Interrupted` if none came for a while.
-fn reader(socket: UdpSocket) -> impl FnMut() -> io::Result<UdpEvent> {
+fn reader(socket: Arc<UdpSocket>) -> impl FnMut() -> io::Result<UdpEvent> {
     let mut datagram = vec![0; LARGEST];
     move || match socket.recv(&mut datagram) {
         Ok(length) => Ok(UdpEvent::Read(datagram[..length].to_vec())),

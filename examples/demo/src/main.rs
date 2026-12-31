@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use keel_console::Console;
+use keel_console::{Console, Terminal};
 use keel_core::prelude::*;
 use keel_demo::iim::Iim;
 use keel_demo::septentrio::Septentrio;
@@ -14,6 +14,7 @@ const PAGES: &[(&str, &str)] = &[("/", include_str!("../web/index.html"))];
 
 nodes! {
     CONSOLE,
+    TERMINAL,
     WEB,
     RECORDER,
     SAVER,
@@ -28,7 +29,8 @@ fn main() {
     // Each spawn names an instance, gives it a node ID, and registers everything it declares.
     let mut system = System::new(Clock::os());
     // These first, so they don't miss anything.
-    system.spawn("console", CONSOLE, Console { prompt: Some("keel"), keep: 1000 });
+    system.spawn("console", CONSOLE, Console { keep: 1000 });
+    system.spawn("terminal", TERMINAL, Terminal { prompt: "keel", console: CONSOLE });
     system.spawn("web", WEB, Web { port: 8080, pages: PAGES, console: CONSOLE });
     system.spawn("recorder", RECORDER, Recorder { dir: "recordings".into() });
     system.spawn("saver", SAVER, Saver { store: PathBuf::from("params.txt") });

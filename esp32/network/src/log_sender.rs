@@ -5,8 +5,9 @@ use std::time::Duration;
 
 use keel_core::prelude::*;
 use keel_esp32::watch::{self, Watch};
+use keel_secure::channel::random;
 
-use crate::{random, WifiUp};
+use crate::WifiUp;
 
 /// How long the reader may be stuck, before the log goes on without it.
 const PATIENCE: Duration = Duration::from_secs(2);
@@ -77,8 +78,9 @@ impl Component for LogSender {
                 }
                 LogSenderEvent::Online(_) if listening.is_none() => match self.listen() {
                     Ok(accept) => {
-                        board::name_threads(c"log_readers");
-                        listening = Some(ctx.source(accept, LogSenderEvent::Stopped));
+                        listening = Some(board::with_thread_name(c"log_readers", || {
+                            ctx.source(accept, LogSenderEvent::Stopped)
+                        }));
                     }
                     Err(error) => log!(ctx, WARN, "Can't listen: {error}"),
                 },
@@ -96,7 +98,8 @@ impl LogSender {
         let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, watch::PORT))?;
         let key = self.key;
         // The Wi-Fi is on by now, which makes it random.
-        let boot: String = random()[..8].iter().map(|byte| format!("{byte:02x}")).collect();
+        let random = || random().map_err(io::Error::other);
+        let boot: String = random()?[..8].iter().map(|byte| format!("{byte:02x}")).collect();
         Ok(move || loop {
             let (mut stream, _) = listener.accept()?;
             let timeouts = stream
@@ -105,7 +108,7 @@ impl LogSender {
             if timeouts.is_err() {
                 continue;
             }
-            if let Ok(watch) = Watch::accept(&mut stream, key, random(), &boot) {
+            if let Ok(watch) = Watch::accept(&mut stream, key, random()?, &boot) {
                 return Ok(LogSenderEvent::Connected(Reader { stream, watch }));
             }
         })

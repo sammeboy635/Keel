@@ -232,23 +232,23 @@ sequenceDiagram
 
 ## A whole program
 
-[`esp32/ping-pong`](../esp32/ping-pong/src/main.rs) has thirteen components on three worker threads. Four of them each have a source. Three wait for connections, and `lora_port` waits for its radio.
+[`esp32/ping-pong`](../esp32/ping-pong/src/main.rs) has fourteen components on three worker threads. Four of them each have a source. Three wait for connections, and `lora_port` waits for its radio.
 
 ```mermaid
 flowchart LR
     subgraph sources ["Sources, a thread each"]
         uploads["uploads<br>receives a new program"]
         readers["log_readers<br>waits for someone to read the log"]
-        consoles["console_server<br>waits for typed lines"]
+        consoles["console_port's<br>waits for lines from a computer"]
         radio["lora_radio<br>waits for the radio's pin"]
     end
 
-    subgraph components ["Thirteen components"]
+    subgraph components ["Fourteen components"]
         updater
         log_sender
-        console_server
+        console_port
         lora_port
-        others["saver<br>console<br>wifi<br>board<br>link<br>display<br>ponger<br>nav_pinger<br>radio_pinger"]
+        others["saver<br>console<br>wifi<br>board<br>radio_link<br>console_link<br>display<br>ponger<br>nav_pinger<br>radio_pinger"]
     end
 
     hub{{"<b>Hub</b><br>a thread: keel-hub"}}
@@ -256,13 +256,13 @@ flowchart LR
 
     uploads --> updater
     readers --> log_sender
-    consoles --> console_server
+    consoles --> console_port
     radio --> lora_port
     components <-- "wait here, and send<br>through here" --> hub
     hub <-- "run here, up to<br>three at a time" --> workers
 ```
 
-That's eight threads for keel, each with an 8 KB stack, besides the ones that ESP-IDF starts. `board threads` in the console lists them all, with how much of its stack each has used.
+That's eight threads for keel, each with an 8 KB stack, besides the ones that ESP-IDF starts. `board threads` in the console lists them all, with how much of its stack each has used. The one of `console_port` is called `pthread` there, because only code for the chip can name its threads.
 
 ## In the code
 

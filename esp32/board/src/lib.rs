@@ -8,7 +8,7 @@ use std::ptr;
 use esp_idf_svc::sys;
 use keel_core::prelude::*;
 
-pub use threads::name_threads;
+pub use threads::{name_threads, with_thread_name};
 use threads::{Thread, HEADER};
 
 const CORES: usize = 2;

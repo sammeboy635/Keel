@@ -8,11 +8,12 @@ use super::hub::Seat;
 use super::messages::Msg;
 use super::params::ParamSet;
 
-/// What arrives for a component.
+/// What arrives for a component. The large ones are in a box, because the channel sets aside room for 31 of
+/// these, each as big as the largest.
 pub(super) enum Mail<E> {
-    Event(E),
+    Event(Box<E>),
     /// Sets one of its params.
-    Set(ParamSet),
+    Set(Box<ParamSet>),
     /// This node wants to know which of its params aren't as they started.
     Ask(NodeId),
     Quit,
@@ -29,7 +30,7 @@ pub struct Address<E> {
 impl<E> Address<E> {
     /// `false` if the instance has stopped.
     pub fn send(&self, event: E) -> bool {
-        self.deliver(Mail::Event(event))
+        self.deliver(Mail::Event(Box::new(event)))
     }
 
     pub(super) fn deliver(&self, mail: Mail<E>) -> bool {

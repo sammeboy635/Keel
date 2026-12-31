@@ -15,6 +15,18 @@ pub fn name_threads(name: &'static CStr) {
     }
 }
 
+/// Names only the threads that `start` starts. For components, because the thread that runs one also runs
+/// others, and theirs shouldn't get the same name.
+pub fn with_thread_name<T>(name: &'static CStr, start: impl FnOnce() -> T) -> T {
+    let before = ThreadSpawnConfiguration::get().unwrap_or_default();
+    name_threads(name);
+    let started = start();
+    if let Err(error) = before.set() {
+        println!("Can't stop naming threads {name:?}: {error}");
+    }
+    started
+}
+
 pub(crate) struct Thread {
     name: String,
     /// `None` if it can run on either.

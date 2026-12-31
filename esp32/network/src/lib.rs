@@ -1,7 +1,6 @@
-//! Joins a Wi-Fi network, and lets the program be replaced, its log be read and its console be used
-//! over it.
+//! Joins a Wi-Fi network, and lets the program be replaced and its log be read over it.
 //!
-//! A program spawns [`Updater`], [`LogSender`], [`ConsoleServer`] and then [`Wifi`], which
+//! A program spawns [`Updater`], [`LogSender`] and then [`Wifi`], which
 //! comes last so that the others hear when it's up. `Updater` quits after an update, so the program
 //! has to restart the chip once `System::wait` returns.
 //!
@@ -9,22 +8,19 @@
 //! back on the network, or the chip returns to the old one. That also happens at the next restart
 //! if the new one has no updater.
 
-mod console_server;
 mod log_sender;
 mod updater;
 mod wifi;
 
 use esp_idf_svc::sys;
-use keel_esp32::Random;
 
-pub use console_server::ConsoleServer;
+pub use keel_esp32::CONSOLE_PORT;
 pub use log_sender::LogSender;
 pub use updater::Updater;
 pub use wifi::{Wifi, WifiUp};
 
-fn random() -> Random {
-    let mut random = Random::default();
-    // SAFETY: it writes exactly that many bytes. They are truly random while the Wi-Fi is on.
-    unsafe { sys::esp_fill_random(random.as_mut_ptr().cast(), random.len()) };
-    random
+/// Call it before anything uses the network, or that crashes the chip. It doesn't have to be connected yet.
+pub fn prepare() {
+    // SAFETY: it can be called at any time, and more than once.
+    sys::esp!(unsafe { sys::esp_netif_init() }).expect("enough memory when starting");
 }
