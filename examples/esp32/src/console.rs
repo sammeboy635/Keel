@@ -1,22 +1,19 @@
 //! `--console`: a keel program of its own, whose terminal is linked to the board's console.
 
-use std::thread;
-
 use keel_console::{Console, ConsoleAnswer, ConsoleLine, Terminal};
 use keel_core::prelude::*;
 use keel_esp32::CONSOLE_PORT;
 use keel_link::{forward, Link};
 use keel_secure::{SecureTcp, Side};
 
-use crate::log::{show_log, Screen};
-
-pub const PROMPT: &str = "keel";
+use crate::board_log::BoardLog;
 
 nodes! {
     CONSOLE,
     TERMINAL,
     LINK,
     BOARD_PORT,
+    BOARD_LOG,
 }
 
 /// Runs what's typed on the board, until `quit`.
@@ -26,17 +23,18 @@ pub fn run_console(board: &str, key: String) -> Result<(), String> {
         port: BOARD_PORT,
         forward: vec![forward::<ConsoleLine>().from(TERMINAL), forward::<ConsoleAnswer>()],
     };
-    let (log_of, log_key) = (board.to_string(), key.clone());
+    // Prints both this program's own log and the board's.
+    let console = Console { keep: 0 }.with(|params| params.level = Severity::HI);
+    let board_log = BoardLog { board: board.to_string(), key: key.clone() };
     println!("'quit' leaves the board running, and 'restart' restarts it. Only lines from HI up are shown.");
 
     let mut system = System::new(Clock::os());
-    // Prints this program's own log, which says whether it's connected.
-    system.spawn("console", CONSOLE, Console { keep: 0 });
-    system.spawn("terminal", TERMINAL, Terminal { prompt: PROMPT, console: LINK });
+    system.spawn("console", CONSOLE, console);
+    system.spawn("terminal", TERMINAL, Terminal { prompt: "keel", console: LINK });
     system.spawn("link", LINK, link);
     system.spawn("board_port", BOARD_PORT, SecureTcp { to: LINK, key, side });
+    system.spawn("board_log", BOARD_LOG, board_log);
 
-    thread::spawn(move || show_log(&log_of, &log_key, Screen::Console));
     system.wait();
     system.shutdown();
     Ok(())

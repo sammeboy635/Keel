@@ -12,8 +12,8 @@
 //! This part runs on your computer. The programs for the chip are in `esp32`, a workspace of its
 //! own because it needs another compiler, so this runs `cargo` there.
 
+mod board_log;
 mod console;
-mod log;
 mod program;
 
 use std::env;
@@ -24,15 +24,22 @@ use std::path::Path;
 use std::process;
 use std::time::Duration;
 
-use keel_core::commands::{commands, read_args};
+use keel_console::Console;
+use keel_core::commands::read_args;
+use keel_core::prelude::*;
 use keel_esp32::secrets::Secrets;
 
+use crate::board_log::BoardLog;
 use crate::console::run_console;
-use crate::log::{show_log, Screen};
 
 const PROJECT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../esp32");
 /// For `--to`, instead of an address.
 const USB: &str = "usb";
+
+nodes! {
+    CONSOLE,
+    BOARD_LOG,
+}
 
 commands! {
     enum ToolCmd {
@@ -58,11 +65,25 @@ fn start(args: Vec<String>) -> Result<(), String> {
         ToolCmd::Bin { program, to } if to == USB => program::run_over_usb(&program, for_cargo),
         ToolCmd::Bin { program, to } => {
             program::update(&to, &program, for_cargo, &key)?;
-            show_log(&to, &key, Screen::Log)
+            show_log(to, key);
+            Ok(())
         }
-        ToolCmd::Log { board } => show_log(&board, &key, Screen::Log),
+        ToolCmd::Log { board } => {
+            show_log(board, key);
+            Ok(())
+        }
         ToolCmd::Console { board } => run_console(&board, key),
     }
+}
+
+/// Shows the board's log until Ctrl+C.
+fn show_log(board: String, key: String) {
+    let console = Console { keep: 0 }.with(|params| params.level = Severity::DIAG);
+    let mut system = System::new(Clock::os());
+    system.spawn("console", CONSOLE, console);
+    system.spawn("board_log", BOARD_LOG, BoardLog { board, key });
+    system.wait();
+    system.shutdown();
 }
 
 /// Also finds out now if something is wrong with the file, not when the program starts on the board.

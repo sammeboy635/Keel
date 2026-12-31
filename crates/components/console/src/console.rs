@@ -11,7 +11,12 @@ use keel_support::history::History;
 use keel_support::instances::{Instance, Instances};
 use keel_support::latest::LatestTlm;
 
+use crate::screen;
 use crate::typist::{Answer, ConsoleAnswer, ConsoleLine};
+
+/// The name of a log line that already says when it was logged, how severe it is and by whom, because it's
+/// from another program's log: `ctx.bus.log_as(COMPLETE, severity, line)`. It's printed as it is.
+pub const COMPLETE: &str = "Complete";
 
 /// How to type each line that isn't an instance's own command, and what it does.
 pub const BUILT_IN: &[(&str, &str)] = &[
@@ -345,10 +350,10 @@ impl State {
     }
 
     fn print(&self, item: &Msg, params: &ConsoleParams) {
-        println!("{}", self.text(item));
+        screen::print(&self.text(item));
         if params.wire {
             let (size, bytes) = (item.payload.len(), hex(&item.payload));
-            println!("{:>15} {size}B {bytes}", "proto");
+            screen::print(&format!("{:>15} {size}B {bytes}", "proto"));
         }
     }
 
@@ -361,6 +366,7 @@ impl State {
             }
             To::Tlm => ("TLM", fields()),
             To::Log => match item.decode::<LogPacket>() {
+                Some(line) if line.name == COMPLETE => return line.message,
                 Some(line) => (line.severity.name(), line.message),
                 None => ("LOG", fields()),
             },

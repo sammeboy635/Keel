@@ -1,9 +1,10 @@
-use std::io::{self, Write};
+use std::io;
 use std::sync::mpsc::Receiver;
 use std::thread;
 
 use keel_core::prelude::*;
 
+use crate::screen;
 use crate::typist::{typed, wait, Answer, ConsoleAnswer, Typed, Typist};
 
 events! {
@@ -63,14 +64,15 @@ fn read_lines(prompt: &'static str) -> impl FnMut() -> io::Result<TerminalEvent>
         if let Some(answer) = asked.take() {
             match wait(&answer) {
                 Ok(text) if text.is_empty() => {}
-                Ok(text) => println!("{text}"),
-                Err(error) => println!("{error}"),
+                Ok(text) => screen::print(&text),
+                Err(error) => screen::print(&error.to_string()),
             }
         }
-        print!("{prompt}> ");
-        let _ = io::stdout().flush();
+        screen::show_prompt(prompt);
         let mut line = String::new();
-        let is_end = io::stdin().read_line(&mut line)? == 0;
+        let size = io::stdin().read_line(&mut line);
+        screen::hide_prompt();
+        let is_end = size? == 0;
         let line = line.trim();
         if is_end || matches!(line, "quit" | "exit") {
             is_stopping = true;
