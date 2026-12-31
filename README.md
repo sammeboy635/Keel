@@ -133,7 +133,7 @@ cargo run -p keel-demo    # then open http://127.0.0.1:8080
 | `tlm!(ctx, sent += 1, last_ping = count)` | change telemetry; for more than `=` or `+=`, there's `ctx.tlm.update` |
 | `send!(ctx, id, message)` | send a message to a node, or to all of them with `ALL_NODES` |
 
-To start one instance with other params than the defaults, say so where it's spawned: `Serial { to: IMU }.with(|params| params.baud = 921_600)`. `param reset` goes back to that.
+To start one instance with other params than the defaults, say so where it's spawned: `Serial { to: IMU }.with(|params| params.baud = 921_600)`. `param reset` goes back to that. With a [saver](crates/components/saver), a param set from the console keeps its value across restarts, whatever the code says, until it's reset.
 
 What a component lists in `events!` decides what it's sent:
 

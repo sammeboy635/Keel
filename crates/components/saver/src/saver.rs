@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::io;
 
-use keel_core::params::ParamChange;
+use keel_core::params::{ParamChange, ParamInfo};
 use keel_core::prelude::*;
 
 use crate::store::Store;
@@ -15,6 +15,7 @@ telemetry! {
 commands! {
     pub enum SaverCmd {
         1 Clear => "Forget every saved value; running values stay until restart",
+        2 Show => "List every saved value",
     }
 }
 
@@ -28,8 +29,10 @@ events! {
     }
 }
 
-/// Keeps params across restarts, as text with a line such as `imu.baud = 115200` for each one that was
-/// ever set. With `store: PathBuf::from("params.txt")`, that's where the text goes.
+/// Keeps params across restarts, as text with a line such as `imu.baud = 115200` for each one that
+/// isn't as it starts in the code. With `store: PathBuf::from("params.txt")`, that's where the text goes.
+///
+/// A saved value always wins over the code's, until `param reset` forgets it.
 ///
 /// The log's on/off switches aren't saved, so a restart always brings the console back.
 pub struct Saver<S> {
@@ -53,30 +56,47 @@ impl<S: Store> Component for Saver<S> {
             }
         };
         tlm!(ctx, saved = values.len() as u32);
-        let mut instances = Vec::new();
+        let mut instances: Vec<Handle> = Vec::new();
 
         while let Some(event) = ctx.next().await {
             match event {
                 SaverEvent::Instance(handle) => {
                     restore(&handle, &values, &ctx);
-                    instances.push(handle.name);
+                    instances.push(handle);
                     continue;
                 }
                 SaverEvent::Changed(change) => {
                     // One sent to a single node only answers its `ParamAsk`.
-                    let is_new = change.to == To::Node(ALL_NODES);
-                    if !is_new || !instances.contains(&change.source) {
+                    if change.to != To::Node(ALL_NODES) {
                         continue;
                     }
+                    let sender = instances.iter().find(|handle| handle.name == change.source);
+                    let Some(handle) = sender else { continue };
+                    let is_start = |param: &ParamInfo| {
+                        param.name == change.name && param.default.to_string() == change.value
+                    };
+                    let back_to_start = handle.params.iter().any(is_start);
                     let path = format!("{}.{}", change.source, change.name);
-                    let value = change.contents.value;
+                    let value = (!back_to_start).then_some(change.contents.value);
                     // Restored values come back here too, and are already saved.
-                    if values.get(&path) == Some(&value) {
+                    if values.get(&path) == value.as_ref() {
                         continue;
                     }
-                    values.insert(path, value);
+                    match value {
+                        Some(value) => values.insert(path, value),
+                        None => values.remove(&path),
+                    };
                 }
                 SaverEvent::Cmd(SaverCmd::Clear) => values.clear(),
+                SaverEvent::Cmd(SaverCmd::Show) => {
+                    if values.is_empty() {
+                        log!(ctx, HI, "Nothing is saved");
+                    }
+                    for (path, value) in &values {
+                        log!(ctx, HI, "{path} = {value}");
+                    }
+                    continue;
+                }
             }
             match self.store.save(&write(&values)) {
                 Ok(()) => tlm!(ctx, saved = values.len() as u32),
