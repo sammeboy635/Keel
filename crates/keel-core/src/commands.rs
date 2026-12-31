@@ -2,11 +2,13 @@
 //!
 //! Components declare commands with `commands!`, and list them in `events!`. Each is an ordinary message:
 //! `Handle::command` turns words such as `send 5` into a `PingerCmd::Send { count: 5 }` and sends that.
+//!
+//! A program can declare its own arguments the same way: see `read_args`.
 
 use std::str::FromStr;
 
 use super::error::Rejected;
-use super::messages::Packed;
+use super::messages::{Contents, Packed};
 use super::proto_wire::Wire;
 use super::schema::{Read, Schema};
 
@@ -102,6 +104,78 @@ pub fn pack(commands: &[CommandMeta], code: u32, args: &[Wire]) -> Packed {
 pub fn unpack<'a>(commands: &[CommandMeta], packed: &'a Packed) -> Option<(u32, Read<'a>)> {
     let command = commands.iter().find(|command| command.schema == packed.schema)?;
     Some((command.code, packed.schema.read(&packed.payload).ok()?))
+}
+
+/// Reads a program's own arguments, without its name, as one of the commands in `C`:
+///
+/// ```
+/// use keel_core::commands::read_args;
+/// use keel_core::prelude::*;
+///
+/// commands! {
+///     pub enum ToolCmd {
+///         1 Copy { file: String, times: u32 = 1 } => "Copy a file",
+///         2 List => "Show the files",
+///     }
+/// }
+///
+/// let args = ["--copy", "notes.txt", "--times", "3"].map(String::from);
+/// let command: ToolCmd = read_args(&args).unwrap();
+/// assert_eq!(command, ToolCmd::Copy { file: "notes.txt".to_string(), times: 3 });
+/// ```
+///
+/// The first is the command. The others are its arguments, in the order declared. Each can have its name
+/// before it, as `--times` here. If that's not what they are, the error lists the commands.
+pub fn read_args<C: Contents>(args: &[String]) -> Result<C, Rejected> {
+    let command = find_command(C::COMMANDS, args)
+        .and_then(|command| (command.parse)(&values(command, &args[1..])?))
+        .map_err(|error| Rejected(format!("{error}\n\n{}", list_options(C::COMMANDS))))?;
+    Ok(C::unpack(&command).expect("made by one of its own commands"))
+}
+
+fn find_command<'a>(
+    commands: &'a [CommandMeta],
+    args: &[String],
+) -> Result<&'a CommandMeta, Rejected> {
+    let first = args.first().ok_or(Rejected("Missing command".to_string()))?;
+    let name = first.strip_prefix("--");
+    let command = commands.iter().find(|command| Some(command.cli_name().as_str()) == name);
+    command.ok_or(Rejected(format!("Unknown command: {first}")))
+}
+
+/// Only the values in `args`, without the names before them.
+fn values<'a>(command: &CommandMeta, args: &'a [String]) -> Result<Vec<&'a str>, Rejected> {
+    let mut values = Vec::new();
+    let mut words = args.iter();
+    while let Some(word) = words.next() {
+        let Some(name) = word.strip_prefix("--") else {
+            values.push(word.as_str());
+            continue;
+        };
+        let expected = command.args.get(values.len()).map(|arg| arg.name);
+        if expected != Some(name) {
+            return Err(Rejected(format!("Unexpected argument: {word}")));
+        }
+        let value = words.next().ok_or(Rejected(format!("{word} needs a value")))?;
+        values.push(value);
+    }
+    Ok(values)
+}
+
+/// For example `--copy <file> [--times <times>]`, and below it what that does, for each command.
+fn list_options(commands: &[CommandMeta]) -> String {
+    let mut lines = Vec::new();
+    for command in commands {
+        let mut usage = format!("--{}", command.cli_name());
+        for ArgMeta { name, default, .. } in command.args {
+            usage += &match *default {
+                "" => format!(" <{name}>"),
+                _ => format!(" [--{name} <{name}>]"),
+            };
+        }
+        lines.push(format!("{usage}\n    {}", command.doc));
+    }
+    lines.join("\n")
 }
 
 /// Declare a component's operator commands in one place, one line per command:

@@ -14,6 +14,7 @@ mod wifi;
 
 use esp_idf_svc::sys;
 
+pub use keel_esp32::secrets::Secrets;
 pub use keel_esp32::CONSOLE_PORT;
 pub use log_sender::LogSender;
 pub use updater::Updater;

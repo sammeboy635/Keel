@@ -24,14 +24,8 @@ use keel_console::{Console, ConsoleAnswer, ConsoleLine};
 use keel_core::prelude::*;
 use keel_link::{forward, Link};
 use keel_secure::{SecureTcp, Side};
-use network::{LogSender, Updater, Wifi};
+use network::{LogSender, Secrets, Updater, Wifi};
 use results::Results;
-
-// From `esp32/secrets.txt`, when the program is built.
-const WIFI_NAME: &str = env!("WIFI_NAME");
-const WIFI_PASSWORD: &str = env!("WIFI_PASSWORD");
-/// Whoever has this can update the program, read its log and use its console.
-const UPDATE_KEY: &str = env!("UPDATE_KEY");
 
 nodes! {
     CONSOLE,
@@ -47,13 +41,15 @@ fn main() {
     // Must come first, or parts of ESP-IDF that Rust needs can be left out.
     sys::link_patches();
     network::prepare();
+    // Becomes part of the program when it's built.
+    let secrets = Secrets::read(include_str!("../../secrets.txt")).expect("filled in");
     let peripherals = Peripherals::take().expect("taken only here");
     let settings = EspDefaultNvsPartition::take().expect("taken only here");
     let wifi = Wifi {
         modem: peripherals.modem,
         settings,
-        name: WIFI_NAME,
-        password: WIFI_PASSWORD,
+        name: secrets.wifi_name,
+        password: secrets.wifi_password,
     };
     // Lets `--console` on a computer type into this console.
     let console_link = Link {
@@ -62,7 +58,7 @@ fn main() {
     };
     let console_port = SecureTcp {
         to: CONSOLE_LINK,
-        key: UPDATE_KEY.to_string(),
+        key: secrets.update_key.to_string(),
         side: Side::Listen { port: network::CONSOLE_PORT },
     };
     let lines = measure();
@@ -75,8 +71,8 @@ fn main() {
     // Those that listen to everything come first, so they don't miss anything.
     // Prints the log over USB. It keeps no old lines, to save memory.
     system.spawn("console", CONSOLE, Console { keep: 0 });
-    system.spawn("log_sender", LOG_SENDER, LogSender { key: UPDATE_KEY });
-    system.spawn("updater", UPDATER, Updater { key: UPDATE_KEY });
+    system.spawn("log_sender", LOG_SENDER, LogSender { key: secrets.update_key });
+    system.spawn("updater", UPDATER, Updater { key: secrets.update_key });
     system.spawn("console_link", CONSOLE_LINK, console_link);
     system.spawn("console_port", CONSOLE_PORT, console_port);
     system.spawn("results", RESULTS, Results { lines });

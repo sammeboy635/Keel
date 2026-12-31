@@ -23,13 +23,7 @@ use keel_ping_pong::ponger::Ponger;
 use keel_saver::Saver;
 use keel_secure::{SecureTcp, Side};
 use lora::{AmplifierPins, HeltecV4, Lora};
-use network::{LogSender, Updater, Wifi};
-
-// From `esp32/secrets.txt`, when the program is built.
-const WIFI_NAME: &str = env!("WIFI_NAME");
-const WIFI_PASSWORD: &str = env!("WIFI_PASSWORD");
-/// Whoever has this can update the program, read its log and use its console.
-const UPDATE_KEY: &str = env!("UPDATE_KEY");
+use network::{LogSender, Secrets, Updater, Wifi};
 
 nodes! {
     PONGER,
@@ -52,6 +46,8 @@ fn main() {
     // Must come first, or parts of ESP-IDF that Rust needs can be left out.
     sys::link_patches();
     network::prepare();
+    // Becomes part of the program when it's built.
+    let secrets = Secrets::read(include_str!("../../secrets.txt")).expect("filled in");
     let peripherals = Peripherals::take().expect("taken only here");
     // The part of the flash for settings. Params are kept there, and what Wi-Fi remembers.
     let settings = EspDefaultNvsPartition::take().expect("taken only here");
@@ -109,14 +105,14 @@ fn main() {
     };
     let console_port = SecureTcp {
         to: CONSOLE_LINK,
-        key: UPDATE_KEY.to_string(),
+        key: secrets.update_key.to_string(),
         side: Side::Listen { port: network::CONSOLE_PORT },
     };
     let wifi = Wifi {
         modem: peripherals.modem,
         settings: settings.clone(),
-        name: WIFI_NAME,
-        password: WIFI_PASSWORD,
+        name: secrets.wifi_name,
+        password: secrets.wifi_password,
     };
     let free_before = free_bytes();
     name_threads(c"keel-hub");
@@ -130,8 +126,8 @@ fn main() {
     system.spawn("console", CONSOLE, Console { keep: 0 });
     system.spawn("saver", SAVER, Saver { store: Flash { partition: settings } });
     system.spawn("display", DISPLAY, Display { pins: screen, lines });
-    system.spawn("log_sender", LOG_SENDER, LogSender { key: UPDATE_KEY });
-    system.spawn("updater", UPDATER, Updater { key: UPDATE_KEY });
+    system.spawn("log_sender", LOG_SENDER, LogSender { key: secrets.update_key });
+    system.spawn("updater", UPDATER, Updater { key: secrets.update_key });
     system.spawn("console_link", CONSOLE_LINK, console_link);
     system.spawn("console_port", CONSOLE_PORT, console_port);
     // After those that wait for it, so that they hear when it's up.

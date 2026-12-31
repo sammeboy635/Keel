@@ -121,7 +121,7 @@ cargo run -p keel-demo    # then open http://127.0.0.1:8080
 |---|---|
 | `params!` | settings with a default, and a range or a list of choices, that can be changed while running |
 | `telemetry!` | the component's current state, readable from anywhere; a value can also write a log line when it changes |
-| `commands!` | what an operator or another component can tell it to do, with parsing and help |
+| `commands!` | what an operator or another component can tell it to do, with parsing and help. Also a program's own arguments, with `read_args` |
 | `events!` | everything its loop reacts to |
 | `messages!` | what components send each other, as proto3 |
 | `nodes!` | the program's node IDs, numbered from 1 |

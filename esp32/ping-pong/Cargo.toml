@@ -31,4 +31,3 @@ network.workspace = true
 
 [build-dependencies]
 embuild.workspace = true
-keel-esp32.workspace = true
