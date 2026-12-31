@@ -124,6 +124,7 @@ cargo run -p keel-demo    # then open http://127.0.0.1:8080
 | `commands!` | what an operator or another component can tell it to do, with parsing and help. Also a program's own arguments, with `read_args` |
 | `events!` | everything its loop reacts to |
 | `messages!` | what components send each other, as proto3 |
+| `settings!` | what the program must be told before it starts, such as a Wi-Fi password: from a text file, never shown, and an error if one is missing |
 | `nodes!` | the program's node IDs, numbered from 1 |
 | `field_type!` | your own type for a field, such as `Meters(f64)`, sent as the type inside |
 

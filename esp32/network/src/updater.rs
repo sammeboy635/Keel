@@ -31,7 +31,7 @@ events! {
 
 /// Replaces the program with one that's sent to it by someone who has the key.
 pub struct Updater {
-    pub key: &'static str,
+    pub key: String,
 }
 
 impl Component for Updater {
@@ -47,7 +47,7 @@ impl Component for Updater {
                     Ok(listener) => {
                         log!(ctx, HI, "Ready for updates on port {}", upload::PORT);
                         keep_program(&ctx);
-                        let uploads = Uploads { listener, key: self.key, bus: ctx.bus.clone() };
+                        let uploads = Uploads { listener, key: self.key.clone(), bus: ctx.bus.clone() };
                         let receive = move || uploads.next().map(UpdaterEvent::Received);
                         listening = Some(board::with_thread_name(c"uploads", || {
                             ctx.source(receive, UpdaterEvent::Stopped)
@@ -101,7 +101,7 @@ fn go_back_if_new(ctx: &Context<Updater>) {
 /// Receives programs, one at a time. It waits for the network a lot, so it runs as a source.
 struct Uploads {
     listener: TcpListener,
-    key: &'static str,
+    key: String,
     bus: Bus,
 }
 
@@ -121,7 +121,7 @@ impl Uploads {
     fn receive(&self, stream: &mut TcpStream) -> Result<(), String> {
         stream.set_read_timeout(Some(PATIENCE)).map_err(|e| e.to_string())?;
         stream.set_write_timeout(Some(PATIENCE)).map_err(|e| e.to_string())?;
-        let offer = Offer::read(stream, self.key, random()?)?;
+        let offer = Offer::read(stream, &self.key, random()?)?;
         log!(self, HI, "Receiving {} bytes", offer.size);
 
         // Erases that much, and fails if it doesn't fit.

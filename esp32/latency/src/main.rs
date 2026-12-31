@@ -58,7 +58,7 @@ fn main() {
     };
     let console_port = SecureTcp {
         to: CONSOLE_LINK,
-        key: secrets.update_key.to_string(),
+        key: secrets.update_key.clone(),
         side: Side::Listen { port: network::CONSOLE_PORT },
     };
     let lines = measure();
@@ -71,7 +71,7 @@ fn main() {
     // Those that listen to everything come first, so they don't miss anything.
     // Prints the log over USB. It keeps no old lines, to save memory.
     system.spawn("console", CONSOLE, Console { keep: 0 });
-    system.spawn("log_sender", LOG_SENDER, LogSender { key: secrets.update_key });
+    system.spawn("log_sender", LOG_SENDER, LogSender { key: secrets.update_key.clone() });
     system.spawn("updater", UPDATER, Updater { key: secrets.update_key });
     system.spawn("console_link", CONSOLE_LINK, console_link);
     system.spawn("console_port", CONSOLE_PORT, console_port);

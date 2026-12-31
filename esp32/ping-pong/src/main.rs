@@ -105,7 +105,7 @@ fn main() {
     };
     let console_port = SecureTcp {
         to: CONSOLE_LINK,
-        key: secrets.update_key.to_string(),
+        key: secrets.update_key.clone(),
         side: Side::Listen { port: network::CONSOLE_PORT },
     };
     let wifi = Wifi {
@@ -126,7 +126,7 @@ fn main() {
     system.spawn("console", CONSOLE, Console { keep: 0 });
     system.spawn("saver", SAVER, Saver { store: Flash { partition: settings } });
     system.spawn("display", DISPLAY, Display { pins: screen, lines });
-    system.spawn("log_sender", LOG_SENDER, LogSender { key: secrets.update_key });
+    system.spawn("log_sender", LOG_SENDER, LogSender { key: secrets.update_key.clone() });
     system.spawn("updater", UPDATER, Updater { key: secrets.update_key });
     system.spawn("console_link", CONSOLE_LINK, console_link);
     system.spawn("console_port", CONSOLE_PORT, console_port);

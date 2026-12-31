@@ -104,6 +104,7 @@
 //! | [`commands!`] | what an operator can tell it to do |
 //! | [`events!`] | everything its loop reacts to |
 //! | [`messages!`] | what components send each other |
+//! | [`settings!`] | what the program must be told before it starts |
 //!
 //! Start with [`System`](system::System), [`Component`](system::Component) and
 //! [`Context`](context::Context). `use keel_core::prelude::*;` imports what a component normally needs.
@@ -126,6 +127,7 @@ pub mod prelude;
 pub mod proto_wire;
 pub mod schema;
 pub mod sequence;
+pub mod settings;
 pub mod system;
 pub mod timer;
 pub mod tlm;

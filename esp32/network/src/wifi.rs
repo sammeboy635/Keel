@@ -29,9 +29,9 @@ pub struct Wifi {
     pub modem: Modem<'static>,
     /// Where the radio's calibration is kept.
     pub settings: EspDefaultNvsPartition,
-    pub name: &'static str,
+    pub name: String,
     /// Empty for an open network.
-    pub password: &'static str,
+    pub password: String,
 }
 
 fn start(
@@ -59,7 +59,7 @@ impl Component for Wifi {
     type Tlm = WifiTlm;
 
     async fn run(self, mut ctx: Context<Self>) {
-        let mut wifi = match start(self.modem, self.settings, self.name, self.password) {
+        let mut wifi = match start(self.modem, self.settings, &self.name, &self.password) {
             Ok(wifi) => wifi,
             Err(error) => return log!(ctx, WARN, "Can't start: {error}"),
         };

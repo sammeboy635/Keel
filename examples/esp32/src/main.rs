@@ -70,7 +70,8 @@ fn update_key() -> Result<String, String> {
     let text = fs::read_to_string(Path::new(PROJECT).join("secrets.txt")).map_err(|error| {
         format!("can't read secrets.txt: {error}. Fill in a copy of esp32/secrets.example.txt")
     })?;
-    Ok(Secrets::read(&text)?.update_key.to_string())
+    let secrets = Secrets::read(&text).map_err(|error| format!("in secrets.txt:\n{error}"))?;
+    Ok(secrets.update_key)
 }
 
 /// Connects to one of the board's ports. `patience` is how long the board may be silent.

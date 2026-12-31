@@ -24,5 +24,6 @@ pub use super::events::events;
 pub use super::messages::{messages, Msg, To};
 pub use super::params::params;
 pub use super::schema::field_type;
+pub use super::settings::settings;
 pub use super::sequence::timetable;
 pub use super::tlm::telemetry;

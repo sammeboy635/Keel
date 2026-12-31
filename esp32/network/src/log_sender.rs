@@ -40,7 +40,7 @@ impl Reader {
 
 /// Sends the log to one reader at a time, the last to connect.
 pub struct LogSender {
-    pub key: &'static str,
+    pub key: String,
 }
 
 impl Component for LogSender {
@@ -96,7 +96,7 @@ impl LogSender {
     /// it can't hold up the log.
     fn listen(&self) -> io::Result<impl FnMut() -> io::Result<LogSenderEvent> + Send + 'static> {
         let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, watch::PORT))?;
-        let key = self.key;
+        let key = self.key.clone();
         // The Wi-Fi is on by now, which makes it random.
         let random = || random().map_err(io::Error::other);
         let boot: String = random()?[..8].iter().map(|byte| format!("{byte:02x}")).collect();
@@ -108,7 +108,7 @@ impl LogSender {
             if timeouts.is_err() {
                 continue;
             }
-            if let Ok(watch) = Watch::accept(&mut stream, key, random()?, &boot) {
+            if let Ok(watch) = Watch::accept(&mut stream, &key, random()?, &boot) {
                 return Ok(LogSenderEvent::Connected(Reader { stream, watch }));
             }
         })
