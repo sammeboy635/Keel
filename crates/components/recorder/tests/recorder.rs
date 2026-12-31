@@ -5,18 +5,24 @@ use std::time::Duration;
 
 use keel_core::prelude::*;
 use keel_ping_pong::messages::{PingMsg, PongMsg};
-use keel_ping_pong::pinger::{Pinger, PingerCmd, PingerEvent, PingerParams};
+use keel_ping_pong::pinger::{Pinger, PingerCmd};
 use keel_ping_pong::ponger::{Ponger, PongerCmd};
 use keel_recorder::{Recorder, RecorderCmd};
 use keel_saver::Saver;
 use keel_testing::Operator;
 
+events! {
+    enum LastWordsEvent {
+        Heard(Msg) to self,
+    }
+}
+
 /// Logs a line while shutting down.
 struct LastWords;
 
 impl Component for LastWords {
-    type Event = PingerEvent;
-    type Params = PingerParams;
+    type Event = LastWordsEvent;
+    type Params = ();
     type Tlm = ();
 
     async fn run(self, mut ctx: Context<Self>) {
@@ -51,7 +57,8 @@ fn read(file: &[u8]) -> Vec<(String, Vec<u8>)> {
 fn records_messages_tlm_and_log_until_the_end() {
     let dir = std::env::temp_dir().join(format!("keel-recorder-{}", std::process::id()));
     let mut system = System::new(Clock::os());
-    let recorder = system.spawn("recorder", 4, Recorder { dir: dir.clone() });
+    let record = vec![subscribe::<Msg>()];
+    let recorder = system.spawn("recorder", 4, Recorder { dir: dir.clone(), record });
     system.send(recorder.id, RecorderCmd::Start);
     let ponger = system.spawn("ponger", 1, Ponger);
     let pinger = system.spawn("pinger", 2, Pinger { ponger: ponger.id });
@@ -72,9 +79,9 @@ fn records_messages_tlm_and_log_until_the_end() {
     assert_eq!(on("/pinger/PingMsg").len(), 1);
     assert_eq!(PingMsg::decode(on("/pinger/PingMsg")[0]).unwrap().count, 41);
     assert_eq!(PongMsg::decode(on("/ponger/PongMsg")[0]).unwrap().count, 42);
-    // sent, received, last_pong; the others are 0, so they aren't sent.
+    // sent, received, last_pong, then how long it took; the others are 0, so they aren't sent.
     let last = on("/pinger/tlm").last().unwrap().to_vec();
-    assert_eq!(last, [0x18, 1, 0x28, 1, 0x30, 42]);
+    assert!(last.starts_with(&[0x18, 1, 0x28, 1, 0x30, 42]));
     let log: Vec<LogPacket> = messages
         .iter()
         .filter(|(topic, _)| topic.ends_with("/log"))
@@ -94,7 +101,8 @@ fn ponger_starts(enabled: bool, during: impl Fn(&dyn Fn(&str))) -> Vec<usize> {
     fs::write(&params, format!("recorder.enabled = {enabled}\n")).unwrap();
     let mut system = System::new(Clock::os());
     let operator = Operator::spawn(&mut system);
-    system.spawn("recorder", 3, Recorder { dir: dir.join("files") });
+    let record = vec![subscribe::<Msg>()];
+    system.spawn("recorder", 3, Recorder { dir: dir.join("files"), record });
     system.spawn("saver", 2, Saver { store: params });
     system.spawn("ponger", 1, Ponger);
     during(&|line| {

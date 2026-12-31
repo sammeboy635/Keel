@@ -3,7 +3,7 @@ name = "network"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.85"
-description = "Wi-Fi, and updates, the log and a console over it, as keel components"
+description = "Wi-Fi, and updates over it, as keel components"
 license-file = "../../LICENSE"
 publish = false
 

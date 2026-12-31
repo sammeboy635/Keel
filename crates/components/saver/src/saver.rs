@@ -67,7 +67,7 @@ impl<S: Store> Component for Saver<S> {
                 }
                 SaverEvent::Changed(change) => {
                     // One sent to a single node only answers its `ParamAsk`.
-                    if change.to != To::Node(ALL_NODES) {
+                    if change.dst != ALL_NODES {
                         continue;
                     }
                     let sender = instances.iter().find(|handle| handle.name == change.source);

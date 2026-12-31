@@ -10,3 +10,4 @@ publish = false
 [dependencies]
 keel-core = { path = "../../keel-core" }
 keel-stream = { path = "../stream" }
+keel-support = { path = "../../support" }

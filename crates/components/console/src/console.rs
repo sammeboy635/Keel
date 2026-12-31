@@ -14,10 +14,6 @@ use keel_support::latest::LatestTlm;
 use crate::screen;
 use crate::typist::{Answer, ConsoleAnswer, ConsoleLine};
 
-/// The name of a log line that already says when it was logged, how severe it is and by whom, because it's
-/// from another program's log: `ctx.bus.log_as(COMPLETE, severity, line)`. It's printed as it is.
-pub const COMPLETE: &str = "Complete";
-
 /// How to type each line that isn't an instance's own command, and what it does.
 pub const BUILT_IN: &[(&str, &str)] = &[
     ("param list", "List every instance's params"),
@@ -307,11 +303,11 @@ impl State {
     }
 
     fn involves(&self, item: &Msg, name: &str) -> bool {
-        let received = match item.to {
+        let received = match item.dst {
+            _ if item.is_log() || item.is_tlm() => false,
             // A broadcast reached every node.
-            To::Node(ALL_NODES) => self.instances.find(name).is_some(),
-            To::Node(dst) => self.instances.node_name(dst) == name,
-            To::Log | To::Tlm => false,
+            ALL_NODES => self.instances.find(name).is_some(),
+            dst => self.instances.node_name(dst) == name,
         };
         received || item.source == name
     }
@@ -324,9 +320,8 @@ impl State {
         if item.schema == ConsoleAnswer::SCHEMA {
             return;
         }
-        match item.to {
-            To::Node(_) | To::Log => {}
-            To::Tlm => return self.tlm.add(item),
+        if item.is_tlm() {
+            return self.tlm.add(item);
         }
         if self.prints(&item, params) {
             self.print(&item, params);
@@ -335,10 +330,9 @@ impl State {
     }
 
     fn prints(&self, item: &Msg, params: &ConsoleParams) -> bool {
-        let wanted = match item.to {
-            To::Node(_) => params.messages,
-            To::Log => item.decode::<LogPacket>().is_some_and(|p| p.severity >= params.level),
-            To::Tlm => true,
+        let wanted = match item.decode::<LogPacket>() {
+            Some(line) => line.severity >= params.level,
+            None => params.messages || item.is_tlm(),
         };
         wanted && params.print && !self.muted.iter().any(|name| *name == item.source)
     }
@@ -359,19 +353,15 @@ impl State {
 
     fn text(&self, item: &Msg) -> String {
         let fields = || item.schema.format(&item.payload);
-        let (tag, text) = match item.to {
-            To::Node(dst) => {
-                let (dst, name) = (self.instances.node_name(dst), item.schema.name);
+        let (tag, text) = match item.decode::<LogPacket>() {
+            Some(line) => (line.severity.name(), line.message),
+            None if item.is_tlm() => ("TLM", fields()),
+            None => {
+                let (dst, name) = (self.instances.node_name(item.dst), item.schema.name);
                 ("MSG", format!("-> {dst} {name}  {}", fields()))
             }
-            To::Tlm => ("TLM", fields()),
-            To::Log => match item.decode::<LogPacket>() {
-                Some(line) if line.name == COMPLETE => return line.message,
-                Some(line) => (line.severity.name(), line.message),
-                None => ("LOG", fields()),
-            },
         };
-        let (time, source) = (item.at.as_secs_f64(), item.source);
+        let (time, source) = (item.at.as_secs_f64(), &item.source);
         format!("{time:>9.3} {tag:<5} {source:<12} {text}")
     }
 }
@@ -382,7 +372,6 @@ mod tests {
 
     use super::*;
     use keel_core::hub::Hub;
-    use keel_core::bus::Hears;
     use keel_core::messages::Packed;
     use keel_core::schema::Value;
     use keel_core::tlm::Tlm;
@@ -422,10 +411,10 @@ mod tests {
     fn after(send: impl FnOnce(&dyn Fn(&'static str) -> Bus)) -> State {
         let hub = Hub::new(Clock::os());
         for id in [1, 2] {
-            hub.listen(Hears::To(id), |_| true);
+            hub.listen(id, &ALL_NODES, |_| true);
         }
         let (tx, recorded) = mpsc::channel();
-        hub.listen(Hears::All, move |item| tx.send(item.clone()).is_ok());
+        hub.listen(ALL_NODES, &subscribe::<Msg>(), move |item| tx.send(item.clone()).is_ok());
         send(&|name| hub.bus(name, 1));
         hub.stop();
         let mut state = State::new(KEEP);
@@ -467,10 +456,10 @@ mod tests {
     #[test]
     fn prints_only_what_params_and_mute_allow() {
         let mut state = after(|_| {});
-        let line = |source, severity| {
+        let line = |source: &'static str, severity| {
             let packet = LogPacket { severity, ..LogPacket::default() };
             let contents = Packed { schema: LogPacket::SCHEMA, payload: packet.to_bytes() };
-            Msg { at: Duration::ZERO, source, src: 1, to: To::Log, contents }
+            Msg { at: Duration::ZERO, source: source.into(), src: 1, dst: ALL_NODES, contents }
         };
         let mut params = ConsoleParams::default();
         let prints = |state: &State, params: &ConsoleParams, source, severity| {
@@ -521,7 +510,7 @@ mod tests {
         ];
         assert_eq!(text(state.show(None, 10)), expected);
 
-        let sources: Vec<_> = state.tlm.since(0).map(|item| item.source).collect();
+        let sources: Vec<_> = state.tlm.since(0).map(|item| &item.source).collect();
         assert_eq!(sources, ["a", "b"]);
         let Packed { schema, payload } = &state.tlm.of("a").unwrap().contents;
         // n is 0, so it isn't sent.

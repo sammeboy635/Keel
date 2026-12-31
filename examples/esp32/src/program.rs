@@ -2,6 +2,7 @@
 
 use std::fs;
 use std::io::{self, Write};
+use std::net::{TcpStream, ToSocketAddrs};
 use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
@@ -9,7 +10,7 @@ use std::time::Duration;
 use keel_esp32::upload;
 use keel_secure::channel::random;
 
-use crate::{connect, PROJECT};
+use crate::PROJECT;
 
 /// The chip erases flash before it answers, which takes a few seconds.
 const PATIENCE: Duration = Duration::from_secs(60);
@@ -35,7 +36,7 @@ pub fn update(
     run(in_project("espflash").args(["save-image", "--chip", "esp32s3", &built, &image]))?;
     let image = fs::read(Path::new(PROJECT).join(image)).map_err(|e| e.to_string())?;
 
-    let mut stream = connect(board, upload::PORT, PATIENCE)?;
+    let mut stream = connect(board)?;
     println!("Sending {program} to {board}");
     let answer = upload::send(&mut stream, key, random()?, &image, |sent| {
         print!("\r{:>3}%", sent * 100 / image.len());
@@ -59,4 +60,15 @@ fn in_project(program: &str) -> Command {
 fn run(command: &mut Command) -> Result<(), String> {
     let status = command.status().map_err(|e| format!("can't start {command:?}: {e}"))?;
     status.success().then_some(()).ok_or(format!("{} failed", command.get_program().display()))
+}
+
+fn connect(board: &str) -> Result<TcpStream, String> {
+    let connect = || {
+        let address = (board, upload::PORT).to_socket_addrs()?.next().ok_or(io::ErrorKind::NotFound)?;
+        let stream = TcpStream::connect_timeout(&address, Duration::from_secs(5))?;
+        stream.set_read_timeout(Some(PATIENCE))?;
+        stream.set_write_timeout(Some(PATIENCE))?;
+        Ok(stream)
+    };
+    connect().map_err(|e: io::Error| format!("can't reach {board}: {e}"))
 }

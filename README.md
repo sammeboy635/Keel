@@ -145,9 +145,10 @@ What a component lists in `events!` decides what it's sent:
 | `Ping(PingMsg) from bus` | the same, when only the contents matter, not who sent it or when |
 | `Received(Msg<StreamBytes>) to self` | another node sends that message to it, not to everyone (any name) |
 | `Position(Msg<GnssPosition>) from MyParams.gnss` | the node with the ID in that param, or field of the component, sends that message (any name). A field can also be a `Vec<NodeId>`, for several |
-| `Heard(Msg) from bus` | another node sends it any message (any name) |
+| `Heard(Msg) from bus` | another node sends it, or everyone, anything: also log lines and telemetry (any name) |
 | `PortChanged on MyParams.port` | that param was set (any name) |
 | `Changed(Msg<ParamChange>) from bus` | a param of another component is set (any name) |
+| `Imu(Msg<IimTlm>) from MyParams.imu` | telemetry of that type changes, in the node with that ID (any name) |
 | `Line(Msg<LogPacket>) from all` | any component sends that message, to anyone (any name) |
 | `Imu(Msg<IimTlm>) from all` | telemetry of that type changes, in any component (any name) |
 | `Recorded(Msg) from all` | any component sends anything (any name) |
@@ -162,11 +163,11 @@ Instances send each other messages by node ID with `send!(ctx, id, message)`. Se
 
 Commands are messages too: `send!(ctx, PINGER, PingerCmd::Send { count: 5 })` does the same as typing `pinger send 5`. In `main`, which has no `ctx`, it's `system.send(PINGER, PingerCmd::Start)`. A component that gets a command that isn't one of its own logs a warning.
 
-Everything a component sends is a `Msg`, whether it goes to another component, the log, or telemetry: who sent it and when (`line.source` and `line.at` for a log line), where it's going, and its contents. It travels packed, as proto3. A `Msg<PingMsg>` has been opened, so you can read its fields. A plain `Msg` can be of any type and is still packed: `message.decode::<PingMsg>()` reads the contents, or gives `None` if it's something else.
+Everything a component sends is a `Msg`, also a line of the log and telemetry, which are messages to everyone: who sent it and when (`line.source` and `line.at` for a log line), where it's going, and its contents. It travels packed, as proto3. A `Msg<PingMsg>` has been opened, so you can read its fields. A plain `Msg` can be of any type and is still packed: `message.decode::<PingMsg>()` reads the contents, or gives `None` if it's something else.
 
 [`docs/sending.md`](docs/sending.md) has charts of how it all travels.
 
-To send one over a link to another computer, there's `Frame` in [`bus.rs`](crates/keel-core/src/bus.rs). [`Link`](crates/components/link/src/link.rs) uses it to forward messages between two computers, over UDP or the ESP32's LoRa radio. [`docs/links.md`](docs/links.md) has charts of that.
+[`Link`](crates/components/link/src/link.rs) forwards messages between two computers, over UDP or the ESP32's LoRa radio. [`docs/links.md`](docs/links.md) has charts of that.
 
 ## Features that work on every component
 
@@ -174,7 +175,8 @@ A feature is an ordinary component. What it lists in `events!` decides what it c
 
 | Event | Gives it | Example |
 |---|---|---|
-| `Recorded(Msg) from all` | everything any component sends | [recorder](crates/components/recorder/src/recorder.rs), [console](crates/components/console/src/console.rs), [web](examples/demo/src/web.rs) |
+| `Recorded(Msg) from Recorder.record` | what `main` picks: `subscribe::<Msg>()` is everything any component sends | [recorder](crates/components/recorder/src/recorder.rs) |
+| `Recorded(Msg) from all` | everything any component sends | [console](crates/components/console/src/console.rs), [web](examples/demo/src/web.rs) |
 | `Changed(Msg<ParamChange>) from all` | every param change, in any component | [saver](crates/components/saver/src/saver.rs) |
 | `Instance(Handle)` | a handle to every other instance | [health](crates/components/health/src/health.rs), [saver](crates/components/saver/src/saver.rs), [console](crates/components/console/src/console.rs), [web](examples/demo/src/web.rs) |
 
@@ -268,7 +270,8 @@ In the library:
 | `src/address.rs` | `Address`: where to reach a component |
 | `src/system.rs` | `Component`, `System`: instances, wiring, and shutdown |
 | `src/hub.rs` | the hub: runs the components, and gets everything they send |
-| `src/bus.rs` | `Bus`: what a component sends with; who hears which message, and `Frame` for links |
+| `src/bus.rs` | `Bus`: what a component sends with; who hears which message |
+| `src/wire.rs` | a `Msg` as bytes, for links |
 | `src/params.rs`, `tlm.rs`, `commands.rs`, `events.rs`, `messages.rs` | the tables; `Msg` is in `messages.rs` |
 | `src/handle.rs` | `Handle`: reaches another instance |
 | `src/timer.rs`, `clock.rs` | timers, and where time comes from |

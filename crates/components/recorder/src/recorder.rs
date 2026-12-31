@@ -40,7 +40,7 @@ commands! {
 events! {
     pub enum RecorderEvent {
         Cmd(RecorderCmd) to self,
-        Recorded(Msg) from all,
+        Recorded(Msg) from Recorder.record,
         /// Time to decide whether to record.
         Begin after BEGIN_AFTER,
         /// Time to write buffered data to disk.
@@ -48,14 +48,16 @@ events! {
     }
 }
 
-/// Records every bus message, log line, telemetry update, and param change to MCAP files in
-/// `dir`:
+/// Records what's in `record` to MCAP files in `dir`. With `vec![subscribe::<Msg>()]`, that's every bus
+/// message, log line, telemetry update, and param change:
 ///
 /// - `/<instance>/<message>`: messages it sent, with a `ParamChange` for each param set
 /// - `/<instance>/tlm`: its telemetry
 /// - `/<instance>/log`: its log lines
 pub struct Recorder {
     pub dir: PathBuf,
+    /// Nothing else wakes it.
+    pub record: Vec<Subscription>,
 }
 
 impl Component for Recorder {
@@ -64,6 +66,9 @@ impl Component for Recorder {
     type Tlm = RecorderTlm;
 
     async fn run(self, mut ctx: Context<Self>) {
+        if self.record.is_empty() {
+            log!(ctx, WARN, "Nothing to record: `record` is empty");
+        }
         // So that a new file starts complete.
         let mut latest = LatestTlm::default();
         let mut recording = None;
@@ -104,7 +109,7 @@ impl Component for Recorder {
                     if let Some(held) = &mut held {
                         held.push(item.clone());
                     }
-                    if item.to == To::Tlm {
+                    if item.is_tlm() {
                         latest.add(item);
                     }
                     result

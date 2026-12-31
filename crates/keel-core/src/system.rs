@@ -11,15 +11,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::address::{Address, Mail};
-use super::bus::{Bus, Hears, NodeId, ALL_NODES};
+use super::bus::{subscribe, Bus, Listener, NodeId, Subscription, ALL_NODES};
 use super::clock::{Clock, Time};
 use super::commands::{CommandMeta, COMMANDS};
 use super::context::{Context, NodeParam};
 use super::entry::Severity;
-use super::events::{Events, FromNode, Subscriptions};
+use super::events::{Events, Heard, Subscriptions};
 use super::handle::Handle;
 use super::hub::{Advance, Hub};
-use super::messages::{Contents, Msg, To};
+use super::messages::{Contents, Msg};
 use super::params::{ParamAsk, ParamSet, ParamTable, Params};
 use super::tlm::TlmTable;
 use super::when::When;
@@ -97,7 +97,7 @@ const RESERVED: [&str; 8] = ["param", "tlm", "help", "quit", "exit", "all", BUS,
 
 struct Instance {
     handle: Handle,
-    /// Lists something `from all`, so it stops after the others.
+    /// Lists something `from all`, or has a `subscribe::<Msg>()`, so it stops after the others.
     outlasts: bool,
     quit: Box<dyn Fn()>,
     /// Ends when it has finished.
@@ -192,17 +192,16 @@ impl System {
         };
         let events = Subscriptions::<C::Event>::new();
         check_timed(name, &events.timed, &component);
-        let outlasts = !events.from_all.is_empty();
+        let is_from_all = |heard: &Heard<C::Event>| {
+            let subscriptions = (heard.nodes)(&component).unwrap_or_default();
+            subscriptions.iter().any(Subscription::is_from_all)
+        };
+        let outlasts = events.heard.iter().any(is_from_all);
 
         let (tx, mail) = mpsc::channel();
         let address = Address { id, tx, seat: self.hub.seat(id) };
-        if !events.from_all.is_empty() {
-            self.hub.listen(Hears::All, address.listener(events.from_all));
-        }
-        let from_bus = address.listener(events.from_bus);
-        let from_bus = for_node(&address, events.commands.clone(), self.hub.bus(name, id), from_bus);
-        self.hub.listen(Hears::To(id), from_bus);
-        let nodes = self.attach_nodes(name, &address, events.from_node, &component, &params.now);
+        self.hub.listen(id, &ALL_NODES, for_keel(&address, events.commands.clone(), self.hub.bus(name, id)));
+        let nodes = self.attach(name, &address, events.heard, &component, &params.now);
         // It can be sent messages now, such as its saved params.
         let handle = Handle::new(name, id, events.commands, &params);
         self.introduce(&handle, &address, events.instance);
@@ -251,26 +250,30 @@ impl System {
         self.reaching.push(Box::new(deliver));
     }
 
-    /// Connects the events that only want to hear from some nodes. Returns those whose nodes are a param,
-    /// because it can change.
+    /// Connects the events that come from messages. Returns those whose nodes are a param, because it can
+    /// change.
     #[track_caller]
-    fn attach_nodes<C: Component>(
+    fn attach<C: Component>(
         &self,
         name: &'static str,
         address: &Address<C::Event>,
-        from_node: Vec<FromNode<C::Event>>,
+        heard: Vec<Heard<C::Event>>,
         component: &C,
         params: &C::Params,
     ) -> Vec<NodeParam> {
         let mut in_params = Vec::new();
-        for (event, FromNode { nodes, event: make }) in from_node.into_iter().enumerate() {
-            let param = nodes(params);
-            let is_param = param.is_some();
-            let Some(now) = param.or_else(|| nodes(component)) else {
+        for (event, Heard { nodes, event: read }) in heard.into_iter().enumerate() {
+            let fixed = nodes(component);
+            let is_param = fixed.is_none();
+            let Some(now) = fixed.or_else(|| nodes(params)) else {
                 not_its_own(name);
             };
-            let hears = Hears::ToFrom { id: address.id, event, from: now.clone() };
-            self.hub.listen(hears, address.listener(vec![make]));
+            self.hub.add(Listener {
+                node: address.id,
+                event: Some(event),
+                hears: now.clone(),
+                deliver: Box::new(address.listener(read)),
+            });
             if is_param {
                 in_params.push(NodeParam { event, nodes, now });
             }
@@ -310,7 +313,7 @@ impl System {
     /// Messages are kept until they're read. Dropping the `Receiver` ends this.
     pub fn tap(&self) -> Receiver<Msg> {
         let (tx, messages) = mpsc::channel();
-        self.hub.listen(Hears::All, move |message| tx.send(message.clone()).is_ok());
+        self.hub.listen(ALL_NODES, &subscribe::<Msg>(), move |message| tx.send(message.clone()).is_ok());
         messages
     }
 
@@ -329,8 +332,8 @@ impl System {
         let _ = done.recv();
     }
 
-    /// Stops every instance. From now on only `from all` hears messages, so that stopping instances
-    /// don't look like missing nodes, and final lines are still recorded. Instances that list
+    /// Stops every instance. From now on, one that has stopped doesn't look like a missing node. Instances
+    /// that list
     /// something `from all` stop after the others, once they've been sent everything. The last one
     /// spawned stops first, so the first one spawned hears the final lines of all of them.
     pub fn shutdown(self) {
@@ -348,13 +351,12 @@ impl System {
     }
 }
 
-/// What an instance does with each message for it. keel itself handles a `ParamSet` and a `ParamAsk`; the
-/// rest goes to `deliver`. Logs when it's a command that isn't one of `commands`.
-fn for_node<E: Send + 'static>(
+/// What keel does with each message for an instance: handles a `ParamSet` and a `ParamAsk`, and logs when
+/// it's a command that isn't one of `commands`. The rest is up to its events.
+fn for_keel<E: Send + 'static>(
     address: &Address<E>,
     commands: Vec<CommandMeta>,
     bus: Bus,
-    deliver: impl Fn(&Msg) -> bool + Send + 'static,
 ) -> impl Fn(&Msg) -> bool + Send + 'static {
     let own = address.clone();
     move |message| {
@@ -366,11 +368,11 @@ fn for_node<E: Send + 'static>(
         }
         let is_command = (COMMANDS..COMMANDS + 128).contains(&message.schema.kind);
         let is_known = commands.iter().any(|command| command.schema == message.schema);
-        if is_command && !is_known && message.to != To::Node(ALL_NODES) {
-            let (name, source) = (message.schema.name, message.source);
+        if is_command && !is_known && message.dst != ALL_NODES {
+            let (name, source) = (message.schema.name, &message.source);
             bus.log(Severity::WARN, format!("Not one of my commands: {name} from {source}"));
         }
-        deliver(message)
+        true
     }
 }
 

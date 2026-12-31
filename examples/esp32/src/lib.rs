@@ -3,7 +3,6 @@
 
 pub mod secrets;
 pub mod upload;
-pub mod watch;
 
-/// Where the chip's console listens, for a `SecureTcp`.
+/// Where the chip's link listens, for a `SecureTcp`. It has the log and the console.
 pub const CONSOLE_PORT: u16 = 3234;

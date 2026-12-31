@@ -11,17 +11,19 @@ flowchart TD
         tlm["tlm!(…)"]
     end
 
-    sends --> hub{{"<b>Hub</b><br>Is it for this component, and a type it listed <i>from bus</i>?<br>Or a type it listed <i>from all</i>, whoever it's for?"}}
+    sends --> hub{{"<b>Hub</b><br>Does one of the component's subscriptions include it?<br>Its type, who it's from, and who it's for"}}
     hub -- yes --> mail(["<b>The component's mail</b>"])
     own["<b>Straight to it</b><br>its sources, such as serial<br>its own param changes"] --> mail
     mail --> run["ctx.next().await"]
 ```
 
-If the answer is no, the component stays asleep. `Heard(Msg) from bus` says yes to every message sent to it or to everyone, and `Recorded(Msg) from all` to everything.
+Each line in `events!` with `from` or `to` is a `Subscription`, and so is what `main` makes with `subscribe`: `Ping(PingMsg) from bus` and `subscribe::<PingMsg>()` are the same thing. If none of them includes the message, the component stays asleep. `Heard(Msg) from bus` says yes to every message sent to it or to everyone, and `Recorded(Msg) from all` to everything.
 
 - **There's one bus, and everything is on it.** `from bus` hears what's for that component: what `send!` sends to it, or to all of them. When a param is set, its component sends a `ParamChange` to all of them.
 - **A component can leave out what's sent to everyone.** With `Received(Msg<StreamBytes>) to self`, only messages sent to its own ID wake it.
 - **A component can listen to just one node.** With `Position(Msg<GnssPosition>) from NavigatorParams.gnss`, the hub also checks who sent it. When that param changes, the component tells the hub the new ID. If it never changes, it can be a field of the component: `from Navigator.gnss`. A field can also be a list of nodes. See [`examples/follow`](../examples/follow).
+- **`main` can pick the types too.** If a component's field is a `Vec<Subscription>`, spawn it with `vec![subscribe::<GnssPosition>().from(GNSS), subscribe::<LogPacket>()]`, and list `Heard(Msg) from MyComponent.field`. The hub wakes it for nothing else. A [`Link`](links.md) does it this way. `subscribe::<Msg>()` is everything, as with `from all`, and `subscribe::<Msg>().from(GNSS)` is everything that `GNSS` sends. The [recorder](../crates/components/recorder/src/recorder.rs) takes those.
+- **The log and telemetry are messages too,** to everyone. `Line(LogPacket) from bus` hears the others' log lines, and `Imu(Msg<IimTlm>) from bus` that telemetry. A plain `Heard(Msg) from bus` hears all of it, so don't log a line for each one: two components that do would set each other off.
 - **`from all` hears everything,** whoever it's for: messages between others, log lines, telemetry, and even its own. It's for recording and showing.
 - **Setting a param is a message.** Typing `param set imu.rate_div 4` checks the value, then sends a `ParamSet` to `imu`. keel handles that one itself, so the component only hears of it if it lists the param with `on`.
 - **Commands are messages.** Typing `pinger start` sends a `PingerCmd::Start` to it from the console, and any component can send the same with `send!`.
@@ -31,7 +33,7 @@ One hub passes on everything, in the order it arrives, so a lot of logging does 
 
 ## Example: a ping
 
-`ponger` listed `Ping(Msg<PingMsg>) from bus`, and `recorder` listed `Recorded(Msg) from all`.
+`ponger` listed `Ping(Msg<PingMsg>) from bus`, and `recorder` listed `Recorded(Msg) from Recorder.record`, which has a `subscribe::<Msg>()`.
 
 ```mermaid
 sequenceDiagram
@@ -50,7 +52,7 @@ sequenceDiagram
 
 ## Example: a param change
 
-`imu` listed `SetupChanged on IimParams.{rate_div, pps_sync}`, `saver` listed `Changed(Msg<ParamChange>) from all`, and `recorder` listed `Recorded(Msg) from all`.
+`imu` listed `SetupChanged on IimParams.{rate_div, pps_sync}`, `saver` listed `Changed(Msg<ParamChange>) from all`, and `recorder` listed `Recorded(Msg) from Recorder.record`, which has a `subscribe::<Msg>()`.
 
 ```mermaid
 sequenceDiagram

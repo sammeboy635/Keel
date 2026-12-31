@@ -3,7 +3,7 @@
 //! Anything rarer is imported from its own module, so the import says where it comes from.
 
 pub use super::address::Address;
-pub use super::bus::{NodeId, ALL_NODES};
+pub use super::bus::{subscribe, NodeId, Subscription, ALL_NODES};
 pub use super::clock::Clock;
 pub use super::context::{Context, Source};
 pub use super::entry::{LogPacket, Severity};
@@ -21,7 +21,7 @@ pub use super::tlm::tlm;
 pub use super::bus::nodes;
 pub use super::commands::commands;
 pub use super::events::events;
-pub use super::messages::{messages, Msg, To};
+pub use super::messages::{messages, Msg};
 pub use super::params::params;
 pub use super::schema::field_type;
 pub use super::settings::settings;

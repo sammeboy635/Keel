@@ -16,14 +16,14 @@ use esp_idf_svc::sys;
 use flash::Flash;
 use keel_console::{Console, ConsoleAnswer, ConsoleLine};
 use keel_core::prelude::*;
-use keel_link::{forward, Link};
+use keel_link::Link;
 use keel_ping_pong::messages::{PingMsg, PongMsg};
 use keel_ping_pong::pinger::Pinger;
 use keel_ping_pong::ponger::Ponger;
 use keel_saver::Saver;
 use keel_secure::{SecureTcp, Side};
 use lora::{AmplifierPins, HeltecV4, Lora};
-use network::{LogSender, Secrets, Updater, Wifi};
+use network::{Secrets, Updater, Wifi};
 
 nodes! {
     PONGER,
@@ -35,7 +35,6 @@ nodes! {
     DISPLAY,
     SAVER,
     CONSOLE,
-    LOG_SENDER,
     UPDATER,
     CONSOLE_LINK,
     CONSOLE_PORT,
@@ -93,15 +92,20 @@ fn main() {
     // Both ways of the game, so that either board can start it.
     let radio_link = Link {
         port: LORA_PORT,
-        forward: vec![
-            forward::<PingMsg>().from(RADIO_PINGER),
-            forward::<PongMsg>().from(PONGER),
+        send: vec![
+            subscribe::<PingMsg>().from(RADIO_PINGER),
+            subscribe::<PongMsg>().from(PONGER),
         ],
+        receive: vec![PingMsg::SCHEMA, PongMsg::SCHEMA],
     };
-    // Lets `--console` on a computer type into this console.
+    // Lets `--console` on a computer type into this console, and shows it the log.
     let console_link = Link {
         port: CONSOLE_PORT,
-        forward: vec![forward::<ConsoleLine>(), forward::<ConsoleAnswer>().from(CONSOLE)],
+        send: vec![
+            subscribe::<ConsoleAnswer>().from(CONSOLE),
+            subscribe::<LogPacket>(),
+        ],
+        receive: vec![ConsoleLine::SCHEMA],
     };
     let console_port = SecureTcp {
         to: CONSOLE_LINK,
@@ -126,7 +130,6 @@ fn main() {
     system.spawn("console", CONSOLE, Console { keep: 0 });
     system.spawn("saver", SAVER, Saver { store: Flash { partition: settings } });
     system.spawn("display", DISPLAY, Display { pins: screen, lines });
-    system.spawn("log_sender", LOG_SENDER, LogSender { key: secrets.update_key.clone() });
     system.spawn("updater", UPDATER, Updater { key: secrets.update_key });
     system.spawn("console_link", CONSOLE_LINK, console_link);
     system.spawn("console_port", CONSOLE_PORT, console_port);

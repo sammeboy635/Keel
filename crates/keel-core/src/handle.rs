@@ -5,7 +5,7 @@ use std::sync::Arc;
 use super::bus::{Bus, NodeId};
 use super::commands::CommandMeta;
 use super::error::Rejected;
-use super::messages::{Contents, To};
+use super::messages::Contents;
 use super::params::{ParamInfo, ParamSet, ParamTable, Params};
 use super::schema::Value;
 
@@ -57,7 +57,7 @@ impl Handle {
         };
         let command = (meta.parse)(args)
             .map_err(|e| Rejected(format!("{e}\nUsage: {}", meta.usage(instance))))?;
-        bus.send_packed(To::Node(self.id), command);
+        bus.send_packed(self.id, command);
         Ok(())
     }
 
@@ -68,7 +68,7 @@ impl Handle {
     pub fn set_param(&self, bus: &Bus, name: &str, raw: Option<&str>) -> Result<Value, Rejected> {
         let value = (self.check)(name, raw)?;
         let set = ParamSet { name: name.to_string(), value: value.to_string() };
-        bus.send_packed(To::Node(self.id), set.pack());
+        bus.send_packed(self.id, set.pack());
         Ok(value)
     }
 }

@@ -17,7 +17,8 @@ const TIMEOUT: Duration = Duration::from_secs(60);
 
 events! {
     enum BenchEvent {
-        Msg(Msg) from bus,
+        Ping(PingMsg) from bus,
+        Pong(PongMsg) from bus,
         /// The number of the timer that fired.
         Tick(usize),
     }
@@ -142,10 +143,7 @@ impl Component for Caller {
         }
 
         while let Some(event) = ctx.next().await {
-            let BenchEvent::Msg(message) = event else { continue };
-            if message.decode::<PongMsg>().is_none() {
-                continue;
-            }
+            let BenchEvent::Pong(_) = event else { continue };
             times.push(sent.pop_front().expect("more pongs than pings").elapsed());
             if times.len() == self.count {
                 let _ = self.result.send(times);
@@ -210,8 +208,7 @@ impl Component for Sink {
         let mut received = 0;
         let mut in_order = true;
         while let Some(event) = ctx.next().await {
-            let BenchEvent::Msg(message) = event else { continue };
-            let Some(ping) = message.decode::<PingMsg>() else { continue };
+            let BenchEvent::Ping(ping) = event else { continue };
             in_order &= ping.count == received;
             received += 1;
             if received == self.count {

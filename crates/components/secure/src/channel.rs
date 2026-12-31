@@ -43,29 +43,28 @@ pub struct Proved<'a> {
 }
 
 impl<'a> Proved<'a> {
-    /// The caller's side. Also returns what the listener said.
+    /// The caller's side.
     pub fn start(
         stream: &mut (impl Read + Write),
         hello: &[u8; 8],
         purpose: &str,
         key: &'a str,
         caller: Random,
-    ) -> Result<(Self, String), String> {
+    ) -> Result<Self, String> {
         let listener = read_hello(stream, hello)?;
         let proof = derive(key, purpose, &[&listener, &caller]).finalize().into_bytes();
         stream.write_all(&[&caller[..], &proof].concat()).map_err(lost)?;
-        let answer = read_reply(stream)?;
-        Ok((Self { key, listener, caller }, answer))
+        read_reply(stream)?;
+        Ok(Self { key, listener, caller })
     }
 
-    /// The listener's side. It says `answer` if the key is right.
+    /// The listener's side.
     pub fn accept(
         stream: &mut (impl Read + Write),
         hello: &[u8; 8],
         purpose: &str,
         key: &'a str,
         listener: Random,
-        answer: &str,
     ) -> Result<Self, String> {
         stream.write_all(&[&hello[..], &listener].concat()).map_err(lost)?;
         let caller: Random = read_array(stream).map_err(lost)?;
@@ -75,7 +74,7 @@ impl<'a> Proved<'a> {
             let _ = reply(stream, Err(error));
             return Err(error.to_string());
         }
-        reply(stream, Ok(answer)).map_err(lost)?;
+        reply(stream, Ok("")).map_err(lost)?;
         Ok(Self { key, listener, caller })
     }
 }

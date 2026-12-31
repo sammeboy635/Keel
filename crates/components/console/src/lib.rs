@@ -7,6 +7,6 @@ mod screen;
 mod terminal;
 mod typist;
 
-pub use console::{Console, ConsoleCmd, ConsoleEvent, ConsoleParams, BUILT_IN, COMPLETE};
+pub use console::{Console, ConsoleCmd, ConsoleEvent, ConsoleParams, BUILT_IN};
 pub use terminal::{Terminal, TerminalEvent};
 pub use typist::{run, Answer, ConsoleAnswer, ConsoleLine, Typed, Typist};

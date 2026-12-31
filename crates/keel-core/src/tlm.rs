@@ -6,9 +6,12 @@
 
 use std::ops::Deref;
 
-use super::bus::Bus;
-use super::messages::{Contents, Packed, To};
+use super::bus::{Bus, ALL_NODES};
+use super::messages::{Contents, Packed};
 use super::schema::Schema;
+
+/// All telemetry has this kind. The name of its type says which one it is.
+pub const TELEMETRY: u32 = 0;
 
 /// A component's telemetry: a message with all of its values. Implemented by `telemetry!`.
 pub trait TlmTable: Contents + Default + Clone + Send {
@@ -16,12 +19,14 @@ pub trait TlmTable: Contents + Default + Clone + Send {
     fn log_changes(&self, old: &Self, bus: &Bus);
 }
 
+const NO_TLM: Schema = Schema { kind: TELEMETRY, name: "", fields: &[] };
+
 /// For components without telemetry.
 impl Contents for () {
-    const KIND: Option<u32> = Some(0);
+    const SCHEMA: Option<Schema> = Some(NO_TLM);
 
     fn pack(&self) -> Packed {
-        Packed { schema: Schema { kind: 0, name: "", fields: &[] }, payload: Vec::new() }
+        Packed { schema: NO_TLM, payload: Vec::new() }
     }
 
     fn unpack(_: &Packed) -> Option<Self> {
@@ -70,7 +75,7 @@ impl<T: TlmTable> Tlm<T> {
 
     fn send(&self) {
         if !self.sent.schema.fields.is_empty() {
-            self.bus.send_packed(To::Tlm, self.sent.clone());
+            self.bus.send_packed(ALL_NODES, self.sent.clone());
         }
     }
 }
@@ -137,7 +142,7 @@ macro_rules! telemetry {
         impl $name {
             /// Its name and fields.
             pub const SCHEMA: $crate::schema::Schema = $crate::schema::Schema {
-                kind: 0,
+                kind: $crate::tlm::TELEMETRY,
                 name: stringify!($name),
                 fields: &$crate::schema::number([$(
                     $crate::schema::FieldDef {
@@ -160,7 +165,7 @@ macro_rules! telemetry {
                 $( $(
                     if *$field != old.$field {
                         let severity = $crate::entry::Severity::$sev;
-                        bus.log_as(stringify!($field), severity, format!($text));
+                        bus.log(severity, format!($text));
                     }
                 )? )*
             }

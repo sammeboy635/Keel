@@ -31,20 +31,23 @@ Everything inside a board goes through its hub as usual, which is left out here.
 
 ## In `main`
 
-Both sides list the same messages:
+What one side has in `send`, the other has in `receive`. Here either board can start the game, so both have both:
 
 ```rust
 let radio_link = Link {
     port: LORA_PORT,
-    forward: vec![
-        forward::<PingMsg>().from(RADIO_PINGER),
-        forward::<PongMsg>().from(PONGER),
+    send: vec![
+        subscribe::<PingMsg>().from(RADIO_PINGER),
+        subscribe::<PongMsg>().from(PONGER),
     ],
+    receive: vec![PingMsg::SCHEMA, PongMsg::SCHEMA],
 };
 system.spawn("radio_link", RADIO_LINK, radio_link);
 system.spawn("lora_port", LORA_PORT, Lora { board: radio, to: RADIO_LINK });
 system.spawn("radio_pinger", RADIO_PINGER, Pinger { ponger: RADIO_LINK });
 ```
+
+`send` is a list of subscriptions, as any component can have: see [how sending works](sending.md). `receive` says which types to take, and how to read them.
 
 To use the network instead, spawn a `Udp { to: RADIO_LINK }` as the port. Nothing else changes.
 
@@ -66,11 +69,11 @@ sequenceDiagram
     end
 
     pinger->>link_a: PingMsg
-    Note over link_a: On its list? Packs it
+    Note over link_a: In its send list? Packs it
     link_a->>port_a: StreamBytes
     port_a-->>port_b: over the air
     port_b->>link_b: StreamBytes
-    Note over link_b: On its list? Unpacks it
+    Note over link_b: In its receive list? Unpacks it
     link_b->>ponger: PingMsg, to everyone here
     ponger->>link_b: PongMsg, to ping.src
     link_b->>port_b: StreamBytes
@@ -81,30 +84,33 @@ sequenceDiagram
 
 ## What's in a packet
 
-One `StreamBytes` is one packet, and holds one `Frame`:
+One `StreamBytes` is one packet, and holds one `Msg`, made with `message.to_bytes()`:
 
 | Part | What it is |
 |---|---|
-| `dst`, `src` | who the message was for, and who sent it, on the side that it's from |
 | `kind` | which type it is: 1 for a `PingMsg` |
 | `payload` | the message itself, as proto3 |
+| `at`, `source` | only for the log and telemetry: when it was, and whose |
+| `name` | only for telemetry: its type, such as `PingerTlm`, because all of it has kind 0 |
 
-The other side looks for the kind on its own list. If it's there, the link knows how to read the message. If not, it drops the packet.
+The other side looks for the kind in its `receive` list. If it's there, the link knows how to read the message. If not, it drops the packet.
 
 ## Good to know
 
-- **It forwards what's sent to everyone, or to the link itself,** by the nodes on its list. What one component sends to another stays on its own side.
+- **It forwards what's sent to everyone, or to the link itself,** by the nodes in its `send` list. What one component sends to another stays on its own side.
 - **What arrives comes from the link's ID.** So a component can hear the other side's with `There(Position) from Map.link`, and its own side's with `Here(Position) from Map.gnss`.
 - **Nothing goes around in circles.** A link never hears what it sent itself, so it doesn't forward what just arrived.
-- **`every` is for slow ports.** With `forward::<Position>().every(Duration::from_secs(1))`, at most one a second goes out: the newest.
 - **Messages can get lost,** and all of them are while the port is closed or the radio is off. Neither side is told.
+- **It can't send every `Msg`.** That would include its own packets to the port. List the types instead.
+- **Telemetry goes by type.** With `subscribe::<PingerTlm>()` in `send` and `PingerTlm::SCHEMA` in `receive`, the other side has it as if it were its own, under the same instance name. It's sent each time it changes, which can be a lot for a radio, and the latest again when the port opens.
+- **Nothing that the link's own port sends is forwarded.** Otherwise a port that logs "Can't send" would be sent that line, and log it again.
 - **Spawn the link before its port,** or it misses that the port opened.
-- **Commands can't be forwarded.** Nothing is signed, so whoever can reach the port could send them.
+- **Commands can't be received.** Nothing is signed, so whoever can reach the port could send them.
 - **Not over `Serial` yet.** Each `StreamBytes` must be one whole packet. A serial port's can hold part of one, or several.
 
-## The board's console, from a computer
+## The board's log and console, from a computer
 
-`cargo run -p keel-esp32 -- --console 192.168.1.50` is a small keel program on your computer, linked to the board like two boards are to each other. Only the messages and the port are different:
+`cargo run -p keel-esp32 -- --console 192.168.1.50` is a small keel program on your computer, linked to the board like two boards are to each other. Only the messages and the port are different. `--log` is the same without the `terminal`:
 
 ```mermaid
 flowchart LR
@@ -114,6 +120,7 @@ flowchart LR
         board_port["board_port<br>SecureTcp"]
         terminal -- ConsoleLine --> link_c
         link_c -- ConsoleAnswer --> terminal
+        link_c -- LogPacket --> console_c["console"]
         link_c <-- StreamBytes --> board_port
     end
 
@@ -124,6 +131,7 @@ flowchart LR
         console_port <-- StreamBytes --> console_link
         console_link -- ConsoleLine --> console
         console -- ConsoleAnswer --> console_link
+        log["everyone's log lines"] -- LogPacket --> console_link
     end
 
     board_port <-- "TCP over Wi-Fi,<br>encrypted" --> console_port
@@ -131,13 +139,17 @@ flowchart LR
 
 The `Terminal` only knows the ID that it sends lines to. With `console: LINK` that's the board's console, and with `console: CONSOLE` it would be its own program's.
 
-**Only forward `ConsoleLine` over a `SecureTcp`.** Whoever can send one can change every param and restart the program, and `Udp` and `Lora` take packets from anyone.
+The log is sent like anything else: the board has `subscribe::<LogPacket>()` in `send`, and the computer has `LogPacket::SCHEMA` in `receive`. It arrives as part of that program's own log, still with who logged each line and when, so the `Console` prints it like its own. Lines from before the computer connected aren't sent.
+
+One computer at a time: while `--console` is open, a second one waits.
+
+**Only receive `ConsoleLine` over a `SecureTcp`.** Whoever can send one can change every param and restart the program, and `Udp` and `Lora` take packets from anyone.
 
 ## In the code
 
 | Part | File |
 |---|---|
-| `Link` and `forward` | [`link.rs`](../crates/components/link/src/link.rs) |
-| `Frame` | [`bus.rs`](../crates/keel-core/src/bus.rs) |
+| `Link` | [`link.rs`](../crates/components/link/src/link.rs) |
+| A `Msg` as bytes | [`wire.rs`](../crates/keel-core/src/wire.rs) |
 | `StreamBytes` and `StreamStatus` | [`bytes.rs`](../crates/components/stream/src/bytes.rs) |
 | The ports | [`lora.rs`](../esp32/lora/src/lora.rs), [`udp.rs`](../crates/components/stream/src/udp.rs), [`tcp.rs`](../crates/components/secure/src/tcp.rs) |

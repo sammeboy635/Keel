@@ -93,7 +93,7 @@ impl Component for Web {
                 WebEvent::Recorded(item) => {
                     if let Some(change) = item.open::<ParamChange>() {
                         feed.instances.param_changed(&change);
-                        feed.changed.push(change.source);
+                        feed.changed.push(change.source.to_string());
                     }
                     // The page shows those itself, where the line was typed.
                     if item.schema != ConsoleAnswer::SCHEMA {
@@ -163,7 +163,7 @@ fn serve(
 struct Feed {
     instances: Instances,
     /// The names of those that are new or had a param set, since the browsers were last sent anything.
-    changed: Vec<&'static str>,
+    changed: Vec<String>,
     tlm: LatestTlm,
     /// How many of those were already sent.
     tlm_sent: u64,
@@ -185,14 +185,15 @@ impl Feed {
     }
 
     fn add_instance(&mut self, handle: Handle) {
-        self.changed.push(handle.name);
+        self.changed.push(handle.name.to_string());
         self.instances.add(handle);
     }
 
     fn add(&mut self, item: Msg) {
-        match item.to {
-            To::Tlm => self.tlm.add(item),
-            To::Log | To::Node(_) => self.log.add(item),
+        if item.is_tlm() {
+            self.tlm.add(item);
+        } else {
+            self.log.add(item);
         }
     }
 
@@ -214,14 +215,15 @@ impl Feed {
     /// If it's there, the page starts over with this update. `skipped` is how many log lines
     /// came too fast to send.
     fn update(&self, all: bool) -> String {
-        let instances = self.instances.iter().filter(|i| all || self.changed.contains(&i.handle.name));
+        let is_changed = |handle: &Handle| self.changed.iter().any(|name| name == handle.name);
+        let instances = self.instances.iter().filter(|i| all || is_changed(&i.handle));
         let instances = list(instances.map(|i| instance_json(&i.handle)));
         let tlm = self.tlm.since(if all { 0 } else { self.tlm_sent });
         let tlm = list(tlm.filter_map(tlm_json));
         let first = if all { 0 } else { self.log_sent };
         let kept = self.log.since(first).count() as u64;
         let skipped = if all { 0 } else { self.log.added() - first - kept };
-        let log = list(self.log.since(first).filter_map(|item| self.line_json(item)));
+        let log = list(self.log.since(first).map(|item| self.line_json(item)));
         let built_in = match all {
             true => list(BUILT_IN.iter().map(|(usage, _)| quote(usage))),
             false => "null".to_string(),
@@ -232,21 +234,18 @@ impl Feed {
     }
 
     /// Bus messages have the severity `MSG`.
-    fn line_json(&self, item: &Msg) -> Option<String> {
-        let (severity, text) = match item.to {
-            To::Node(id) => {
-                let (to, name) = (self.instances.node_name(id), item.schema.name);
+    fn line_json(&self, item: &Msg) -> String {
+        let (severity, text) = match item.decode::<LogPacket>() {
+            Some(line) => (line.severity.name(), line.message),
+            None => {
+                let (to, name) = (self.instances.node_name(item.dst), item.schema.name);
                 let fields = item.schema.format(&item.payload);
                 ("MSG", format!("-> {to} {name}  {fields}"))
             }
-            _ => {
-                let line = item.decode::<LogPacket>()?;
-                (line.severity.name(), line.message)
-            }
         };
         let (name, at, severity, text) =
-            (quote(item.source), item.at.as_micros(), quote(severity), quote(&text));
-        Some(format!(r#"{{"name":{name},"at_us":{at},"severity":{severity},"text":{text}}}"#))
+            (quote(&item.source), item.at.as_micros(), quote(severity), quote(&text));
+        format!(r#"{{"name":{name},"at_us":{at},"severity":{severity},"text":{text}}}"#)
     }
 }
 
@@ -278,7 +277,7 @@ fn tlm_json(item: &Msg) -> Option<String> {
     let fields = list(fields.map(|(field, value)| {
         object(&[("name", field.name), ("value", &value.to_string()), ("doc", field.doc)])
     }));
-    let (name, at) = (quote(item.source), item.at.as_micros());
+    let (name, at) = (quote(&item.source), item.at.as_micros());
     Some(format!(r#"{{"name":{name},"at_us":{at},"fields":{fields}}}"#))
 }
 
@@ -315,16 +314,16 @@ mod tests {
 
     #[test]
     fn times_are_sent_in_microseconds() {
-        let item = |to| Msg {
+        let item = Msg {
             at: Duration::from_millis(1_500),
-            source: "a",
+            source: "a".into(),
             src: 1,
-            to,
+            dst: ALL_NODES,
             contents: Packed { schema: LogPacket::SCHEMA, payload: Vec::new() },
         };
-        let line = Feed::new().line_json(&item(To::Node(1))).unwrap();
+        let line = Feed::new().line_json(&item);
         assert!(line.contains(r#""at_us":1500000,"#), "{line}");
-        let tlm = tlm_json(&item(To::Tlm)).unwrap();
+        let tlm = tlm_json(&item).unwrap();
         assert!(tlm.contains(r#""at_us":1500000,"#), "{tlm}");
     }
 }

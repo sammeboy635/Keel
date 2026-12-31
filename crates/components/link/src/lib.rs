@@ -1,15 +1,16 @@
 //! Forwards messages between two computers that both run keel, so that components on one hear what
 //! those on the other send.
 //!
-//! A `Link` says what to forward, and its port moves the bytes. Spawn both on each side:
+//! A `Link` says what to send and receive, and its port moves the bytes. Spawn both on each side:
 //!
 //! ```ignore
 //! let link = Link {
 //!     port: LINK_PORT,
-//!     forward: vec![
-//!         forward::<Position>().from(GNSS).every(Duration::from_secs(1)),
-//!         forward::<Battery>().from(BOARD),
+//!     send: vec![
+//!         subscribe::<Position>().from(GNSS),
+//!         subscribe::<Battery>(),
 //!     ],
+//!     receive: vec![Target::SCHEMA],
 //! };
 //! system.spawn("link", LINK, link);
 //! system.spawn("link_port", LINK_PORT, Udp { to: LINK });
@@ -21,4 +22,4 @@
 
 mod link;
 
-pub use link::{forward, Forward, Link, LinkEvent};
+pub use link::{Link, LinkEvent};

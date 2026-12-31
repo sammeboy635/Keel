@@ -1,22 +1,13 @@
 //! Declarative proto3 messages, and `Msg`, which carries one from its sender.
 
+use std::borrow::Cow;
 use std::ops::Deref;
 use std::time::Duration;
 
-use super::bus::NodeId;
+use super::bus::{is_tlm, NodeId};
 use super::commands::CommandMeta;
+use super::entry::LogPacket;
 use super::schema::Schema;
-
-/// Where a message is going.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum To {
-    /// Another component, over the bus.
-    Node(NodeId),
-    /// The log, as a `LogPacket`.
-    Log,
-    /// Whoever wants the sender's latest telemetry.
-    Tlm,
-}
 
 /// Anything a component sent: a message to another one, a log line, telemetry, or a param change.
 ///
@@ -25,14 +16,15 @@ pub enum To {
 /// directly: `ping.count`. If one has the same name as a field here, it's `ping.contents.at`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Msg<T = Packed> {
-    /// When it was sent: the time since the system's clock read zero.
+    /// When it was sent: the time since the system's clock read zero. For a log line that a link passed
+    /// on, it's the other system's clock.
     pub at: Duration,
-    /// The name of the instance that sent it.
-    pub source: &'static str,
+    /// The name of the instance that sent it, or that logged it in the other system.
+    pub source: Cow<'static, str>,
     /// That instance's node ID, for replying. `ALL_NODES` if keel itself sent it.
     pub src: NodeId,
-    /// Where it was going.
-    pub to: To,
+    /// The node it's for. `ALL_NODES` is everyone, as for the log and telemetry.
+    pub dst: NodeId,
     /// What was sent.
     pub contents: T,
 }
@@ -53,8 +45,9 @@ pub struct Packed {
     note = "declare it with `messages!`, `telemetry!` or `commands!`, or use `Msg` for any of them"
 )]
 pub trait Contents: Sized + 'static {
-    /// Its number. `None` for `Packed`.
-    const KIND: Option<u32>;
+    /// Its number, name, and fields. `None` for `Packed`, which can be any type, and for a component's
+    /// commands, which have one each.
+    const SCHEMA: Option<Schema>;
     /// If it's a component's commands, every one, in the order declared.
     const COMMANDS: &'static [CommandMeta] = &[];
 
@@ -65,7 +58,7 @@ pub trait Contents: Sized + 'static {
 }
 
 impl Contents for Packed {
-    const KIND: Option<u32> = None;
+    const SCHEMA: Option<Schema> = None;
 
     fn pack(&self) -> Packed {
         self.clone()
@@ -121,17 +114,28 @@ impl Msg {
 
     /// The same message with its contents as an `M`, or `None` like `decode`.
     pub fn open<M: Contents>(&self) -> Option<Msg<M>> {
-        let Self { at, source, src, to, .. } = *self;
-        Some(Msg { at, source, src, to, contents: self.decode()? })
+        let contents = self.decode()?;
+        Some(Msg { at: self.at, source: self.source.clone(), src: self.src, dst: self.dst, contents })
+    }
+
+    /// Whether it's a line of the log.
+    pub fn is_log(&self) -> bool {
+        self.schema == LogPacket::SCHEMA
+    }
+
+    /// Whether it's telemetry: all that its sender has, which replaces what it sent before.
+    pub fn is_tlm(&self) -> bool {
+        is_tlm(Some(self.schema))
     }
 
     /// A name for this stream of messages, such as `/nav_pinger/PingMsg`.
     pub fn topic(&self) -> String {
-        match self.to {
-            To::Node(_) => format!("/{}/{}", self.source, self.schema.name),
-            To::Log => format!("/{}/log", self.source),
-            To::Tlm => format!("/{}/tlm", self.source),
-        }
+        let kind = match self.schema.name {
+            _ if self.is_log() => "log",
+            _ if self.is_tlm() => "tlm",
+            name => name,
+        };
+        format!("/{}/{kind}", self.source)
     }
 }
 
@@ -219,7 +223,7 @@ macro_rules! contents {
         }
 
         impl $crate::messages::Contents for $name {
-            const KIND: ::std::option::Option<u32> = Some(Self::SCHEMA.kind);
+            const SCHEMA: ::std::option::Option<$crate::schema::Schema> = Some(Self::SCHEMA);
 
             fn pack(&self) -> $crate::messages::Packed {
                 $crate::messages::Packed { schema: Self::SCHEMA, payload: self.to_bytes() }

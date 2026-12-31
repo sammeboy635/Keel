@@ -41,20 +41,14 @@ impl<E> Address<E> {
         sent
     }
 
-    /// Passes on what `events` makes of each message. The hub runs it, so the component only wakes for
+    /// Passes on what `event` makes of each message. The hub runs it, so the component only wakes for
     /// messages it wants.
-    pub(super) fn listener(
-        &self,
-        events: Vec<Reader<E>>,
-    ) -> impl Fn(&Msg) -> bool + Send + 'static
+    pub(super) fn listener(&self, event: Reader<E>) -> impl Fn(&Msg) -> bool + Send + 'static
     where
         E: Send + 'static,
     {
         let to = self.clone();
-        move |message| {
-            let wanted = events.iter().filter_map(|event| event(message));
-            wanted.fold(true, |sent, event| to.send(event) && sent)
-        }
+        move |message| event(message).is_none_or(|event| to.send(event))
     }
 }
 

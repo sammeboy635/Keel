@@ -10,11 +10,11 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::address::{Address, Mail};
-use super::bus::{Bus, NodeId, ALL_NODES};
+use super::bus::{Bus, NodeId, Subscription, ALL_NODES};
 use super::entry::{log, Severity};
 use super::events::NodesGetter;
 use super::handle::Handle;
-use super::messages::{Contents, To};
+use super::messages::Contents;
 use super::params::{ParamChange, ParamInfo, ParamSet, ParamTable, Params};
 use super::sequence::{Sequence, Timetable};
 use super::system::Component;
@@ -71,7 +71,7 @@ pub(super) struct NodeParam {
     /// Gets them from the params.
     pub nodes: NodesGetter,
     /// What the hub was last told.
-    pub now: Vec<NodeId>,
+    pub now: Vec<Subscription>,
 }
 
 /// Making one.
@@ -150,7 +150,7 @@ impl<C: Component> Context<C> {
 
     fn send_param(&self, to: NodeId, param: &ParamInfo) {
         let change = ParamChange { name: param.name.to_string(), value: param.value.to_string() };
-        self.bus.send_packed(To::Node(to), change.pack());
+        self.bus.send_packed(to, change.pack());
     }
 
     /// Tells one node about each param that isn't as it started.

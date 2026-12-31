@@ -54,9 +54,9 @@ impl fmt::Display for Severity {
 crate::messages! {
     /// One line of the log. Who logged it and when is in the `Msg` that it arrives in.
     ///
-    /// Don't reuse field numbers 1, 2, and 6: they were the time, the instance, and the event ID.
-    0 LogPacket {
-        3 name: String,
+    /// Don't reuse field numbers 1, 2, 3, and 6: they were the time, the instance, the event's name, and
+    /// its ID.
+    0xFFFF_FF05 LogPacket {
         4 severity: Severity,
         5 message: String,
     }

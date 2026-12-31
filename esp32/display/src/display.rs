@@ -72,7 +72,7 @@ impl Component for Display {
                 DisplayEvent::Cmd(DisplayCmd::Clear { line }) => {
                     page.set(line, String::new(), &ctx);
                 }
-                DisplayEvent::Recorded(item) if item.to == To::Tlm => page.latest.add(item),
+                DisplayEvent::Recorded(item) if item.is_tlm() => page.latest.add(item),
                 DisplayEvent::Recorded(_) => {}
                 DisplayEvent::Switched => page.switch(&mut ctx),
                 DisplayEvent::Draw if ctx.tlm.working => {

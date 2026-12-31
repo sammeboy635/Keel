@@ -313,6 +313,7 @@ version = "0.1.0"
 dependencies = [
  "keel-core",
  "keel-stream",
+ "keel-support",
 ]
 
 [[package]]

@@ -11,10 +11,12 @@ pub struct LatestTlm {
 }
 
 impl LatestTlm {
-    /// Replaces what that instance sent before.
+    /// Replaces what that instance sent before. One in another program can have the same name, but its
+    /// telemetry comes from a link.
     pub fn add(&mut self, item: Msg) {
         let new = (self.added, item);
-        match self.items.iter_mut().find(|(_, old)| old.source == new.1.source) {
+        let is_same = |old: &Msg| old.src == new.1.src && old.source == new.1.source;
+        match self.items.iter_mut().find(|(_, old)| is_same(old)) {
             Some(old) => *old = new,
             None => self.items.push(new),
         }

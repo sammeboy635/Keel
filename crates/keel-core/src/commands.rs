@@ -214,7 +214,7 @@ macro_rules! commands {
         }
 
         impl $crate::messages::Contents for $name {
-            const KIND: ::std::option::Option<u32> = Some($crate::commands::COMMANDS);
+            const SCHEMA: ::std::option::Option<$crate::schema::Schema> = None;
             const COMMANDS: &'static [$crate::commands::CommandMeta] = &[$(
                 $crate::commands::CommandMeta {
                     code: $code,

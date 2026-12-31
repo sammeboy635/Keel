@@ -132,3 +132,4 @@ pub mod system;
 pub mod timer;
 pub mod tlm;
 pub mod when;
+mod wire;

@@ -185,12 +185,8 @@ impl Reader {
 
         let random = random()?;
         let proved = match self.side {
-            Side::Listen { .. } => {
-                Proved::accept(&mut stream, HELLO, PROOF, &self.key, random, "")?
-            }
-            Side::Connect { .. } => {
-                Proved::start(&mut stream, HELLO, PROOF, &self.key, random)?.0
-            }
+            Side::Listen { .. } => Proved::accept(&mut stream, HELLO, PROOF, &self.key, random)?,
+            Side::Connect { .. } => Proved::start(&mut stream, HELLO, PROOF, &self.key, random)?,
         };
         let from_listener = Sealed::new(&proved, "keel encrypt from listener", "keel from listener");
         let from_caller = Sealed::new(&proved, "keel encrypt from caller", "keel from caller");

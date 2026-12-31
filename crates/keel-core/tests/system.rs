@@ -76,7 +76,6 @@ impl Component for Listener {
 #[test]
 fn log_packet_proto3_roundtrip() {
     let pkt = LogPacket {
-        name: "ReceivedPong".into(),
         severity: Severity::HI,
         message: "Received pong: 43 (5 proto bytes)".into(),
     };

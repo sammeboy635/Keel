@@ -22,14 +22,13 @@ use esp_idf_svc::nvs::EspDefaultNvsPartition;
 use esp_idf_svc::sys;
 use keel_console::{Console, ConsoleAnswer, ConsoleLine};
 use keel_core::prelude::*;
-use keel_link::{forward, Link};
+use keel_link::Link;
 use keel_secure::{SecureTcp, Side};
-use network::{LogSender, Secrets, Updater, Wifi};
+use network::{Secrets, Updater, Wifi};
 use results::Results;
 
 nodes! {
     CONSOLE,
-    LOG_SENDER,
     UPDATER,
     CONSOLE_LINK,
     CONSOLE_PORT,
@@ -51,10 +50,14 @@ fn main() {
         name: secrets.wifi_name,
         password: secrets.wifi_password,
     };
-    // Lets `--console` on a computer type into this console.
+    // Lets `--console` on a computer type into this console, and shows it the log.
     let console_link = Link {
         port: CONSOLE_PORT,
-        forward: vec![forward::<ConsoleLine>(), forward::<ConsoleAnswer>().from(CONSOLE)],
+        send: vec![
+            subscribe::<ConsoleAnswer>().from(CONSOLE),
+            subscribe::<LogPacket>(),
+        ],
+        receive: vec![ConsoleLine::SCHEMA],
     };
     let console_port = SecureTcp {
         to: CONSOLE_LINK,
@@ -71,7 +74,6 @@ fn main() {
     // Those that listen to everything come first, so they don't miss anything.
     // Prints the log over USB. It keeps no old lines, to save memory.
     system.spawn("console", CONSOLE, Console { keep: 0 });
-    system.spawn("log_sender", LOG_SENDER, LogSender { key: secrets.update_key.clone() });
     system.spawn("updater", UPDATER, Updater { key: secrets.update_key });
     system.spawn("console_link", CONSOLE_LINK, console_link);
     system.spawn("console_port", CONSOLE_PORT, console_port);

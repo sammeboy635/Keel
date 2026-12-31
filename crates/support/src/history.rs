@@ -61,7 +61,7 @@ impl History {
 }
 
 fn is_message(item: &Msg) -> bool {
-    matches!(item.to, To::Node(_))
+    !item.is_log()
 }
 
 #[cfg(test)]
@@ -69,25 +69,27 @@ mod tests {
     use std::time::Duration;
 
     use keel_core::messages::Packed;
+    use keel_core::params::ParamAsk;
+    use keel_core::schema::Schema;
 
     use super::*;
 
     const LIMIT: usize = 100;
 
-    fn item(to: To) -> Msg {
-        let contents = Packed { schema: LogPacket::SCHEMA, payload: Vec::new() };
-        Msg { at: Duration::ZERO, source: "a", src: 1, to, contents }
+    fn item(schema: Schema) -> Msg {
+        let contents = Packed { schema, payload: Vec::new() };
+        Msg { at: Duration::ZERO, source: "a".into(), src: 1, dst: ALL_NODES, contents }
     }
 
     #[test]
     fn many_messages_do_not_push_out_lines() {
         let mut history = History::new(LIMIT);
-        (0..LIMIT / 2).for_each(|_| history.add(item(To::Log)));
-        (0..LIMIT * 3).for_each(|_| history.add(item(To::Node(1))));
+        (0..LIMIT / 2).for_each(|_| history.add(item(LogPacket::SCHEMA)));
+        (0..LIMIT * 3).for_each(|_| history.add(item(ParamAsk::SCHEMA)));
         assert_eq!(history.since(0).count(), LIMIT);
         assert_eq!(history.since(0).filter(|i| !is_message(i)).count(), LIMIT / 2);
         // Lines use the room that messages leave, and the other way around.
-        (0..LIMIT * 3).for_each(|_| history.add(item(To::Log)));
+        (0..LIMIT * 3).for_each(|_| history.add(item(LogPacket::SCHEMA)));
         assert_eq!(history.since(0).filter(|i| is_message(i)).count(), LIMIT / 2);
         assert_eq!(history.since(history.added() - 1).count(), 1);
     }

@@ -28,11 +28,14 @@ nodes! {
 fn main() {
     // Each spawn names an instance, gives it a node ID, and registers everything it declares.
     let mut system = System::new(Clock::os());
+    
+    let record = vec![subscribe::<Msg>()];
+
     // These first, so they don't miss anything.
     system.spawn("console", CONSOLE, Console { keep: 1000 });
     system.spawn("terminal", TERMINAL, Terminal { prompt: "keel", console: CONSOLE });
     system.spawn("web", WEB, Web { port: 8080, pages: PAGES, console: CONSOLE });
-    system.spawn("recorder", RECORDER, Recorder { dir: "recordings".into() });
+    system.spawn("recorder", RECORDER, Recorder { dir: "recordings".into(), record });
     system.spawn("saver", SAVER, Saver { store: PathBuf::from("params.txt") });
     system.spawn("health", HEALTH, Health);
     // Each device does nothing until its port is set: `param set gnss_port.path /dev/cu.usbmodem1`.

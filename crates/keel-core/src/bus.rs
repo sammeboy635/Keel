@@ -3,18 +3,17 @@
 //!
 //! A component's ID is only its address. Sending to it reaches that component, and sending to 0 reaches
 //! all of them, so none can have 0 as its own. What a component hears is up to its `events!`.
-//!
-//! `Frame` is how a message would travel over a UDP or serial link.
 
 use std::sync::mpsc::Sender;
 use std::time::Duration;
 
 use super::clock::Time;
 use super::entry::{LogPacket, Severity};
-use super::error::Malformed;
 use super::hub::HubMsg;
-use super::messages::{Contents, Msg, Packed, To};
+use super::messages::{Contents, Msg, Packed, Received};
 use super::params::ParamChange;
+use super::schema::Schema;
+use super::tlm::TELEMETRY;
 
 /// A node's address on the bus. Each instance has one, given to `System::spawn`.
 pub type NodeId = u32;
@@ -25,37 +24,14 @@ pub const ALL_NODES: NodeId = 0;
 /// Kinds from this one up are keel's own, and components can't send them.
 const KEEL_KINDS: u32 = ParamChange::KIND;
 
-/// Whether it's a kind that is only recorded, never sent to a node.
-pub(super) const fn is_kept(kind: Option<u32>) -> bool {
-    matches!(kind, Some(0))
+/// Whether it's telemetry.
+pub(super) const fn is_tlm(schema: Option<Schema>) -> bool {
+    matches!(schema, Some(Schema { kind: TELEMETRY, .. }))
 }
 
-/// Whether it's a kind that only keel sends: `ParamChange`.
-pub(super) const fn is_keels(kind: Option<u32>) -> bool {
-    matches!(kind, Some(KEEL_KINDS..))
-}
-
-crate::messages! {
-    /// A bus message as bytes, for a link to another computer. A `dst` of `ALL_NODES` is every node.
-    /// Replies go to `src`, which is never `ALL_NODES`. `kind` is the payload's
-    /// `KIND`; each app numbers its own messages, from 1.
-    0 Frame { 1 dst: NodeId, 2 src: NodeId, 3 kind: u32, 4 payload: Vec<u8> }
-}
-
-impl Frame {
-    /// The frame for `message`, or `None` if it wasn't sent on the bus.
-    pub fn new(message: &Msg) -> Option<Self> {
-        let To::Node(dst) = message.to else { return None };
-        let (src, kind) = (message.src, message.schema.kind);
-        Some(Self { dst, src, kind, payload: message.payload.clone() })
-    }
-
-    /// Fails on malformed bytes and on frames without a sender or kind.
-    pub fn from_bytes(data: &[u8]) -> Result<Self, Malformed> {
-        let frame = Self::decode(data)?;
-        let valid = frame.src != ALL_NODES && frame.kind != 0;
-        valid.then_some(frame).ok_or(Malformed)
-    }
+/// Whether it's a kind that only keel sends: `ParamChange`, `LogPacket`.
+pub(super) const fn is_keels(schema: Option<Schema>) -> bool {
+    matches!(schema, Some(Schema { kind: KEEL_KINDS.., .. }))
 }
 
 /// One instance's end of the bus, `ctx.bus`. Everything that it sends goes through here, stamped with
@@ -82,33 +58,35 @@ impl Bus {
     ///
     /// Returns whether the bus took it, not whether it arrived: `false` if the system has shut down.
     pub fn send<M: Contents>(&self, dst: NodeId, msg: &M) -> bool {
-        const { assert!(M::KIND.is_some(), "only a type declared with `messages!` or `commands!` can be sent") };
-        const { assert!(!is_kept(M::KIND), "messages of kind 0 aren't sent on the bus") };
-        const { assert!(!is_keels(M::KIND), "only keel sends messages of this kind") };
-        self.send_packed(To::Node(dst), msg.pack())
+        const { assert!(M::SCHEMA.is_some() || !M::COMMANDS.is_empty(), "only a type declared with `messages!` or `commands!` can be sent") };
+        const { assert!(!is_tlm(M::SCHEMA), "telemetry is sent with `tlm!`") };
+        const { assert!(!is_keels(M::SCHEMA), "only keel sends messages of this kind") };
+        self.send_packed(dst, msg.pack())
     }
 
     /// Logs one line without keeping any value. If the ground should be able to ask for the
     /// value later, use telemetry instead.
     pub fn log(&self, severity: Severity, text: impl Into<String>) {
-        self.log_as("LogLine", severity, text.into());
+        let packet = LogPacket { severity, message: text.into() };
+        self.send_packed(ALL_NODES, packet.pack());
     }
 
-    /// Logs one line. `name` is what kind it is, for ground software.
-    pub fn log_as(&self, name: &str, severity: Severity, message: String) {
-        let packet = LogPacket { name: name.to_string(), severity, message };
-        self.send_packed(To::Log, packet.pack());
+    /// Sends everyone what `source` sent in another program, at that time there.
+    pub(super) fn send_for(&self, source: String, at: Duration, contents: Packed) {
+        let message = Msg { at, source: source.into(), src: self.node, dst: ALL_NODES, contents };
+        let _ = self.hub.send(HubMsg::Message(message));
     }
 
     /// Sends anything, unchecked.
-    pub(super) fn send_packed(&self, to: To, contents: Packed) -> bool {
-        let message = Msg { at: self.now(), source: self.source, src: self.node, to, contents };
+    pub(super) fn send_packed(&self, dst: NodeId, contents: Packed) -> bool {
+        let source = self.source.into();
+        let message = Msg { at: self.now(), source, src: self.node, dst, contents };
         self.hub.send(HubMsg::Message(message)).is_ok()
     }
 
-    /// From now on, `event` only hears from `nodes`, or from everyone if `ALL_NODES` is one of them.
-    pub(super) fn follow(&self, event: usize, nodes: Vec<NodeId>) {
-        let _ = self.hub.send(HubMsg::Follow { id: self.node, event, from: nodes });
+    /// From now on, `event` only hears what's in `from`.
+    pub(super) fn follow(&self, event: usize, from: Vec<Subscription>) {
+        let _ = self.hub.send(HubMsg::Follow { id: self.node, event, from });
     }
 }
 
@@ -158,41 +136,90 @@ macro_rules! nodes {
 
 pub use nodes;
 
-/// Which messages someone hears.
-pub enum Hears {
-    /// Everything that anyone sends: for `from all`.
-    All,
-    /// What's sent to this node, and what others send to everyone: for `from bus` and `to self`.
-    To(NodeId),
-    /// The same, but only what the nodes `from` send, or anyone if `ALL_NODES` is one of them: for `from`
-    /// a param or a field. `event` tells this node's events apart, so that `from` can change.
-    ToFrom {
-        /// Who it's sent to.
-        id: NodeId,
-        /// Which of its events.
-        event: usize,
-        /// Who sends it.
-        from: Vec<NodeId>,
-    },
+/// What a component hears: one type of message or any, from one node or from everyone.
+///
+/// Each event that's listed with `from` or `to` in `events!` becomes one of these. A component whose types
+/// are picked where it's spawned has a field with them instead, made with `subscribe`, and lists
+/// `Heard(Msg) from MyComponent.field`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Subscription {
+    /// `None` is any type.
+    schema: Option<Schema>,
+    /// Who sends it.
+    from: NodeId,
+    to: Audience,
 }
 
-impl Hears {
-    /// Whether that includes what `src` sends to the node `dst`. Without a `dst`, it isn't for any node.
-    fn includes(&self, src: NodeId, dst: Option<NodeId>) -> bool {
-        let is_for = |id| dst == Some(id) || (dst == Some(ALL_NODES) && src != id);
-        match self {
-            Self::All => true,
-            Self::To(id) => is_for(*id),
-            Self::ToFrom { id, from, .. } => {
-                is_for(*id) && from.iter().any(|node| [ALL_NODES, src].contains(node))
-            }
-        }
+/// Whose messages a component hears.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum Audience {
+    /// Its own, and what others send to everyone: `from bus`.
+    Bus,
+    /// Only its own: `to self`.
+    Itself,
+    /// Everyone's, and what it sends itself: `from all`.
+    All,
+}
+
+/// The same as `from bus` in `events!`: every `M` that anyone sends to everyone, or to the component that
+/// has this. With `subscribe::<LogPacket>()` it's the log.
+///
+/// `subscribe::<Msg>()` is the same as `from all`: everything that anyone sends, to anyone.
+pub fn subscribe<M: Received>() -> Subscription {
+    const { assert!(M::Contents::COMMANDS.is_empty(), "commands can't be subscribed to by type: use `Msg`") };
+    let to = if M::Contents::SCHEMA.is_some() { Audience::Bus } else { Audience::All };
+    Subscription::new::<M>(to)
+}
+
+impl Subscription {
+    pub(super) fn new<M: Received>(to: Audience) -> Self {
+        Self { schema: M::Contents::SCHEMA, from: ALL_NODES, to }
+    }
+
+    /// Only those that this node sends.
+    pub fn from(self, node: NodeId) -> Self {
+        Self { from: node, ..self }
+    }
+
+    /// Whatever this node sends to the component, or to everyone.
+    pub(super) fn any_from(node: NodeId) -> Self {
+        Self { schema: None, from: node, to: Audience::Bus }
+    }
+
+    /// Only this type, if it's for any.
+    pub(super) fn only(self, schema: Option<Schema>) -> Self {
+        Self { schema: self.schema.or(schema), ..self }
+    }
+
+    /// Whether it hears everyone's messages, as with `from all`.
+    pub fn is_from_all(&self) -> bool {
+        self.to == Audience::All
+    }
+
+    /// Whether `node` hears `message`, if it has this.
+    fn includes(&self, message: &Msg, node: NodeId) -> bool {
+        let is_own = message.dst == node;
+        let is_for_it = match self.to {
+            Audience::All => true,
+            Audience::Bus => is_own || (message.dst == ALL_NODES && message.src != node),
+            Audience::Itself => is_own,
+        };
+        is_for_it
+            && (self.from == ALL_NODES || self.from == message.src)
+            && self.schema.is_none_or(|schema| {
+                // The name too, because all telemetry has the same kind. Opening it checks the rest.
+                schema.kind == message.schema.kind && schema.name == message.schema.name
+            })
     }
 }
 
 /// Someone who hears messages.
 pub(super) struct Listener {
-    pub hears: Hears,
+    /// Whose this is.
+    pub node: NodeId,
+    /// Which of its events this is, so that what that one hears can change. `None` if it can't.
+    pub event: Option<usize>,
+    pub hears: Vec<Subscription>,
     /// Hands it a message; `false` if it has stopped.
     pub deliver: Box<dyn Fn(&Msg) -> bool + Send>,
 }
@@ -200,7 +227,7 @@ pub(super) struct Listener {
 /// Who hears what. The hub has the only one, and every message goes through it once.
 pub(super) struct Router {
     listeners: Vec<Listener>,
-    /// Whether messages still reach the nodes they're for.
+    /// Whether no component is stopping yet.
     open: bool,
 }
 
@@ -214,46 +241,36 @@ impl Router {
     }
 
     /// From now on, that event of `node` only hears `new`.
-    pub fn follow(&mut self, node: NodeId, which: usize, new: Vec<NodeId>) {
-        for listener in &mut self.listeners {
-            match &mut listener.hears {
-                Hears::ToFrom { id, event, from } if (*id, *event) == (node, which) => {
-                    from.clone_from(&new);
-                }
-                _ => {}
-            }
+    pub fn follow(&mut self, node: NodeId, event: usize, new: Vec<Subscription>) {
+        let mut listeners = self.listeners.iter_mut();
+        if let Some(listener) = listeners.find(|l| l.node == node && l.event == Some(event)) {
+            listener.hears = new;
         }
+    }
+
+    /// `node` has stopped.
+    pub fn leave(&mut self, node: NodeId) {
+        self.listeners.retain(|listener| listener.node != node);
     }
 
     pub fn is_open(&self) -> bool {
         self.open
     }
 
-    /// From now on, only `Hears::All` hears anything.
+    /// From now on, whoever a message is for may have stopped already.
     pub fn close(&mut self) {
         self.open = false;
     }
 
     /// Passes on one message, or says why it couldn't reach the node it's for.
     pub fn route(&mut self, message: &Msg) -> Result<(), String> {
-        let dst = match message.to {
-            To::Node(dst) if self.open => Some(dst),
-            // For no node, or from an instance that is stopping, to one that may have already.
-            _ => None,
-        };
-        let mut arrived = matches!(dst, None | Some(ALL_NODES));
-        self.listeners.retain(|listener| {
-            if !listener.hears.includes(message.src, dst) {
-                return true;
-            }
-            let running = (listener.deliver)(message);
-            arrived |= running && !matches!(listener.hears, Hears::All);
-            running
+        let mut missing = (self.open && message.dst != ALL_NODES).then_some(message.dst);
+        self.listeners.retain(|Listener { node, hears, deliver, .. }| {
+            missing = missing.filter(|dst| dst != node);
+            let is_wanted = hears.iter().any(|subscription| subscription.includes(message, *node));
+            !is_wanted || deliver(message)
         });
-        if arrived {
-            return Ok(());
-        }
-        let (to, name, source) = (dst.unwrap_or_default(), message.schema.name, message.source);
-        Err(format!("No node {to} ({name} from {source})"))
+        let Some(dst) = missing else { return Ok(()) };
+        Err(format!("No node {dst} ({} from {})", message.schema.name, message.source))
     }
 }

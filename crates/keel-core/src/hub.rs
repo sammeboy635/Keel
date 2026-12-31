@@ -21,10 +21,11 @@ use std::task::{self, Waker};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use super::bus::{Bus, Hears, Listener, NodeId, Router, ALL_NODES};
+use super::bus::{Bus, Listener, NodeId, Router, Subscription, ALL_NODES};
 use super::clock::{Clock, Time};
 use super::entry::Severity;
-use super::messages::{Contents, Msg, To};
+use super::events::Nodes;
+use super::messages::{Contents, Msg};
 use super::system::BUS;
 
 /// How many threads run components, unless `System::threads` says otherwise.
@@ -55,8 +56,8 @@ pub(super) enum HubMsg {
     /// Someone new who hears messages.
     Listen(Listener),
     /// This event of the node `id` only hears `from` now.
-    Follow { id: NodeId, event: usize, from: Vec<NodeId> },
-    /// From now on, messages between nodes are only recorded.
+    Follow { id: NodeId, event: usize, from: Vec<Subscription> },
+    /// From now on, components are stopping.
     CloseBus,
     /// The threads that run components.
     Threads(Vec<Worker>),
@@ -152,13 +153,18 @@ impl Hub {
         Bus::new(source, node, self.time.clone(), self.tx.clone())
     }
 
-    /// Calls `deliver` with every message from now on that `hears` includes, until it returns `false`.
-    pub fn listen(&self, hears: Hears, deliver: impl Fn(&Msg) -> bool + Send + 'static) {
-        self.send(HubMsg::Listen(Listener { hears, deliver: Box::new(deliver) }));
+    /// Calls `deliver` with every message from now on that `node` hears with `hears`, until it returns
+    /// `false`. Someone who isn't a component is on node 0.
+    pub fn listen(&self, node: NodeId, hears: &impl Nodes, deliver: impl Fn(&Msg) -> bool + Send + 'static) {
+        let (hears, deliver) = (hears.subscriptions(), Box::new(deliver));
+        self.add(Listener { node, event: None, hears, deliver });
     }
 
-    /// Drops messages between nodes from now on, after passing on those sent so far. Only
-    /// `from all` still hears them.
+    pub(super) fn add(&self, listener: Listener) {
+        self.send(HubMsg::Listen(listener));
+    }
+
+    /// From now on, it's fine if a message is for a node that has stopped.
     pub(super) fn close_bus(&self) {
         self.send(HubMsg::CloseBus);
     }
@@ -323,7 +329,7 @@ impl State {
     /// Tells every component about one of them.
     fn tell_everyone(&self, news: &impl Contents) {
         if self.router.is_open() {
-            self.bus.send_packed(To::Node(ALL_NODES), news.pack());
+            self.bus.send_packed(ALL_NODES, news.pack());
         }
     }
 
@@ -400,6 +406,7 @@ impl State {
                 self.bus.log(Severity::WARN, "Stopped a component: it can only await `ctx.next()`");
             }
             self.components.remove(&id);
+            self.router.leave(id);
             return self.tell_everyone(&InstanceStopped { id });
         }
         component.paused = paused;
