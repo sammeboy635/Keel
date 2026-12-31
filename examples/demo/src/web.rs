@@ -11,7 +11,6 @@ use keel_core::params::ParamAsk;
 use keel_core::prelude::*;
 use keel_support::handles::Handles;
 use keel_support::history::History;
-use keel_support::latest::LatestTlm;
 
 use crate::http::{content_type, listen, respond, stream_events, Request};
 
@@ -90,15 +89,7 @@ impl Component for Web {
             match event {
                 WebEvent::Cmd(WebCmd::Address) => log!(ctx, HI, "{address}"),
                 WebEvent::Instance(handle) => feed.add_instance(handle),
-                WebEvent::Recorded(item) => {
-                    if let Some(handle) = feed.handles.update(&item) {
-                        feed.changed.push(handle.name.to_string());
-                    }
-                    // The page shows those itself, where the line was typed.
-                    if item.schema != ConsoleAnswer::SCHEMA {
-                        feed.add(item);
-                    }
-                }
+                WebEvent::Recorded(item) => feed.add(item),
                 WebEvent::Typed(typed) => typist.send(typed, &ctx.bus),
                 WebEvent::Answered(answer) => typist.answered(answer),
                 WebEvent::Viewer(viewer) => {
@@ -162,10 +153,9 @@ fn serve(
 struct Feed {
     handles: Handles,
     /// The names of those that are new or had a param set, since the browsers were last sent anything.
-    changed: Vec<String>,
-    tlm: LatestTlm,
-    /// How many of those were already sent.
-    tlm_sent: u64,
+    changed: Vec<&'static str>,
+    /// The names of those with new telemetry since then.
+    new_tlm: Vec<&'static str>,
     /// Log lines and bus messages, for browsers that connect later too.
     log: History,
     log_sent: u64,
@@ -176,22 +166,26 @@ impl Feed {
         Self {
             handles: Handles::default(),
             changed: Vec::new(),
-            tlm: LatestTlm::default(),
-            tlm_sent: 0,
+            new_tlm: Vec::new(),
             log: History::new(KEEP),
             log_sent: 0,
         }
     }
 
     fn add_instance(&mut self, handle: Handle) {
-        self.changed.push(handle.name.to_string());
+        self.changed.push(handle.name);
         self.handles.add(handle);
     }
 
     fn add(&mut self, item: Msg) {
-        if item.is_tlm() {
-            self.tlm.add(item);
-        } else {
+        if let Some(handle) = self.handles.update(&item) {
+            let names = if item.is_tlm() { &mut self.new_tlm } else { &mut self.changed };
+            if !names.contains(&handle.name) {
+                names.push(handle.name);
+            }
+        }
+        // The page shows an answer itself, where the line was typed.
+        if !item.is_tlm() && item.schema != ConsoleAnswer::SCHEMA {
             self.log.add(item);
         }
     }
@@ -199,14 +193,14 @@ impl Feed {
     /// Sends what was added since the last call, if anything. Drops viewers that are gone or
     /// too far behind.
     fn send_news(&mut self, viewers: &mut Vec<SyncSender<String>>) {
-        let sent = (self.tlm_sent, self.log_sent) == (self.tlm.added(), self.log.added());
-        if sent && self.changed.is_empty() {
+        let log_is_sent = self.log_sent == self.log.added();
+        if log_is_sent && self.changed.is_empty() && self.new_tlm.is_empty() {
             return;
         }
         let update = self.update(false);
         viewers.retain(|viewer| viewer.try_send(update.clone()).is_ok());
         self.changed.clear();
-        self.tlm_sent = self.tlm.added();
+        self.new_tlm.clear();
         self.log_sent = self.log.added();
     }
 
@@ -214,11 +208,10 @@ impl Feed {
     /// If it's there, the page starts over with this update. `skipped` is how many log lines
     /// came too fast to send.
     fn update(&self, all: bool) -> String {
-        let is_changed = |handle: &Handle| self.changed.iter().any(|name| name == handle.name);
-        let instances = self.handles.iter().filter(|handle| all || is_changed(handle));
+        let instances = self.handles.iter().filter(|handle| all || self.changed.contains(&handle.name));
         let instances = list(instances.map(instance_json));
-        let tlm = self.tlm.since(if all { 0 } else { self.tlm_sent });
-        let tlm = list(tlm.filter_map(tlm_json));
+        let with_news = self.handles.iter().filter(|handle| all || self.new_tlm.contains(&handle.name));
+        let tlm = list(with_news.filter_map(|handle| tlm_json(handle.tlm.as_deref()?)));
         let first = if all { 0 } else { self.log_sent };
         let kept = self.log.since(first).count() as u64;
         let skipped = if all { 0 } else { self.log.added() - first - kept };

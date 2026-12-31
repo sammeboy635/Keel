@@ -79,7 +79,7 @@ impl Component for Link {
                 LinkEvent::Arrived(StreamBytes { data }) => ctx.bus.pass_on(&data, &self.receive),
                 LinkEvent::Port(StreamStatus { open: now_open }) => {
                     if now_open && !open {
-                        for tlm in latest.since(0) {
+                        for tlm in latest.iter() {
                             send!(ctx, self.port, StreamBytes { data: tlm.to_bytes() });
                         }
                     }

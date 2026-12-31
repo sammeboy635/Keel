@@ -35,7 +35,7 @@ These come first, because someone using keel can run into them.
 
 | # | What's doubled | Fix | What we lose | Size | You |
 |---|---|---|---|---|---|
-| B1 | `Msg` has the sender's name (`source`) and its ID (`src`) | Your idea: only the ID, with names looked up from a list | A receiver needs the list to show a name. Links have to send theirs, and say which program an ID is from | Large | |
+| B1 | `Msg` has the sender's name (`source`) and its ID (`src`) | Your idea: only the ID, with names looked up from a list. A link sends its list, so the other side's instances get a `Handle` here too, and `tlm list` and the web page show their telemetry | A receiver needs the list to show a name. Links have to send theirs, and say which program an ID is from | Large | |
 | B2 | A `ParamChange` says who it's about in the `Msg` itself, but `InstanceStopped`, `Stuck`, and `Recovered` come from node 0 and have an `id` field | Send them from that instance's ID, and drop the field | The hub speaks for a component, which could look odd in the log. Easier after B1, because the hub doesn't know names | Small | |
 | B3 | Wiring is written twice: `Serial { to: GNSS }` and `Septentrio { port: GNSS_PORT }`. If they don't match, nothing says so | Drop `to`. A port sends to everyone, and whoever wants it lists `from X.port`, as they already do | A plain `Msg from bus` would also hear raw bytes. No component lists that today | Medium | |
 | B4 | `Connection` does opening, closing, and counting for `Serial` and `Udp`. `SecureTcp` and `Lora` do it again themselves | Have `SecureTcp` use it. Leave `Lora`, whose queue is really different | Maybe a more general `Connection`. If it doesn't get simpler, I stop | Medium | |

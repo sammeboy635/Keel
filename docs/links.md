@@ -102,7 +102,7 @@ The other side looks for the kind in its `receive` list. If it's there, the link
 - **Nothing goes around in circles.** A link never hears what it sent itself, so it doesn't forward what just arrived.
 - **Messages can get lost,** and all of them are while the port is closed or the radio is off. Neither side is told.
 - **It can't send every `Msg`.** That would include its own packets to the port. List the types instead.
-- **Telemetry goes by type.** With `subscribe::<PingerTlm>()` in `send` and `PingerTlm::SCHEMA` in `receive`, the other side has it as if it were its own, under the same instance name. It's sent each time it changes, which can be a lot for a radio, and the latest again when the port opens.
+- **Telemetry goes by type.** With `subscribe::<PingerTlm>()` in `send` and `PingerTlm::SCHEMA` in `receive`, the other side has it as if it were its own, under the same instance name. It's sent each time it changes, which can be a lot for a radio, and the latest again when the port opens. The recorder keeps it. The console and the web page don't show it yet, because they only show this program's instances.
 - **Nothing that the link's own port sends is forwarded.** Otherwise a port that logs "Can't send" would be sent that line, and log it again.
 - **Spawn the link before its port,** or it misses that the port opened.
 - **Commands can't be received.** Nothing is signed, so whoever can reach the port could send them.

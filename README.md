@@ -258,7 +258,7 @@ Both work without a simulation too, but then nothing says when the command is do
 |---|---|
 | [`crates/keel-core`](crates/keel-core) | the library |
 | [`crates/components`](crates/components) | components ready to spawn, each a crate of its own, so that a program only builds what it uses: [`console`](crates/components/console) prints the log and runs typed lines, [`health`](crates/components/health) warns when a component hangs or stops, [`link`](crates/components/link) forwards messages to another computer that runs keel, [`recorder`](crates/components/recorder) records everything to files, [`saver`](crates/components/saver) keeps params across restarts, [`secure`](crates/components/secure) connects two programs that have the same key, encrypted, [`stream`](crates/components/stream) connects devices on serial ports and UDP |
-| [`crates/support`](crates/support) | what several components use: [`history`](crates/support/src/history.rs) keeps the latest lines and messages, [`latest`](crates/support/src/latest.rs) the last telemetry from each instance, and [`handles`](crates/support/src/handles.rs) a handle to every instance, with its params; [`mcap`](crates/support/src/mcap.rs) writes recordings |
+| [`crates/support`](crates/support) | what several components use: [`history`](crates/support/src/history.rs) keeps the latest lines and messages, [`latest`](crates/support/src/latest.rs) the last telemetry from each instance, and [`handles`](crates/support/src/handles.rs) how every instance is now: its params, its telemetry, and whether it's running; [`mcap`](crates/support/src/mcap.rs) writes recordings |
 | [`crates/testing`](crates/testing) | what the tests of several crates use |
 
 In the library:

@@ -154,7 +154,7 @@ impl Recorder {
 fn sent_now(ctx: &Context<Recorder>, latest: &LatestTlm) -> Vec<Msg> {
     let at = ctx.now();
     let copy = |item: &Msg| Msg { at, ..item.clone() };
-    latest.since(0).map(copy).collect()
+    latest.iter().map(copy).collect()
 }
 
 fn close(ctx: &Context<Recorder>, recording: Option<Recording>) {

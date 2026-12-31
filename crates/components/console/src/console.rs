@@ -8,7 +8,6 @@ use keel_core::schema::hex;
 use keel_core::system::BUS;
 use keel_support::handles::Handles;
 use keel_support::history::History;
-use keel_support::latest::LatestTlm;
 
 use crate::screen;
 use crate::typist::{Answer, ConsoleAnswer, ConsoleLine};
@@ -78,7 +77,6 @@ impl Component for Console {
             match event {
                 ConsoleEvent::Instance(handle) => state.handles.add(handle),
                 ConsoleEvent::Recorded(item) => {
-                    state.handles.update(&item);
                     if let Some(change) = item.open::<ParamChange>() {
                         state.answer_setting(&change);
                     }
@@ -135,7 +133,6 @@ struct State {
     handles: Handles,
     /// Log lines and messages, printed or not.
     history: History,
-    tlm: LatestTlm,
     muted: Vec<String>,
     /// Params being set, for those who typed that.
     setting: Vec<Setting>,
@@ -154,7 +151,6 @@ impl State {
         Self {
             handles: Handles::default(),
             history: History::new(keep),
-            tlm: LatestTlm::default(),
             muted: Vec::new(),
             setting: Vec::new(),
         }
@@ -275,7 +271,7 @@ impl State {
             format!("{name:<24} {value:<12} {level:<5} {doc}")
         };
         let mut lines = vec![row("NAME", "VALUE", "LOG", "DESC")];
-        for item in self.tlm.since(0) {
+        for item in self.handles.tlm() {
             let values = item.schema.decode(&item.payload).unwrap_or_default();
             for (field, value) in item.schema.fields.iter().zip(values) {
                 let name = format!("{}.{}", item.source, field.name);
@@ -311,12 +307,10 @@ impl State {
 /// Printing.
 impl State {
     fn record(&mut self, item: Msg, params: &ConsoleParams) {
-        // Whoever typed the line shows it. `console show` would also repeat its own earlier answers.
-        if item.schema == ConsoleAnswer::SCHEMA {
+        self.handles.update(&item);
+        // Whoever typed the line shows its answer. `console show` would also repeat its own earlier ones.
+        if item.is_tlm() || item.schema == ConsoleAnswer::SCHEMA {
             return;
-        }
-        if item.is_tlm() {
-            return self.tlm.add(item);
         }
         if self.prints(&item, params) {
             self.print(&item, params);
@@ -333,7 +327,7 @@ impl State {
     }
 
     fn print_tlm(&self, at: Duration, params: &ConsoleParams) {
-        for item in self.tlm.since(0).filter(|item| self.prints(item, params)) {
+        for item in self.handles.tlm().filter(|item| self.prints(item, params)) {
             self.print(&Msg { at, ..item.clone() }, params);
         }
     }
@@ -410,7 +404,7 @@ mod tests {
         }
         let (tx, recorded) = mpsc::channel();
         hub.listen(ALL_NODES, &subscribe::<Msg>(), move |item| tx.send(item.clone()).is_ok());
-        send(&|name| hub.bus(name, 1));
+        send(&|name| hub.bus(name, if name == "b" { 2 } else { 1 }));
         hub.stop();
         let mut state = State::new(KEEP);
         let (handles, instances) = mpsc::channel();
@@ -503,9 +497,9 @@ mod tests {
         ];
         assert_eq!(text(state.show(None, 10)), expected);
 
-        let sources: Vec<_> = state.tlm.since(0).map(|item| &item.source).collect();
+        let sources: Vec<_> = state.handles.tlm().map(|item| &item.source).collect();
         assert_eq!(sources, ["a", "b"]);
-        let Packed { schema, payload } = &state.tlm.of("a").unwrap().contents;
+        let Packed { schema, payload } = &state.handles.tlm().next().unwrap().contents;
         // n is 0, so it isn't sent.
         assert_eq!(payload[..], [0x08, 1, 0x19, 0, 0, 0, 0, 0, 0, 0x04, 0x40]);
         let values = [Value::Bool(true), Value::Uint(0), Value::Float(2.5)];
