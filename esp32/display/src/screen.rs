@@ -78,7 +78,8 @@ type Driver = Ssd1306<
 
 pub struct Screen {
     /// Keeps a copy of every pixel, and only sends the part that was drawn on.
-    driver: Driver,
+    /// In a box, because that copy is 1 KB, and `run` would hold space for it several times.
+    driver: Box<Driver>,
     reset: PinDriver<'static, Output>,
     power: PinDriver<'static, Output>,
 }
@@ -91,7 +92,7 @@ impl Screen {
         let driver = Ssd1306::new(interface, DisplaySize128x64, DisplayRotation::Rotate0)
             .into_buffered_graphics_mode();
         Ok(Self {
-            driver,
+            driver: Box::new(driver),
             reset: PinDriver::output(pins.reset)?,
             power: PinDriver::output(pins.power)?,
         })
@@ -118,7 +119,7 @@ impl Screen {
         let text = format!("{text:<COLUMNS$.COLUMNS$}");
         let corner = Point::new(0, (TOP + line * LINE_HEIGHT) as i32);
         // It only draws on the copy, which can't fail.
-        let _ = Text::with_baseline(&text, corner, STYLE, Baseline::Top).draw(&mut self.driver);
+        let _ = Text::with_baseline(&text, corner, STYLE, Baseline::Top).draw(&mut *self.driver);
     }
 
     /// Sends what was drawn. All of the screen takes about 25 ms, and one line about 6.
