@@ -23,7 +23,7 @@ commands! {
 
 events! {
     pub enum PongerEvent {
-        Cmd(PongerCmd),
+        Cmd(PongerCmd) to self,
         Ping(Msg<PingMsg>) from bus,
     }
 }

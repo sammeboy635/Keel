@@ -31,11 +31,11 @@ commands! {
 
 events! {
     pub enum SerialEvent {
-        Cmd(SerialCmd),
+        Cmd(SerialCmd) to self,
         PathChanged on SerialParams.path,
         BaudChanged on SerialParams.baud,
         /// Someone sent this port bytes for its device.
-        Write(Msg<StreamBytes>) to self,
+        Write(StreamBytes) to self,
         /// The device sent these bytes.
         Read(Vec<u8>),
         /// Reading failed, for example because the device was unplugged.

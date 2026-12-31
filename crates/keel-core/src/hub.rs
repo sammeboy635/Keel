@@ -161,8 +161,8 @@ impl Hub {
         self.send(HubMsg::Attach(Attached { id, from: Some(from), deliver: Box::new(deliver) }));
     }
 
-    /// Drops messages between nodes from now on, after passing on those sent so far. The log
-    /// still gets them.
+    /// Drops messages between nodes from now on, after passing on those sent so far. Only
+    /// `from all` still hears them.
     pub(super) fn close_bus(&self) {
         self.send(HubMsg::CloseBus);
     }

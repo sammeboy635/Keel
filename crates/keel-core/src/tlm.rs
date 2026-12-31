@@ -7,31 +7,29 @@
 use std::ops::Deref;
 
 use super::log::Emitter;
-use super::messages::{Packed, To};
+use super::messages::{Contents, Packed, To};
 use super::schema::Schema;
 
-/// A component's telemetry. Implemented by `telemetry!`.
-pub trait TlmTable: Default + Clone + Send + 'static {
-    /// Its name and fields.
-    const SCHEMA: Schema;
-
-    /// Encodes the whole table as proto3.
-    fn to_bytes(&self) -> Vec<u8>;
+/// A component's telemetry: a message with all of its values. Implemented by `telemetry!`.
+pub trait TlmTable: Contents + Default + Clone + Send {
     /// Logs the text of each field that has one and is different from `old`.
     fn log_changes(&self, old: &Self, log: &Emitter);
 }
 
-impl TlmTable for () {
-    const SCHEMA: Schema = Schema {
-        kind: 0,
-        name: "",
-        fields: &[],
-    };
+/// For components without telemetry.
+impl Contents for () {
+    const KIND: Option<u32> = Some(0);
 
-    fn to_bytes(&self) -> Vec<u8> {
-        Vec::new()
+    fn pack(&self) -> Packed {
+        Packed { schema: Schema { kind: 0, name: "", fields: &[] }, payload: Vec::new() }
     }
 
+    fn unpack(_: &Packed) -> Option<Self> {
+        None
+    }
+}
+
+impl TlmTable for () {
     fn log_changes(&self, _: &Self, _: &Emitter) {}
 }
 
@@ -42,7 +40,7 @@ impl TlmTable for () {
 pub struct Tlm<T> {
     table: T,
     /// The table as it was last sent.
-    sent: Vec<u8>,
+    sent: Packed,
     log: Emitter,
 }
 
@@ -50,7 +48,7 @@ impl<T: TlmTable> Tlm<T> {
     /// Starts from defaults and sends them.
     pub fn new(log: Emitter) -> Self {
         let table = T::default();
-        let sent = table.to_bytes();
+        let sent = table.pack();
         let tlm = Self { table, sent, log };
         tlm.send();
         tlm
@@ -63,17 +61,16 @@ impl<T: TlmTable> Tlm<T> {
         let old = self.table.clone();
         change(&mut self.table);
         self.table.log_changes(&old, &self.log);
-        let bytes = self.table.to_bytes();
-        if bytes != self.sent {
-            self.sent = bytes;
+        let new = self.table.pack();
+        if new.payload != self.sent.payload {
+            self.sent = new;
             self.send();
         }
     }
 
     fn send(&self) {
-        if !T::SCHEMA.fields.is_empty() {
-            let contents = Packed { schema: T::SCHEMA, payload: self.sent.clone() };
-            self.log.send(self.log.now(), To::Tlm, contents);
+        if !self.sent.schema.fields.is_empty() {
+            self.log.send(self.log.now(), To::Tlm, self.sent.clone());
         }
     }
 }
@@ -122,6 +119,9 @@ pub use tlm;
 /// their type's default. Field names are part of the ground interface, as
 /// `<instance>.<field>`: keep them stable. They become a proto3 message with fields numbered
 /// from 1 in order, so add new ones at the end.
+///
+/// Another component gets all of it at once, each time any of it changes, by listing
+/// `Pinger(Msg<PingerTlm>) from all`.
 #[macro_export]
 macro_rules! telemetry {
     (@log) => { None };
@@ -134,8 +134,9 @@ macro_rules! telemetry {
             $( #[doc = $doc] pub $field: $ty, )*
         }
 
-        impl $crate::tlm::TlmTable for $name {
-            const SCHEMA: $crate::schema::Schema = $crate::schema::Schema {
+        impl $name {
+            /// Its name and fields.
+            pub const SCHEMA: $crate::schema::Schema = $crate::schema::Schema {
                 kind: 0,
                 name: stringify!($name),
                 fields: &$crate::schema::number([$(
@@ -148,17 +149,11 @@ macro_rules! telemetry {
                     },
                 )*]),
             };
+        }
 
-            fn to_bytes(&self) -> Vec<u8> {
-                let mut out = Vec::with_capacity(64);
-                let mut number = 0;
-                $(
-                    number += 1;
-                    $crate::schema::Field::to_wire(&self.$field).put(number, &mut out);
-                )*
-                out
-            }
+        $crate::contents!($name { $( $field ),* });
 
+        impl $crate::tlm::TlmTable for $name {
             #[allow(unused_variables)]
             fn log_changes(&self, old: &Self, log: &$crate::log::Emitter) {
                 let Self { $( $field ),* } = self;

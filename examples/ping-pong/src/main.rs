@@ -4,12 +4,12 @@ use std::thread;
 use std::time::Duration;
 
 use keel_core::prelude::*;
-use keel_ping_pong::pinger::{Pinger, PingerCmd, PingerEvent};
-use keel_ping_pong::ponger::{Ponger, PongerCmd, PongerEvent};
+use keel_ping_pong::pinger::{Pinger, PingerCmd};
+use keel_ping_pong::ponger::{Ponger, PongerCmd};
 
 events! {
     enum PrinterEvent {
-        Line(Msg<LogPacket>) from log,
+        Line(LogPacket) from all,
     }
 }
 
@@ -25,7 +25,7 @@ impl Component for Printer {
         while let Some(event) = ctx.next().await {
             match event {
                 PrinterEvent::Line(line) => {
-                    let LogPacket { timestamp_us, severity, module, message, .. } = line.contents;
+                    let LogPacket { timestamp_us, severity, module, message, .. } = line;
                     let time = timestamp_us.as_secs_f64();
                     println!("{time:.3} {severity} {module}: {message}");
                 }
@@ -46,14 +46,14 @@ fn main() {
 
     // First, so it doesn't miss anything.
     system.spawn("printer", PRINTER, Printer);
-    let ponger = system.spawn("ponger", PONGER, Ponger);
+    system.spawn("ponger", PONGER, Ponger);
     // Two instances of one component. Each only gets the pongs to its own pings.
-    let nav = system.spawn("nav_pinger", NAV_PINGER, Pinger { ponger: PONGER });
-    let aux = system.spawn("aux_pinger", AUX_PINGER, Pinger { ponger: PONGER });
+    system.spawn("nav_pinger", NAV_PINGER, Pinger { ponger: PONGER });
+    system.spawn("aux_pinger", AUX_PINGER, Pinger { ponger: PONGER });
 
-    ponger.send(PongerEvent::Cmd(PongerCmd::Start));
-    nav.send(PingerEvent::Cmd(PingerCmd::Start));
-    aux.send(PingerEvent::Cmd(PingerCmd::Send { count: 100 }));
+    system.send(PONGER, PongerCmd::Start);
+    system.send(NAV_PINGER, PingerCmd::Start);
+    system.send(AUX_PINGER, PingerCmd::Send { count: 100 });
 
     thread::sleep(Duration::from_secs(5));
     system.shutdown();

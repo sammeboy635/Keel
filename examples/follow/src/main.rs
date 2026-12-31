@@ -61,7 +61,7 @@ fn set(handles: &[Handle], instance: &str, param: &'static str, value: u32) {
 
 events! {
     enum PrinterEvent {
-        Line(Msg<LogPacket>) from log,
+        Line(LogPacket) from all,
     }
 }
 
@@ -77,7 +77,7 @@ impl Component for Printer {
         while let Some(event) = ctx.next().await {
             match event {
                 PrinterEvent::Line(line) => {
-                    let LogPacket { timestamp_us, severity, module, message, .. } = line.contents;
+                    let LogPacket { timestamp_us, severity, module, message, .. } = line;
                     let time = timestamp_us.as_secs_f64();
                     println!("{time:.3} {severity} {module}: {message}");
                 }

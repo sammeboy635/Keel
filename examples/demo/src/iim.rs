@@ -53,13 +53,13 @@ commands! {
 
 events! {
     pub enum IimEvent {
-        Cmd(IimCmd),
+        Cmd(IimCmd) to self,
         /// Something the IMU is told during setup has changed.
         SetupChanged on IimParams.{rate_div, pps_sync},
         /// The IMU sent something: samples, or answers.
-        Received(Msg<StreamBytes>) from Iim.port,
+        Received(StreamBytes) from Iim.port,
         /// The port opened or closed.
-        Port(Msg<StreamStatus>) from Iim.port,
+        Port(StreamStatus) from Iim.port,
         /// Time to show the latest sample, and to see whether any came since the last time.
         Check every 1 s,
         /// Time to send the IMU a command.

@@ -6,8 +6,8 @@ use std::time::Duration;
 use keel_core::prelude::*;
 use keel_ping_pong::messages::{PingMsg, PongMsg};
 use keel_ping_pong::pinger::{Pinger, PingerCmd, PingerEvent, PingerParams};
-use keel_ping_pong::ponger::{Ponger, PongerCmd, PongerEvent};
-use keel_recorder::{Recorder, RecorderCmd, RecorderEvent};
+use keel_ping_pong::ponger::{Ponger, PongerCmd};
+use keel_recorder::{Recorder, RecorderCmd};
 use keel_saver::Saver;
 use keel_testing::Operator;
 
@@ -52,12 +52,12 @@ fn records_messages_tlm_and_log_until_the_end() {
     let dir = std::env::temp_dir().join(format!("keel-recorder-{}", std::process::id()));
     let mut system = System::new(Clock::os());
     let recorder = system.spawn("recorder", 4, Recorder { dir: dir.clone() });
-    recorder.send(RecorderEvent::Cmd(RecorderCmd::Start));
+    system.send(recorder.id, RecorderCmd::Start);
     let ponger = system.spawn("ponger", 1, Ponger);
     let pinger = system.spawn("pinger", 2, Pinger { ponger: ponger.id });
     system.spawn("last_words", 3, LastWords);
-    ponger.send(PongerEvent::Cmd(PongerCmd::Start));
-    pinger.send(PingerEvent::Cmd(PingerCmd::Send { count: 41 }));
+    system.send(ponger.id, PongerCmd::Start);
+    system.send(pinger.id, PingerCmd::Send { count: 41 });
     std::thread::sleep(Duration::from_millis(100));
     system.shutdown();
 

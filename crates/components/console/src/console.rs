@@ -45,9 +45,9 @@ commands! {
 
 events! {
     pub enum ConsoleEvent {
-        Cmd(ConsoleCmd),
+        Cmd(ConsoleCmd) to self,
         Instance(Handle),
-        Recorded(Msg) from log,
+        Recorded(Msg) from all,
         /// An instance's params, when it starts and whenever one is set.
         Params((&'static str, Vec<ParamInfo>)),
         /// Someone typed a line; see `run`.
@@ -237,7 +237,7 @@ impl State {
                 Err(Rejected(format!("Unknown {group} command (try 'help')")))
             }
             [name, command @ ..] => match self.find(name) {
-                Some(instance) => instance.handle.command(command).map(|()| {
+                Some(instance) => instance.handle.command(&ctx.bus, command).map(|()| {
                     log!(ctx, HI, "Ran {}", words.join(" "));
                     String::new()
                 }),
@@ -278,7 +278,7 @@ impl State {
     fn help(&self) -> String {
         let mut lines = vec!["Instance commands:".to_string()];
         for Instance { handle, .. } in &self.instances {
-            for c in handle.commands {
+            for c in &handle.commands {
                 let usage = c.usage(handle.name);
                 lines.push(format!("  {usage:<36} {} (code {})", c.doc, c.code));
             }
@@ -461,7 +461,7 @@ mod tests {
         hub.stop();
         let mut state = State::new(KEEP);
         for (name, id) in [("a", 1), ("b", 2)] {
-            let handle = Handle::new(name, id, |_| false);
+            let handle = Handle::new(name, id, Vec::new(), |_| false);
             state.instances.push(Instance { handle, params: Vec::new() });
         }
         for item in recorded {

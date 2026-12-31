@@ -20,11 +20,11 @@ commands! {
 
 events! {
     pub enum SaverEvent {
-        Cmd(SaverCmd),
+        Cmd(SaverCmd) to self,
         /// A component started: give it back its saved values.
         Instance(Handle),
-        /// Someone's param was set. From the log, because that still works during shutdown.
-        Changed(Msg<ParamChange>) from log,
+        /// Someone's param was set. `from all` still works during shutdown.
+        Changed(Msg<ParamChange>) from all,
     }
 }
 

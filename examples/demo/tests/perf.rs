@@ -11,16 +11,12 @@ use std::time::{Duration, Instant};
 
 use keel_core::prelude::*;
 use keel_ping_pong::messages::{PingMsg, PongMsg};
-use keel_ping_pong::pinger::PingerCmd;
-use keel_ping_pong::ponger::{Ponger, PongerCmd, PongerEvent};
+use keel_ping_pong::ponger::{Ponger, PongerCmd};
 
 const TIMEOUT: Duration = Duration::from_secs(60);
 
 events! {
     enum BenchEvent {
-        /// Required, but nothing sends one.
-        #[allow(dead_code)]
-        Cmd(PingerCmd),
         Msg(Msg) from bus,
         /// The number of the timer that fired.
         Tick(usize),
@@ -110,7 +106,7 @@ impl Component for Ticker {
 fn round_trip(name: &str, in_flight: usize, count: usize) {
     let mut system = quiet_system(Clock::os());
     let ponger = system.spawn("ponger", 1, Ponger);
-    ponger.send(PongerEvent::Cmd(PongerCmd::Start));
+    system.send(ponger.id, PongerCmd::Start);
     let (result, rx) = mpsc::channel();
     let start = Instant::now();
     system.spawn("caller", 2, Caller { dst: ponger.id, in_flight, count, result });

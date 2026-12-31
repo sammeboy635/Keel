@@ -58,7 +58,7 @@ commands! {
 
 events! {
     pub enum LoraEvent {
-        Cmd(LoraCmd),
+        Cmd(LoraCmd) to self,
         Send(Msg<LoraSend>) from bus,
         Switched on LoraParams.enabled,
         SettingsChanged on LoraParams.{frequency_khz, bandwidth, spreading_factor, power_dbm},

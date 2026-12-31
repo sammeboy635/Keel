@@ -1,10 +1,8 @@
-//! The log: one stream of everything that components send.
+//! Log lines, and `Emitter`, which a component sends everything with.
 //!
-//! Log lines, telemetry, param changes, and bus messages are all the same thing here: a
-//! `Msg`. Only its `To` and its schema tell them apart.
-//!
-//! It keeps and prints nothing itself. It passes everything on to the components that
-//! list something `from log`: one type, or any `Msg`, as the console and the recorder do.
+//! A log line is a `Msg` on the bus like any other, but it isn't addressed to anyone. keel keeps and
+//! prints none itself: that's up to the components that list `Line(LogPacket) from all`, or any `Msg`,
+//! as the console and the recorder do.
 
 use std::sync::mpsc::Sender;
 use std::time::Duration;
@@ -15,7 +13,7 @@ use super::entry::{LogPacket, Severity};
 use super::hub::HubMsg;
 use super::messages::{Contents, Msg, Packed, To};
 
-/// One instance's handle to the log, stamped with its name and the mission time.
+/// What one instance sends with. It stamps each message with the instance's name and the mission time.
 #[derive(Clone)]
 pub struct Emitter {
     source: &'static str,

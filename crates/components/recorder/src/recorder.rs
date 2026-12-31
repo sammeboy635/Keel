@@ -38,8 +38,8 @@ commands! {
 
 events! {
     pub enum RecorderEvent {
-        Cmd(RecorderCmd),
-        Recorded(Msg) from log,
+        Cmd(RecorderCmd) to self,
+        Recorded(Msg) from all,
         /// Time to decide whether to record.
         Begin after BEGIN_AFTER,
         /// Time to write buffered data to disk.

@@ -2,8 +2,8 @@
 
 use std::sync::Arc;
 
-use super::bus::{NodeId, ALL_NODES};
-use super::commands::{CommandMeta, CommandTable};
+use super::bus::{NodeId, Port, ALL_NODES};
+use super::commands::CommandMeta;
 use super::error::Rejected;
 use super::log::{log, Emitter};
 use super::messages::{Contents, To};
@@ -12,9 +12,6 @@ use super::schema::Value;
 
 /// Something to run as an instance, between its events.
 pub type Call = Box<dyn FnOnce(&mut Host) + Send>;
-
-/// Parses a command's arguments and sends it; `Ok(false)` if the instance has stopped.
-type ParseAndSend = Arc<dyn Fn(&str, &[&str]) -> Result<bool, Rejected> + Send + Sync>;
 
 /// Reaches one instance, whatever its type. A component that lists `Instance(Handle)` in
 /// `events!` gets one for every other instance.
@@ -25,9 +22,8 @@ pub struct Handle {
     /// Its node ID.
     pub id: NodeId,
     /// What it can be told to do.
-    pub commands: &'static [CommandMeta],
+    pub commands: Vec<CommandMeta>,
     call: Arc<dyn Fn(Call) -> bool + Send + Sync>,
-    send: ParseAndSend,
 }
 
 impl Handle {
@@ -35,30 +31,15 @@ impl Handle {
     pub fn new(
         name: &'static str,
         id: NodeId,
+        commands: Vec<CommandMeta>,
         call: impl Fn(Call) -> bool + Send + Sync + 'static,
     ) -> Self {
-        Self {
-            name,
-            id,
-            commands: &[],
-            call: Arc::new(call),
-            send: Arc::new(|_, _| Ok(false)),
-        }
+        Self { name, id, commands, call: Arc::new(call) }
     }
 
-    /// Adds the instance's commands; `send` returns `false` if it has stopped.
-    pub fn with_commands<C: CommandTable>(
-        mut self,
-        send: impl Fn(C) -> bool + Send + Sync + 'static,
-    ) -> Self {
-        self.commands = C::CATALOG;
-        self.send = Arc::new(move |variant, args| C::parse(variant, args).map(&send));
-        self
-    }
-
-    /// Sends a command as an operator would type it: `[command, args..]`. Doesn't wait for
-    /// the instance to handle it.
-    pub fn command(&self, words: &[&str]) -> Result<(), Rejected> {
+    /// Sends a command as an operator would type it, `[command, args..]`, from whoever `bus` belongs to.
+    /// Doesn't wait for the instance to handle it.
+    pub fn command(&self, bus: &Port, words: &[&str]) -> Result<(), Rejected> {
         let instance = self.name;
         let [name, args @ ..] = words else {
             return Err(Rejected(format!("Missing {instance} command (try 'help')")));
@@ -67,11 +48,14 @@ impl Handle {
             let text = format!("Unknown {instance} command: {name} (try 'help')");
             return Err(Rejected(text));
         };
-        match (self.send)(meta.variant, args) {
-            Ok(true) => Ok(()),
-            Ok(false) => Err(Rejected(format!("Module is not running: {instance}"))),
-            Err(e) => Err(Rejected(format!("{e}\nUsage: {}", meta.usage(instance)))),
+        let command = (meta.parse)(args)
+            .map_err(|e| Rejected(format!("{e}\nUsage: {}", meta.usage(instance))))?;
+        // Asks it to do nothing, which tells whether it's still there.
+        if !self.call(|_| {}) {
+            return Err(Rejected(format!("Module is not running: {instance}")));
         }
+        bus.send_packed(self.id, command);
+        Ok(())
     }
 
     /// Runs `f` as the instance, between its events. Doesn't wait for it;

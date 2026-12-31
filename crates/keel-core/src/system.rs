@@ -11,15 +11,18 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::address::{Address, Mail};
-use super::bus::{Following, NodeId, ALL_NODES};
+use super::bus::{Following, NodeId, Port, ALL_NODES};
 use super::channel::Deliver;
 use super::clock::{Clock, Time};
+use super::commands::{CommandMeta, COMMANDS};
 use super::context::{Context, NodeParam};
+use super::entry::Severity;
 use super::error::Rejected;
 use super::events::{Events, FromNode, Subscriptions};
 use super::handle::Handle;
 use super::hub::{Advance, Hub};
-use super::messages::Msg;
+use super::log::Emitter;
+use super::messages::{Contents, Msg, To};
 use super::params::{ParamTable, Params};
 use super::tlm::TlmTable;
 use super::when::When;
@@ -89,12 +92,15 @@ impl<C: Component> Spawn for With<C> {
 /// The bus's name in the log.
 pub const BUS: &str = "bus";
 
+/// What the log calls the program itself, when it sends something with `System::send`.
+pub const MAIN: &str = "main";
+
 /// Names already used by the console or the framework, so no instance can have them.
-const RESERVED: [&str; 7] = ["param", "tlm", "help", "quit", "exit", "all", BUS];
+const RESERVED: [&str; 8] = ["param", "tlm", "help", "quit", "exit", "all", BUS, MAIN];
 
 struct Instance {
     handle: Handle,
-    /// Lists something `from log`, so it stops after the others.
+    /// Lists something `from all`, so it stops after the others.
     outlasts: bool,
     quit: Box<dyn Fn()>,
     /// Ends when it has finished.
@@ -106,6 +112,8 @@ struct Instance {
 /// Spawn the instances, `wait`, then `shutdown`.
 pub struct System {
     hub: Hub,
+    /// For what the program itself sends.
+    main: Port,
     instances: Vec<Instance>,
     /// Those that list `Instance` in their events.
     reaching: Vec<Deliver<Handle>>,
@@ -145,8 +153,10 @@ impl System {
 
     fn on(time: Time) -> Self {
         let (quit, quits) = mpsc::channel();
+        let hub = Hub::start(time);
         Self {
-            hub: Hub::start(time),
+            main: Port::new(hub.emitter(MAIN, ALL_NODES)),
+            hub,
             instances: Vec::new(),
             reaching: Vec::new(),
             quit,
@@ -185,16 +195,17 @@ impl System {
         };
         let events = Subscriptions::<C::Event>::new();
         check_timed(name, &events.timed, &component);
-        let outlasts = !events.from_log.is_empty();
+        let outlasts = !events.from_all.is_empty();
 
         let (tx, mail) = mpsc::channel();
         let address = Address { id, tx, seat: self.hub.seat() };
-        if !events.from_log.is_empty() {
-            self.hub.listen(address.listener(events.from_log));
+        if !events.from_all.is_empty() {
+            self.hub.listen(address.listener(events.from_all));
         }
         let handle = address.handle(name);
         self.introduce(&handle, &address, events.instance);
-        self.hub.attach(id, address.listener(events.from_bus));
+        let from_bus = address.listener(events.from_bus);
+        self.hub.attach(id, warn_of_others(events.commands, self.hub.emitter(name, id), from_bus));
         let nodes = self.attach_nodes(name, &address, events.from_node, &component, &params.now);
 
         let log = self.hub.emitter(name, id);
@@ -290,10 +301,18 @@ impl System {
         let Some(found) = found else {
             return Err(Rejected(format!("Unknown instance: {instance}")));
         };
-        found.handle.command(words)
+        found.handle.command(&self.main, words)
     }
 
-    /// Everything that anyone sends from now on, as `from log` gives it to a component. After `run_for`,
+    /// Sends a message or a command to one node, or to all of them with `ALL_NODES`, from the program
+    /// itself: `system.send(PINGER, PingerCmd::Start)`. A component uses `send!`.
+    ///
+    /// It's from node 0, so an answer to its `src` would go to everyone.
+    pub fn send<M: Contents>(&self, dst: NodeId, message: M) -> bool {
+        self.main.send(dst, &message)
+    }
+
+    /// Everything that anyone sends from now on, as `from all` gives it to a component. After `run_for`,
     /// `try_iter` gives all that was sent until then.
     ///
     /// Messages are kept until they're read. Dropping the `Receiver` ends this.
@@ -318,13 +337,15 @@ impl System {
         let _ = done.recv();
     }
 
-    /// Closes the bus, so that stopping instances don't look like missing nodes, then stops
-    /// every instance, then the log so that final lines are still recorded. Instances that list
-    /// something `from log` stop after the others, once they've been sent everything. The last one
+    /// Stops every instance. From now on only `from all` hears messages, so that stopping instances
+    /// don't look like missing nodes, and final lines are still recorded. Instances that list
+    /// something `from all` stop after the others, once they've been sent everything. The last one
     /// spawned stops first, so the first one spawned hears the final lines of all of them.
     pub fn shutdown(self) {
         self.hub.close_bus();
         self.hub.advance(Advance::Frozen);
+        // So that what was sent before this still arrives first.
+        self.hub.sync();
         let (last, others) = self.instances.into_iter().partition(|i| i.outlasts);
         stop(others);
         for listener in last.into_iter().rev() {
@@ -332,6 +353,23 @@ impl System {
             stop(vec![listener]);
         }
         self.hub.stop();
+    }
+}
+
+/// Hands on every message, and logs when it's a command for this instance that isn't one of `commands`.
+fn warn_of_others(
+    commands: Vec<CommandMeta>,
+    log: Emitter,
+    deliver: impl Fn(&Msg) -> bool + Send + 'static,
+) -> impl Fn(&Msg) -> bool + Send + 'static {
+    move |message| {
+        let is_command = (COMMANDS..COMMANDS + 128).contains(&message.schema.kind);
+        let is_known = commands.iter().any(|command| command.schema == message.schema);
+        if is_command && !is_known && message.to != To::Node(ALL_NODES) {
+            let (name, source) = (message.schema.name, message.source);
+            log.write(Severity::WARN, format!("Not one of my commands: {name} from {source}"));
+        }
+        deliver(message)
     }
 }
 

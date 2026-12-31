@@ -5,7 +5,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use keel_core::bus::Port;
+use keel_core::hub::Hub;
 use keel_core::log::Emitter;
+use keel_core::messages::Contents;
 use keel_core::prelude::*;
 
 commands! {
@@ -17,8 +19,8 @@ commands! {
 
 events! {
     enum WorkerEvent {
-        Cmd(WorkerCmd),
-        Recorded(Msg) from log,
+        Cmd(WorkerCmd) to self,
+        Recorded(Msg) from all,
         Tick,
     }
 }
@@ -69,33 +71,35 @@ fn log_packet_proto3_roundtrip() {
 }
 
 #[test]
-fn handles_parse_commands_and_send_them() {
-    let (tx, rx) = mpsc::channel();
-    let worker = Handle::new("worker", 1, |_| false)
-        .with_commands(move |cmd| tx.send(WorkerEvent::Cmd(cmd)).is_ok());
+fn typed_commands_are_checked_and_sent() {
+    let mut system = System::new(Clock::os());
+    let messages = system.tap();
+    system.spawn("worker", 1, Idle);
     let run = |line: &str| {
         let words: Vec<&str> = line.split_whitespace().collect();
-        worker.command(&words).map_err(|e| e.to_string())
+        system.command("worker", &words).map_err(|e| e.to_string())
     };
-    let received = || match rx.try_recv() {
-        Ok(WorkerEvent::Cmd(cmd)) => Some(cmd),
-        _ => None,
-    };
-
     run("send 7").unwrap();
-    assert_eq!(received(), Some(WorkerCmd::Send { count: 7 }));
     run("send").unwrap();
-    assert_eq!(received(), Some(WorkerCmd::Send { count: 0 }));
 
     let usage = "Usage: worker send [count: u32 = 0]";
     assert_eq!(run("send x").unwrap_err(), format!("Invalid u32 for count: x\n{usage}"));
     assert_eq!(run("send 1 2").unwrap_err(), format!("Unexpected argument: 2\n{usage}"));
     assert!(run("quit").is_err());
     assert!(run("").is_err());
-    assert_eq!(received(), None);
+    assert!(system.send(1, WorkerCmd::Start));
+    system.shutdown();
 
-    drop(rx);
-    assert_eq!(run("start").unwrap_err(), "Module is not running: worker");
+    let sent: Vec<_> = messages.iter().filter_map(|message| message.decode::<WorkerCmd>()).collect();
+    assert_eq!(sent, [WorkerCmd::Send { count: 7 }, WorkerCmd::Send { count: 0 }, WorkerCmd::Start]);
+}
+
+#[test]
+fn a_command_for_a_stopped_instance_is_refused() {
+    let worker = Handle::new("worker", 1, WorkerCmd::COMMANDS.to_vec(), |_| false);
+    let bus = Port::new(Hub::new(Clock::os()).emitter("test", 2));
+    let error = worker.command(&bus, &["start"]).unwrap_err();
+    assert_eq!(error.to_string(), "Module is not running: worker");
 }
 
 #[test]
@@ -178,7 +182,6 @@ fn stopped_custom_clock_fires_nothing_and_does_not_block_shutdown() {
 
 events! {
     enum TimerEvent {
-        Cmd(WorkerCmd),
         Fired(&'static str),
         /// Everything sent before this has been handled.
         End,
@@ -215,7 +218,6 @@ impl Component for Changer {
             match event {
                 TimerEvent::Fired(name) => drop(self.0.send(name)),
                 TimerEvent::End => return,
-                TimerEvent::Cmd(_) => {}
             }
         }
     }
@@ -301,7 +303,6 @@ impl Component for Player {
                     }
                     return;
                 }
-                TimerEvent::Cmd(_) => {}
             }
         }
     }
@@ -475,8 +476,8 @@ fn every_follows_its_param() {
 
 events! {
     enum AuditorEvent {
-        Line(Msg<LogPacket>) from log,
-        Sent(Msg<Note>) from log,
+        Line(Msg<LogPacket>) from all,
+        Sent(Msg<Note>) from all,
     }
 }
 
@@ -499,7 +500,7 @@ impl Component for Auditor {
 }
 
 #[test]
-fn from_log_hears_one_type_from_anyone_to_anyone() {
+fn from_all_hears_one_type_from_anyone_to_anyone() {
     let mut system = System::new(Clock::os());
     let (tx, rx) = mpsc::channel();
     system.spawn("auditor", 3, Auditor(tx));

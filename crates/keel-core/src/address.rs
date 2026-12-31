@@ -3,7 +3,7 @@
 use std::sync::mpsc::Sender;
 
 use super::bus::NodeId;
-use super::events::{Events, Reader};
+use super::events::{Events, Reader, Subscriptions};
 use super::handle::{Call, Handle};
 use super::hub::Seat;
 use super::messages::Msg;
@@ -57,9 +57,9 @@ impl<E> Address<E> {
     where
         E: Events,
     {
-        let (caller, to) = (self.clone(), self.clone());
-        Handle::new(name, self.id, move |call| caller.deliver(Mail::Call(call)))
-            .with_commands(move |cmd| to.send(E::command(cmd)))
+        let to = self.clone();
+        let commands = Subscriptions::<E>::new().commands;
+        Handle::new(name, self.id, commands, move |call| to.deliver(Mail::Call(call)))
     }
 }
 

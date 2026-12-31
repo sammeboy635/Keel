@@ -4,6 +4,7 @@ use std::ops::Deref;
 use std::time::Duration;
 
 use super::bus::NodeId;
+use super::commands::CommandMeta;
 use super::schema::Schema;
 
 /// Where a message is going.
@@ -45,14 +46,17 @@ pub struct Packed {
     pub payload: Vec<u8>,
 }
 
-/// What a message can hold: any type declared with `messages!`, or `Packed`, which can be any of them.
+/// What a message can hold: a type declared with `messages!`, `telemetry!` or `commands!`, or `Packed`,
+/// which can be any of them.
 #[diagnostic::on_unimplemented(
-    message = "`{Self}` wasn't declared with `messages!`",
-    note = "write `Msg<PingMsg>` for one type, or `Msg` for any"
+    message = "`{Self}` isn't something that a message can hold",
+    note = "declare it with `messages!`, `telemetry!` or `commands!`, or use `Msg` for any of them"
 )]
 pub trait Contents: Sized + 'static {
     /// Its number. `None` for `Packed`.
     const KIND: Option<u32>;
+    /// If it's a component's commands, every one, in the order declared.
+    const COMMANDS: &'static [CommandMeta] = &[];
 
     /// Gets it ready to travel.
     fn pack(&self) -> Packed;
@@ -69,6 +73,35 @@ impl Contents for Packed {
 
     fn unpack(packed: &Packed) -> Option<Self> {
         Some(packed.clone())
+    }
+}
+
+/// What an event can hold: a message's contents alone, or the whole `Msg`.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` isn't something that an event can receive",
+    note = "write `PingMsg` for its contents, `Msg<PingMsg>` to also see who sent it, or `Msg` for any type"
+)]
+pub trait Received: 'static {
+    /// The type of the contents.
+    type Contents: Contents;
+
+    /// Takes what it needs from the message.
+    fn receive(message: Msg<Self::Contents>) -> Self;
+}
+
+impl<T: Contents> Received for T {
+    type Contents = T;
+
+    fn receive(message: Msg<T>) -> Self {
+        message.contents
+    }
+}
+
+impl<T: Contents> Received for Msg<T> {
+    type Contents = T;
+
+    fn receive(message: Msg<T>) -> Self {
+        message
     }
 }
 
@@ -116,7 +149,7 @@ impl Msg {
 /// ```
 ///
 /// The first number is the message's `KIND`; the others are proto3 field numbers. Both are
-/// part of the wire format: keep them stable. Kinds from `0xFFFF_FF00` up are keel's own. Fields can be any `schema::Field`, such as
+/// part of the wire format: keep them stable. Kinds from `0xFFFF_FE00` up are keel's own. Fields can be any `schema::Field`, such as
 /// `u32`, `u64`, `bool`, `f64`, `String`, or `Duration`, or your own made with `field_type!`. A
 /// `Duration` is sent as a `u64` of whole microseconds, so end its name in `_us` for other tools.
 #[macro_export]
@@ -155,45 +188,46 @@ macro_rules! messages {
                         },
                     )*],
                 };
-
-                /// Encodes it as proto3.
-                pub fn to_bytes(&self) -> Vec<u8> {
-                    let mut out = Vec::with_capacity(64);
-                    $( $crate::schema::Field::to_wire(&self.$field).put($number, &mut out); )*
-                    out
-                }
-
-                /// Decodes proto3 bytes. Fields it doesn't know are skipped.
-                pub fn decode(data: &[u8]) -> Result<Self, $crate::error::Malformed> {
-                    let mut msg = Self::default();
-                    for field in $crate::proto_wire::Fields(data) {
-                        match field? {
-                            $(
-                                ($number, wire) => {
-                                    msg.$field = $crate::schema::Field::from_wire(wire)
-                                        .ok_or($crate::error::Malformed)?;
-                                }
-                            )*
-                            _ => {} // From a newer version of the message.
-                        }
-                    }
-                    Ok(msg)
-                }
             }
 
-            impl $crate::messages::Contents for $name {
-                const KIND: ::std::option::Option<u32> = Some(Self::KIND);
-
-                fn pack(&self) -> $crate::messages::Packed {
-                    $crate::messages::Packed { schema: Self::SCHEMA, payload: self.to_bytes() }
-                }
-
-                fn unpack(packed: &$crate::messages::Packed) -> ::std::option::Option<Self> {
-                    (packed.schema == Self::SCHEMA).then(|| Self::decode(&packed.payload).ok())?
-                }
-            }
+            $crate::contents!($name { $( $field ),* });
         )*
     };
 }
 
 pub use messages;
+
+/// Packs and unpacks what `messages!` and `telemetry!` declare. The type's `SCHEMA` lists the same fields,
+/// in the same order.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! contents {
+    ($name:ident { $( $field:ident ),* }) => {
+        #[allow(dead_code)]
+        impl $name {
+            /// Encodes it as proto3.
+            pub fn to_bytes(&self) -> Vec<u8> {
+                Self::SCHEMA.encode(&[$( $crate::schema::Field::to_wire(&self.$field) ),*])
+            }
+
+            /// Decodes proto3 bytes. Fields it doesn't know are skipped: they're from a newer version.
+            #[allow(unused_mut, unused_variables)]
+            pub fn decode(data: &[u8]) -> Result<Self, $crate::error::Malformed> {
+                let mut read = Self::SCHEMA.read(data)?;
+                Ok(Self { $( $field: read.next()? ),* })
+            }
+        }
+
+        impl $crate::messages::Contents for $name {
+            const KIND: ::std::option::Option<u32> = Some(Self::SCHEMA.kind);
+
+            fn pack(&self) -> $crate::messages::Packed {
+                $crate::messages::Packed { schema: Self::SCHEMA, payload: self.to_bytes() }
+            }
+
+            fn unpack(packed: &$crate::messages::Packed) -> ::std::option::Option<Self> {
+                (packed.schema == Self::SCHEMA).then(|| Self::decode(&packed.payload).ok())?
+            }
+        }
+    };
+}

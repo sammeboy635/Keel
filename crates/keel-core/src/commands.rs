@@ -1,12 +1,17 @@
 //! Declarative operator commands with automatic parsing and help.
 //!
-//! Components declare commands with `commands!`; `Handle::command` turns words such as
-//! `send 5` into a typed `PingerCmd::Send { count: 5 }` on that instance's channel.
+//! Components declare commands with `commands!`, and list them in `events!`. Each is an ordinary message:
+//! `Handle::command` turns words such as `send 5` into a `PingerCmd::Send { count: 5 }` and sends that.
 
-use std::convert::Infallible;
 use std::str::FromStr;
 
 use super::error::Rejected;
+use super::messages::Packed;
+use super::proto_wire::Wire;
+use super::schema::{Read, Schema};
+
+/// Commands have the kinds from this one up: this plus their code.
+pub const COMMANDS: u32 = 0xFFFF_FE00;
 
 /// Describes one argument of a command.
 #[derive(Debug, Clone, Copy)]
@@ -30,6 +35,10 @@ pub struct CommandMeta {
     pub args: &'static [ArgMeta],
     /// What the command does.
     pub doc: &'static str,
+    /// The message that it's sent as, with a field for each argument.
+    pub schema: Schema,
+    /// Makes that message from the arguments as typed.
+    pub parse: fn(&[&str]) -> Result<Packed, Rejected>,
 }
 
 impl CommandMeta {
@@ -58,24 +67,6 @@ impl CommandMeta {
     }
 }
 
-/// A component type's typed commands. Implemented by `commands!`.
-pub trait CommandTable: Sized + 'static {
-    /// Every command, in the order declared.
-    const CATALOG: &'static [CommandMeta];
-
-    /// Builds the command declared as `variant` from its positional arguments.
-    fn parse(variant: &str, args: &[&str]) -> Result<Self, Rejected>;
-}
-
-/// For components without commands.
-impl CommandTable for Infallible {
-    const CATALOG: &'static [CommandMeta] = &[];
-
-    fn parse(variant: &str, _: &[&str]) -> Result<Self, Rejected> {
-        Err(Rejected(format!("Unknown command: {variant}")))
-    }
-}
-
 /// Takes the next positional argument. Used by the code `commands!` generates.
 pub fn next_arg<T: FromStr>(
     args: &mut &[&str],
@@ -91,6 +82,28 @@ pub fn next_arg<T: FromStr>(
         .map_err(|_| Rejected(format!("Invalid {ty} for {name}: {raw}")))
 }
 
+/// Refuses what's left after the last argument. Used by the code `commands!` generates.
+pub fn no_more(args: &[&str]) -> Result<(), Rejected> {
+    match args.first() {
+        None => Ok(()),
+        Some(raw) => Err(Rejected(format!("Unexpected argument: {raw}"))),
+    }
+}
+
+/// The message for the command with this code. Used by the code `commands!` generates.
+pub fn pack(commands: &[CommandMeta], code: u32, args: &[Wire]) -> Packed {
+    let command = commands.iter().find(|command| command.code == code);
+    let schema = command.expect("`commands!` lists every code").schema;
+    Packed { schema, payload: schema.encode(args) }
+}
+
+/// The command's code and arguments, or `None` if it isn't one of these. Used by the code `commands!`
+/// generates.
+pub fn unpack<'a>(commands: &[CommandMeta], packed: &'a Packed) -> Option<(u32, Read<'a>)> {
+    let command = commands.iter().find(|command| command.schema == packed.schema)?;
+    Some((command.code, packed.schema.read(&packed.payload).ok()?))
+}
+
 /// Declare a component's operator commands in one place, one line per command:
 ///
 /// ```
@@ -104,9 +117,12 @@ pub fn next_arg<T: FromStr>(
 /// }
 /// ```
 ///
-/// Arguments are positional, take any `FromStr` type, and are required unless they
-/// have a default. Put required arguments first. Codes are part of the ground
-/// interface: keep them stable. Duplicates and codes above 127 are compile errors.
+/// The component lists `Cmd(PingerCmd) to self` in its `events!`. Then an operator can type them, and
+/// other components can send them: `send!(ctx, PINGER, PingerCmd::Send { count: 5 })`.
+///
+/// Arguments are positional, and are required unless they have a default. Put required arguments first.
+/// They can be any `schema::Field` that's also `FromStr`, such as `u32`, `f64`, `bool` or `String`. Codes
+/// are part of the ground interface: keep them stable. Duplicates and codes above 127 are compile errors.
 #[macro_export]
 macro_rules! commands {
     ($vis:vis enum $name:ident { $(
@@ -123,8 +139,9 @@ macro_rules! commands {
             $( #[doc = $doc] $variant $( { $( $arg: $ty ),* } )?, )*
         }
 
-        impl $crate::commands::CommandTable for $name {
-            const CATALOG: &'static [$crate::commands::CommandMeta] = &[$(
+        impl $crate::messages::Contents for $name {
+            const KIND: ::std::option::Option<u32> = Some($crate::commands::COMMANDS);
+            const COMMANDS: &'static [$crate::commands::CommandMeta] = &[$(
                 $crate::commands::CommandMeta {
                     code: $code,
                     variant: stringify!($variant),
@@ -136,27 +153,54 @@ macro_rules! commands {
                         },
                     )* )?],
                     doc: $doc,
-                },
-            )*];
-
-            #[allow(unused_mut)]
-            fn parse(variant: &str, mut args: &[&str]) -> Result<Self, $crate::error::Rejected> {
-                let cmd = match variant {
-                    $(
-                        stringify!($variant) => Self::$variant $( { $(
+                    schema: $crate::schema::Schema {
+                        kind: $crate::commands::COMMANDS + $code,
+                        name: concat!(stringify!($name), "_", stringify!($variant)),
+                        fields: &$crate::schema::number([$( $(
+                            $crate::schema::FieldDef {
+                                number: 0,
+                                name: stringify!($arg),
+                                ty: <$ty as $crate::schema::Field>::TYPE,
+                                doc: "",
+                                log: None,
+                            },
+                        )* )?]),
+                    },
+                    parse: |args| {
+                        #[allow(unused_mut)]
+                        let mut args = args;
+                        let command = Self::$variant $( { $(
                             $arg: $crate::commands::next_arg::<$ty>(
                                 &mut args,
                                 stringify!($arg),
                                 stringify!($ty),
                                 None $( .or(Some($default)) )?,
                             )?,
-                        )* } )?,
+                        )* } )?;
+                        $crate::commands::no_more(args)?;
+                        Ok($crate::messages::Contents::pack(&command))
+                    },
+                },
+            )*];
+
+            fn pack(&self) -> $crate::messages::Packed {
+                match self {
+                    $(
+                        Self::$variant $( { $( $arg ),* } )? => $crate::commands::pack(
+                            Self::COMMANDS,
+                            $code,
+                            &[$( $( $crate::schema::Field::to_wire($arg) ),* )?],
+                        ),
                     )*
-                    _ => unreachable!("dispatch only passes variants from CATALOG"),
-                };
-                match args.first() {
-                    None => Ok(cmd),
-                    Some(raw) => Err($crate::error::Rejected(format!("Unexpected argument: {raw}"))),
+                }
+            }
+
+            #[allow(unused_mut, unused_variables)]
+            fn unpack(packed: &$crate::messages::Packed) -> ::std::option::Option<Self> {
+                let (code, mut args) = $crate::commands::unpack(Self::COMMANDS, packed)?;
+                match code {
+                    $( $code => Some(Self::$variant $( { $( $arg: args.next().ok()? ),* } )?), )*
+                    _ => None,
                 }
             }
         }

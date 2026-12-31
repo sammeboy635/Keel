@@ -19,16 +19,16 @@ telemetry! {
 
 commands! {
     pub enum DisplayCmd {
-        1 Show { line: usize, what: String } => "Show telemetry, such as lora.rssi_dbm, or a word on a line",
-        2 Clear { line: usize } => "Show nothing on a line",
+        1 Show { line: u32, what: String } => "Show telemetry, such as lora.rssi_dbm, or a word on a line",
+        2 Clear { line: u32 } => "Show nothing on a line",
     }
 }
 
 events! {
     pub enum DisplayEvent {
-        Cmd(DisplayCmd),
+        Cmd(DisplayCmd) to self,
         /// Includes the telemetry of every component.
-        Recorded(Msg) from log,
+        Recorded(Msg) from all,
         Switched on DisplayParams.enabled,
         /// As often as anyone can read. Only the lines that changed are sent to the screen.
         Draw every 200 ms,
@@ -114,8 +114,8 @@ impl Page {
     }
 
     /// Changes what a line is for. Operators count them from 1.
-    fn set(&mut self, line: usize, what: String, ctx: &Context<Display>) {
-        match line.checked_sub(1).and_then(|index| self.lines.get_mut(index)) {
+    fn set(&mut self, line: u32, what: String, ctx: &Context<Display>) {
+        match line.checked_sub(1).and_then(|index| self.lines.get_mut(index as usize)) {
             Some(old) => *old = what,
             None => log!(ctx, WARN, "No line {line}: they go from 1 to {LINES}"),
         }

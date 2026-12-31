@@ -1,16 +1,16 @@
-//! Carries messages between nodes, addressed by ID.
+//! Carries everything that components send: messages to each other, log lines, telemetry, and param
+//! changes. `from bus` hears what's for that component, and `from all` hears everything.
 //!
 //! A component's ID is only its address. Sending to it reaches that component, and sending to 0 reaches
 //! all of them, so none can have 0 as its own. What a component hears is up to its `events!`.
 //!
-//! It carries the same `Msg` that the log records. `Frame` is how one would travel over a
-//! UDP or serial link.
+//! `Frame` is how a message would travel over a UDP or serial link.
 
 use super::channel::Listener;
 use super::error::Malformed;
 use super::hub::HubMsg;
 use super::log::Emitter;
-use super::messages::{Contents, Msg, To};
+use super::messages::{Contents, Msg, Packed, To};
 use super::params::ParamChange;
 
 /// A node's address on the bus. Each instance has one, given to `System::spawn`.
@@ -72,10 +72,14 @@ impl Port {
     ///
     /// Returns whether the bus took it, not whether it arrived.
     pub fn send<M: Contents>(&self, dst: NodeId, msg: &M) -> bool {
-        const { assert!(M::KIND.is_some(), "only a type declared with `messages!` can be sent") };
+        const { assert!(M::KIND.is_some(), "only a type declared with `messages!` or `commands!` can be sent") };
         const { assert!(!is_kept(M::KIND), "messages of kind 0 aren't sent on the bus") };
         const { assert!(!is_keels(M::KIND), "only keel sends messages of this kind") };
-        self.log.send(self.log.now(), To::Node(dst), msg.pack())
+        self.send_packed(dst, msg.pack())
+    }
+
+    pub(super) fn send_packed(&self, dst: NodeId, contents: Packed) -> bool {
+        self.log.send(self.log.now(), To::Node(dst), contents)
     }
 
     /// From now on, `event` only hears from `node`, or from everyone if that's `ALL_NODES`.
@@ -202,7 +206,7 @@ impl Router {
     }
 
     fn route_to(&self, dst: NodeId, message: &Msg) -> Result<(), String> {
-        let (src, kind) = (message.src, message.schema.kind);
+        let (src, source, name) = (message.src, message.source, message.schema.name);
         let mut routed = dst == ALL_NODES;
         for node in self.nodes.iter().filter(|node| node.hears(src)) {
             if node.id == dst || (dst == ALL_NODES && node.id != src) {
@@ -210,7 +214,7 @@ impl Router {
             }
         }
         if !routed {
-            return Err(format!("No node {dst} (kind {kind} from node {src})"));
+            return Err(format!("No node {dst} ({name} from {source})"));
         }
         Ok(())
     }

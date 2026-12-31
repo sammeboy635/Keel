@@ -41,7 +41,7 @@ commands! {
 
 events! {
     pub enum BoardEvent {
-        Cmd(BoardCmd),
+        Cmd(BoardCmd) to self,
         Measure every BoardParams.interval_ms ms,
         IntervalChanged on BoardParams.interval_ms,
     }

@@ -30,11 +30,11 @@ commands! {
 
 events! {
     pub enum SeptentrioEvent {
-        Cmd(SeptentrioCmd),
+        Cmd(SeptentrioCmd) to self,
         /// The receiver sent something.
-        Received(Msg<StreamBytes>) from Septentrio.port,
+        Received(StreamBytes) from Septentrio.port,
         /// The port opened or closed.
-        Port(Msg<StreamStatus>) from Septentrio.port,
+        Port(StreamStatus) from Septentrio.port,
         /// Time to see whether any blocks came since the last time.
         CheckSilence every 5 s,
     }

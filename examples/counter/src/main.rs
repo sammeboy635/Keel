@@ -22,7 +22,7 @@ commands! {
 
 events! {
     pub enum CounterEvent {
-        Cmd(CounterCmd),
+        Cmd(CounterCmd) to self,
         Tick every CounterParams.period_ms ms,
     }
 }
@@ -51,7 +51,7 @@ impl Component for Counter {
 
 events! {
     enum PrinterEvent {
-        Recorded(Msg) from log,
+        Recorded(Msg) from all,
     }
 }
 

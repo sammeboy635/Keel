@@ -13,7 +13,7 @@ const PATIENCE: Duration = Duration::from_secs(2);
 
 events! {
     pub enum ConsoleServerEvent {
-        Online(Msg<WifiUp>) from bus,
+        Online(WifiUp) from bus,
         /// The listener failed.
         Stopped,
     }

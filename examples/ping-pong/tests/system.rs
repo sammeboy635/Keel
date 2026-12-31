@@ -5,8 +5,7 @@ use std::time::Duration;
 
 use keel_core::prelude::*;
 use keel_ping_pong::messages::{PingMsg, PongMsg};
-use keel_ping_pong::pinger::{PingerEvent, PingerParams};
-use keel_ping_pong::ponger::{Ponger, PongerCmd, PongerEvent};
+use keel_ping_pong::ponger::{Ponger, PongerCmd};
 
 #[test]
 fn pong_matches_the_proto3_wire_format() {
@@ -20,6 +19,12 @@ fn pong_matches_the_proto3_wire_format() {
     assert_eq!(PongMsg::decode(&bytes).unwrap(), msg);
 }
 
+events! {
+    enum ProbeEvent {
+        Pong(Msg<PongMsg>) from bus,
+    }
+}
+
 /// Sends one ping on startup and reports the count in the pong.
 struct Probe {
     dst: NodeId,
@@ -28,16 +33,16 @@ struct Probe {
 }
 
 impl Component for Probe {
-    type Event = PingerEvent;
-    type Params = PingerParams;
+    type Event = ProbeEvent;
+    type Params = ();
     type Tlm = ();
 
     async fn run(self, mut ctx: Context<Self>) {
         let ping = PingMsg { timestamp_us: Duration::from_micros(1), count: self.count };
         assert!(send!(ctx, self.dst, ping));
         while let Some(event) = ctx.next().await {
-            if let PingerEvent::Pong(pong) = event {
-                self.result.send((pong.src, pong.count)).unwrap();
+            match event {
+                ProbeEvent::Pong(pong) => self.result.send((pong.src, pong.count)).unwrap(),
             }
         }
     }
@@ -47,7 +52,7 @@ impl Component for Probe {
 fn ponger_replies_only_to_the_node_that_pinged() {
     let mut system = System::new(Clock::os());
     let ponger = system.spawn("ponger", 1, Ponger);
-    assert!(ponger.send(PongerEvent::Cmd(PongerCmd::Start)));
+    assert!(system.send(ponger.id, PongerCmd::Start));
 
     let mut probe = |name, id, dst, count| {
         let (result, rx) = mpsc::channel();

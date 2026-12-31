@@ -31,9 +31,9 @@ impl<E> IntoIterator for Timetable<E> {
 ///
 /// ```ignore
 /// let demo = timetable! {
-///     0 ms => MyEvent::Cmd(MyCmd::Start),
+///     0 ms => MyEvent::Open,
 ///     500 ms => MyEvent::Beep,
-///     10 s => MyEvent::Cmd(MyCmd::Stop),
+///     10 s => MyEvent::Close,
 /// };
 /// ```
 #[macro_export]

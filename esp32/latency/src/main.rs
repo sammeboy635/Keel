@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use esp_idf_svc::sys;
 use keel_core::prelude::*;
 use keel_ping_pong::messages::{PingMsg, PongMsg};
-use keel_ping_pong::ponger::{Ponger, PongerCmd, PongerEvent};
+use keel_ping_pong::ponger::{Ponger, PongerCmd};
 
 /// Pings for each measurement.
 const PINGS: usize = 100;
@@ -20,7 +20,7 @@ events! {
     enum ProberEvent {
         /// Far enough apart for everything about the last ping to have been printed.
         Tick every 50 ms,
-        Pong(Msg<PongMsg>) from bus,
+        Pong(PongMsg) from bus,
     }
 }
 
@@ -58,7 +58,7 @@ impl Component for Prober {
 
 events! {
     enum PrinterEvent {
-        Line(Msg<LogPacket>) from log,
+        Line(LogPacket) from all,
     }
 }
 
@@ -76,7 +76,7 @@ impl Component for Printer {
         while let Some(event) = ctx.next().await {
             match event {
                 PrinterEvent::Line(line) if self.print => {
-                    let LogPacket { timestamp_us, severity, module, message, .. } = line.contents;
+                    let LogPacket { timestamp_us, severity, module, message, .. } = line;
                     let time = timestamp_us.as_secs_f64();
                     println!("{time:.3} {severity} {module}: {message}");
                 }
@@ -98,8 +98,8 @@ fn through_keel(printer: Option<Printer>) -> Vec<Trip> {
     if let Some(printer) = printer {
         system.spawn("printer", PRINTER, printer);
     }
-    let ponger = system.spawn("ponger", PONGER, Ponger);
-    ponger.send(PongerEvent::Cmd(PongerCmd::Start));
+    system.spawn("ponger", PONGER, Ponger);
+    system.send(PONGER, PongerCmd::Start);
     let (trips, results) = mpsc::channel();
     system.spawn("prober", PROBER, Prober { ponger: PONGER, trips });
     let results = results.iter().take(PINGS).collect();

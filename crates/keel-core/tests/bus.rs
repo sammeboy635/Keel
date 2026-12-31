@@ -66,5 +66,5 @@ fn addressing_rules() {
     let warnings = recorded.iter().filter(|item| item.source == "bus");
     let warnings: Vec<_> = warnings.map(|w| LogPacket::decode(&w.payload).unwrap()).collect();
     assert_eq!(warnings.len(), 1);
-    assert_eq!(warnings[0].message, "No node 77 (kind 9 from node 2)");
+    assert_eq!(warnings[0].message, "No node 77 (Note from test)");
 }

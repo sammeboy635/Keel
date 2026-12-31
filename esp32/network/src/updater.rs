@@ -19,7 +19,7 @@ const LONGEST: u64 = 4 << 20;
 
 events! {
     pub enum UpdaterEvent {
-        Online(Msg<WifiUp>) from bus,
+        Online(WifiUp) from bus,
         /// A new program was saved, or why it wasn't.
         Received(Result<(), String>),
         /// The listener failed.

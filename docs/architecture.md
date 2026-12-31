@@ -206,7 +206,7 @@ sequenceDiagram
     participant main
     participant hub as Hub
     participant most as Most components
-    participant last as Log and param<br>listeners
+    participant last as Those that list<br>something from all
 
     main->>hub: System::new starts its thread
     main->>hub: spawn, for each component
@@ -217,7 +217,7 @@ sequenceDiagram
     most->>main: ctx.quit()
 
     Note over main,last: shutdown()
-    main->>hub: Close the bus
+    main->>hub: From now on, only from all hears messages
     main->>most: Quit
     Note over most: ctx.next() gives None.<br>Then it cleans up
     most->>last: final log lines, through the hub
@@ -227,7 +227,7 @@ sequenceDiagram
     main->>hub: Stop
 ```
 
-**Those that list something `from log` stop last,** and among them the last one spawned stops first. So spawn the component that prints or records the log first, and it hears the final lines of all the others.
+**Those that list something `from all` stop last,** and among them the last one spawned stops first. So spawn the component that prints or records the log first, and it hears the final lines of all the others.
 
 ## A whole program
 

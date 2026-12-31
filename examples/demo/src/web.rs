@@ -33,9 +33,9 @@ commands! {
 
 events! {
     pub enum WebEvent {
-        Cmd(WebCmd),
+        Cmd(WebCmd) to self,
         Instance(Handle),
-        Recorded(Msg) from log,
+        Recorded(Msg) from all,
         /// An instance's params, when it starts and whenever one is set.
         Params((&'static str, Vec<ParamInfo>)),
         /// A browser wants updates.

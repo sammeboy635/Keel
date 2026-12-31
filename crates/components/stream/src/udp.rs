@@ -36,10 +36,10 @@ commands! {
 
 events! {
     pub enum UdpEvent {
-        Cmd(UdpCmd),
+        Cmd(UdpCmd) to self,
         SettingsChanged on UdpParams.{listen, ip, port},
         /// Someone sent this port bytes for its device.
-        Write(Msg<StreamBytes>) to self,
+        Write(StreamBytes) to self,
         /// A datagram arrived.
         Read(Vec<u8>),
         /// Receiving failed.
@@ -88,7 +88,9 @@ impl Component for Udp {
                 }
                 UdpEvent::Write(bytes) => write(&connection, &bytes.data, &mut ctx),
                 // The next `Check` opens it again.
-                UdpEvent::SettingsChanged | UdpEvent::Stopped | UdpEvent::Cmd(UdpCmd::Reopen) => {
+                UdpEvent::SettingsChanged
+                | UdpEvent::Stopped
+                | UdpEvent::Cmd(UdpCmd::Reopen) => {
                     if connection.take().is_some() {
                         send!(ctx, self.to, StreamStatus { open: false });
                     }

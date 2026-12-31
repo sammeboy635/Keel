@@ -18,7 +18,7 @@ commands! {
 
 events! {
     pub enum HealthEvent {
-        Cmd(HealthCmd),
+        Cmd(HealthCmd) to self,
         Instance(Handle),
         /// Time to check everyone.
         Tick every Health.period,

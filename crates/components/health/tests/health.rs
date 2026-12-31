@@ -25,6 +25,7 @@ impl Component for Faulty {
             match event {
                 PingerEvent::Cmd(PingerCmd::Start) => self.0.recv().unwrap(),
                 PingerEvent::Cmd(PingerCmd::Stop) => panic!("told to crash"),
+                PingerEvent::Cmd(PingerCmd::Send { .. }) => {}
                 _ => {}
             }
         }
@@ -60,11 +61,11 @@ fn health_reports_hangs_recoveries_and_crashes_once_each() {
     let hung = "WARN  health       faulty isn't answering";
     let recovered = "HI    health       faulty is answering";
     let crashed = "WARN  health       faulty has stopped";
-    faulty.send(PingerEvent::Cmd(PingerCmd::Start));
+    system.send(faulty.id, PingerCmd::Start);
     wait_for(&operator, &[hung]);
     go_on.send(()).unwrap();
     wait_for(&operator, &[hung, recovered]);
-    faulty.send(PingerEvent::Cmd(PingerCmd::Stop));
+    system.send(faulty.id, PingerCmd::Stop);
     wait_for(&operator, &[hung, recovered, crashed]);
     thread::sleep(PERIOD * 4);
     wait_for(&operator, &[hung, recovered, crashed]);

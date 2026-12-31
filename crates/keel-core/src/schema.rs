@@ -1,7 +1,8 @@
 //! Field types, and descriptions of messages that let the console and other tools read any
-//! of them. `messages!` and `telemetry!` generate the descriptions.
+//! of them. `messages!`, `telemetry!`, and `commands!` generate the descriptions.
 
 use std::fmt;
+use std::slice;
 use std::time::Duration;
 
 use super::entry::Severity;
@@ -221,14 +222,28 @@ pub struct Schema {
 }
 
 impl Schema {
+    /// Encodes `values`, one for every field, in order.
+    pub fn encode(&self, values: &[Wire]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(64);
+        for (field, value) in self.fields.iter().zip(values) {
+            value.put(field.number, &mut out);
+        }
+        out
+    }
+
+    /// Reads what `encode` made, one field at a time.
+    pub fn read<'a>(&self, payload: &'a [u8]) -> Result<Read<'a>, Malformed> {
+        let mut sent = Vec::with_capacity(self.fields.len());
+        for field in Fields(payload) {
+            sent.push(field?);
+        }
+        Ok(Read { fields: self.fields.iter(), sent })
+    }
+
     /// The value of every field, in order.
     pub fn decode(&self, payload: &[u8]) -> Result<Vec<Value>, Malformed> {
-        let sent = Fields(payload).collect::<Result<Vec<_>, _>>()?;
-        let find = |number| sent.iter().rev().find(|(n, _)| *n == number);
-        let fields = self.fields.iter();
-        fields
-            .map(|f| f.value(find(f.number).map(|(_, wire)| *wire)))
-            .collect()
+        let mut read = self.read(payload)?;
+        self.fields.iter().map(|field| field.value(read.next_wire())).collect()
     }
 
     /// `name=value` for every field.
@@ -284,6 +299,27 @@ impl Schema {
             (12, text("proto3")),
         ]);
         encode(&[(1, Wire::Bytes(&file))])
+    }
+}
+
+/// The values in an encoded message, in the order of its fields. Fields that the schema doesn't have are
+/// skipped: they're from a newer version.
+pub struct Read<'a> {
+    fields: slice::Iter<'static, FieldDef>,
+    sent: Vec<(u32, Wire<'a>)>,
+}
+
+impl<'a> Read<'a> {
+    /// The next field's value. If it wasn't sent, that's the default.
+    #[allow(clippy::should_implement_trait)]
+    pub fn next<T: Field>(&mut self) -> Result<T, Malformed> {
+        self.next_wire().map_or(Ok(T::default()), |wire| T::from_wire(wire).ok_or(Malformed))
+    }
+
+    fn next_wire(&mut self) -> Option<Wire<'a>> {
+        let number = self.fields.next()?.number;
+        // The last one counts if it was sent twice.
+        self.sent.iter().rev().find(|(sent, _)| *sent == number).map(|(_, wire)| *wire)
     }
 }
 
