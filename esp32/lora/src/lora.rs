@@ -44,9 +44,9 @@ commands! {
 
 events! {
     pub enum LoraEvent {
-        Cmd(LoraCmd) to self,
+        Cmd(LoraCmd),
         /// Someone sent this to put on the air, as one packet.
-        Send(StreamBytes) to self,
+        Send(StreamBytes),
         Switched on LoraParams.enabled,
         SettingsChanged on LoraParams.{frequency_khz, bandwidth, spreading_factor, power_dbm},
         /// The radio received something, or is done sending.
@@ -62,7 +62,7 @@ events! {
 /// and those can get lost on the way.
 pub struct Lora {
     /// Who gets the packets that arrive, as `StreamBytes`, and hears when the radio goes on or off, as
-    /// `StreamStatus`.
+    /// `StreamStatus`. Not `ALL_NODES`: every other port would pass the bytes on to its device.
     pub to: NodeId,
     pub board: HeltecV4,
 }

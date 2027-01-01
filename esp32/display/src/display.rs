@@ -26,7 +26,7 @@ commands! {
 
 events! {
     pub enum DisplayEvent {
-        Cmd(DisplayCmd) to self,
+        Cmd(DisplayCmd),
         /// Includes the telemetry of every component.
         Recorded(Msg) from all,
         Switched on DisplayParams.enabled,

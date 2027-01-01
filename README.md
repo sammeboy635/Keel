@@ -4,7 +4,7 @@ A small Rust framework for programs made of components, in the style of flight s
 
 - **Nothing is shared.** Each component owns everything in its `ctx`, and handles one event at a time. It never needs an `Arc`, `Mutex`, or `Atomic*`.
 - **Threads are taken care of.** A few threads run every component. The same program can also be simulated, an hour in a second.
-- **One kind of data.** Bus messages, log lines, telemetry, and param changes are all proto3 messages, so anything can be recorded, shown, or sent on in the same way.
+- **One kind of data.** Messages, log lines, telemetry, and param changes are all proto3 messages, so anything can be recorded, shown, or sent on in the same way.
 - **Declared, not registered.** Tables say what a component can do. Consoles, recorders, and web pages then work with every component without knowing any of them.
 - **No dependencies.** Only the standard library, and no `unsafe`.
 
@@ -44,7 +44,7 @@ commands! {
 
 events! {
     pub enum CounterEvent {
-        Cmd(CounterCmd) to self,
+        Cmd(CounterCmd),
         Tick every CounterParams.period_ms ms,
     }
 }
@@ -130,7 +130,7 @@ cargo run -p keel-demo    # then open http://127.0.0.1:8080
 | Inside `run` | To |
 |---|---|
 | `log!(ctx, WARN, "Can't send: {error}")` | write a log line |
-| `tlm!(ctx, sent += 1, last_ping = count)` | change telemetry; for more than `=` or `+=`, there's `ctx.tlm.update` |
+| `tlm!(ctx, sent += 1, last_ping = count)` | change telemetry; for more than `=` or `+=`, there's `ctx.update_tlm` |
 | `send!(ctx, id, message)` | send a message to a node, or to all of them with `ALL_NODES` |
 
 To start one instance with other params than the defaults, say so where it's spawned: `Serial { to: IMU }.with(|params| params.baud = 921_600)`. `param reset` goes back to that. With a [saver](crates/components/saver), a param set from the console keeps its value across restarts, whatever the code says, until it's reset.
@@ -139,28 +139,27 @@ What a component lists in `events!` decides what it's sent:
 
 | Event | Arrives when |
 |---|---|
-| `Cmd(MyCmd) to self` | an operator or another component sends it one of its commands (any name) |
-| `Ping(Msg<PingMsg>) from bus` | another node sends that message to it, or to everyone (any name) |
-| `Ping(PingMsg) from bus` | the same, when only the contents matter, not who sent it or when |
-| `Received(Msg<StreamBytes>) to self` | another node sends that message to it, not to everyone (any name) |
+| `Cmd(MyCmd)` | an operator or another component sends it, or everyone, one of its commands (any name) |
+| `Ping(Msg<PingMsg>)` | another node sends that message to it, or to everyone (any name) |
+| `Ping(PingMsg)` | the same, when only the contents matter, not who sent it or when |
 | `Position(Msg<GnssPosition>) from MyParams.gnss` | the node with the ID in that param, or field of the component, sends that message (any name). A field can also be a `Vec<NodeId>`, for several |
-| `Heard(Msg) from bus` | another node sends it, or everyone, anything: also log lines and telemetry (any name) |
+| `Heard(Msg)` | another node sends it, or everyone, anything: also log lines and telemetry (any name) |
 | `PortChanged on MyParams.port` | that param was set (any name) |
-| `Changed(Msg<ParamChange>) from bus` | a param of another component is set (any name) |
+| `Changed(Msg<ParamChange>)` | a param of another component is set (any name) |
 | `Imu(Msg<IimTlm>) from MyParams.imu` | telemetry of that type changes, in the node with that ID (any name) |
 | `Line(Msg<LogPacket>) from all` | any component sends that message, to anyone (any name) |
 | `Imu(Msg<IimTlm>) from all` | telemetry of that type changes, in any component (any name) |
 | `Recorded(Msg) from all` | any component sends anything (any name) |
-| `Started(InstanceStarted) from bus` | another instance starts (any name). Those from before are in `ctx.handles` |
+| `Started(InstanceStarted)` | another instance starts (any name). Those from before are in `ctx.handles` |
 | `Tick every 1 s` | that much time has passed, again and again (any name) |
 | `Begin after 250 ms` | that much time has passed since it started, once (any name) |
-| any other name | the component's own timers, sources, and threads send it |
+| `Read(Vec<u8>)` or `Stopped`, which hold no message | the component's own sources and threads send it (any name) |
 
-## The bus
+## Sending messages
 
-Instances send each other messages by node ID with `send!(ctx, id, message)`. Sending to 0 (`ALL_NODES`) reaches every other node. List a message in `events!` to receive it: `Ping(Msg<PingMsg>) from bus` arrives with its fields and who sent it, `ping.count` and `ping.src`. An ID is only an address: what a component hears is up to its `events!`. No component can have ID 0.
+Instances send each other messages by node ID with `send!(ctx, id, message)`. Sending to 0 (`ALL_NODES`) reaches every other node. List a message in `events!` to receive it: `Ping(Msg<PingMsg>)` arrives with its fields and who sent it, `ping.count` and `ping.src`. An ID is only an address: what a component hears is up to its `events!`. No component can have ID 0.
 
-Commands are messages too: `send!(ctx, PINGER, PingerCmd::Send { count: 5 })` does the same as typing `pinger send 5`. In `main`, which has no `ctx`, it's `system.send(PINGER, PingerCmd::Start)`. A component that gets a command that isn't one of its own logs a warning.
+Commands are messages too: `send!(ctx, PINGER, PingerCmd::Send { count: 5 })` does the same as typing `pinger send 5`. Sent to `ALL_NODES`, a command reaches every component that has it. In `main`, which has no `ctx`, it's `system.send(PINGER, PingerCmd::Start)`. A component that gets a command that isn't one of its own logs a warning.
 
 Everything a component sends is a `Msg`, also a line of the log and telemetry, which are messages to everyone: the ID of who sent it and when (`line.src` and `line.at` for a log line), where it's going, and its contents. `ctx.name(&line)` gives the sender's name. It travels packed, as proto3. A `Msg<PingMsg>` has been opened, so you can read its fields. A plain `Msg` can be of any type and is still packed: `message.decode::<PingMsg>()` reads the contents, or gives `None` if it's something else.
 
@@ -177,11 +176,11 @@ A feature is an ordinary component. What it lists in `events!` decides what it c
 | `Recorded(Msg) from Recorder.record` | what `main` picks: `subscribe::<Msg>()` is everything any component sends | [recorder](crates/components/recorder/src/recorder.rs) |
 | `Recorded(Msg) from all` | everything any component sends | [console](crates/components/console/src/console.rs), [web](examples/demo/src/web.rs) |
 | `Changed(Msg<ParamChange>) from all` | every param change, in any component | [saver](crates/components/saver/src/saver.rs) |
-| `Started(InstanceStarted) from bus` | the ID of each instance that starts later | [saver](crates/components/saver/src/saver.rs) |
+| `Started(InstanceStarted)` | the ID of each instance that starts later | [saver](crates/components/saver/src/saver.rs) |
 
 To reach the others, every component has `ctx.handles`: a `Handle` for each instance, such as `ctx.handles.find("pinger")`.
 
-`handle.command(&ctx.bus, &["send", "5"])` sends the instance a command, as if typed, and `handle.commands` lists them. `handle.set_param(&ctx.bus, "interval_ms", Some("5"))` sets a param, or resets it with `None`. Both check what they're given first, and fail if it's wrong. What they send is an ordinary message to its ID, so if the instance has stopped, the log says so. `handle.params` has its params, and a `ParamChange` arrives when one is set. A component that starts later catches up with `send!(ctx, ALL_NODES, ParamAsk {})`. Everyone is sent an `InstanceStarted` for each new instance, and the hub sends `InstanceStuck`, `InstanceRecovered` and `InstanceStopped`. None of these wait, so a hung component can't hang the feature too. The components being reached need no code for any of this.
+`handle.command(&ctx, &["send", "5"])` sends the instance a command, as if typed, and `handle.commands` lists them. `handle.set_param(&ctx, "interval_ms", Some("5"))` sets a param, or resets it with `None`. Both check what they're given first, and fail if it's wrong. What they send is an ordinary message to its ID, so if the instance has stopped, the log says so. `handle.params` has its params, and a `ParamChange` arrives when one is set. A component that starts later catches up with `send!(ctx, ALL_NODES, ParamAsk {})`. Everyone is sent an `InstanceStarted` for each new instance, and the hub sends `InstanceStuck`, `InstanceRecovered` and `InstanceStopped`. None of these wait, so a hung component can't hang the feature too. The components being reached need no code for any of this.
 
 [`ctx.handles`](crates/keel-core/src/handles.rs) says how each instance started. A feature that needs to know how they are now lists `Recorded(Msg) from all`, and passes each one to `ctx.handles.update(&message)`. Then every handle has its instance's params, its latest telemetry in `handle.tlm`, and whether it's `running`.
 
@@ -273,7 +272,7 @@ In the library:
 | `src/address.rs` | `Address`: where to reach a component |
 | `src/system.rs` | `Component`, `System`: instances, wiring, and shutdown |
 | `src/hub.rs` | the hub: runs the components, and gets everything they send |
-| `src/bus.rs` | `Bus`: what a component sends with; who hears which message |
+| `src/router.rs` | `send!`, and who hears which message |
 | `src/wire.rs` | a `Msg` as bytes, for links |
 | `src/params.rs`, `tlm.rs`, `commands.rs`, `events.rs`, `messages.rs` | the tables; `Msg` is in `messages.rs` |
 | `src/handle.rs` | `Handle`: reaches another instance |
@@ -283,7 +282,7 @@ In the library:
 | `src/schema.rs`, `proto_wire.rs` | field types, message descriptions, and the wire format |
 | `src/error.rs` | `Malformed` (bad bytes) and `Rejected` (a refused command or param) |
 
-[`docs/architecture.md`](docs/architecture.md) has charts of how these work together. [`docs/ideas.md`](docs/ideas.md) has things it could do but doesn't yet.
+[`docs/concepts.md`](docs/concepts.md) has every concept of keel-core and how they're connected. [`docs/architecture.md`](docs/architecture.md) has charts of how these work together. [`docs/ideas.md`](docs/ideas.md) has things it could do but doesn't yet.
 
 ## Test
 

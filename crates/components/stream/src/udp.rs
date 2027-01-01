@@ -21,10 +21,10 @@ params! {
 
 events! {
     pub enum UdpEvent {
-        Cmd(StreamCmd) to self,
+        Cmd(StreamCmd),
         SettingsChanged on UdpParams.{listen, ip, port},
         /// Someone sent this port bytes for its device.
-        Write(StreamBytes) to self,
+        Write(StreamBytes),
         /// A datagram arrived.
         Read(Vec<u8>),
         /// Receiving failed.
@@ -40,7 +40,7 @@ events! {
 /// from anyone.
 pub struct Udp {
     /// Who gets the bytes that arrive, as `StreamBytes`, and hears when the port opens or closes, as
-    /// `StreamStatus`.
+    /// `StreamStatus`. Not `ALL_NODES`: every other port would pass the bytes on to its device.
     pub to: NodeId,
 }
 

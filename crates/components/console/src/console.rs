@@ -1,6 +1,5 @@
 use std::time::Duration;
 
-use keel_core::bus::Bus;
 use keel_core::error::Rejected;
 use keel_core::params::{unknown, ParamAsk, ParamChange, ParamInfo};
 use keel_core::prelude::*;
@@ -42,10 +41,10 @@ commands! {
 
 events! {
     pub enum ConsoleEvent {
-        Cmd(ConsoleCmd) to self,
+        Cmd(ConsoleCmd),
         Recorded(Msg) from all,
         /// Someone sent a line. A link sends those from another program to everyone.
-        Line(Msg<ConsoleLine>) from bus,
+        Line(Msg<ConsoleLine>),
         /// Time to print telemetry.
         PrintTlm every ConsoleParams.tlm_ms ms,
     }
@@ -75,13 +74,13 @@ impl Component for Console {
                 ConsoleEvent::Recorded(item) => {
                     ctx.handles.update(&item);
                     if let Some(change) = item.open::<ParamChange>() {
-                        state.answer_setting(&change, &ctx.handles);
+                        state.answer_setting(&change, &ctx);
                     }
                     state.record(item, &ctx.params(), &ctx.handles);
                 }
                 ConsoleEvent::Line(line) => {
                     let words: Vec<&str> = line.line.split_whitespace().collect();
-                    let reply = Reply { bus: ctx.bus.clone(), node: line.src, number: line.number };
+                    let reply = Reply { node: line.src, number: line.number };
                     state.answer(&words, reply, &ctx);
                 }
                 ConsoleEvent::Cmd(ConsoleCmd::Mute { instance }) => {
@@ -102,16 +101,15 @@ impl Component for Console {
 
 /// Where an answer goes: to whoever sent the line with this number.
 struct Reply {
-    bus: Bus,
     node: NodeId,
     number: u32,
 }
 
 impl Reply {
-    fn send(self, answer: Answer) {
+    fn send(self, answer: Answer, ctx: &Context<Console>) {
         let worked = answer.is_ok();
         let text = answer.unwrap_or_else(|Rejected(why)| why);
-        self.bus.send(self.node, &ConsoleAnswer { number: self.number, worked, text });
+        send!(ctx, self.node, ConsoleAnswer { number: self.number, worked, text });
     }
 }
 
@@ -158,7 +156,7 @@ impl State {
             [] => Ok(String::new()),
             [word] if is_quit(word) => {
                 // In this order, or the answer may be too late.
-                reply.send(Ok("Stopping".to_string()));
+                reply.send(Ok("Stopping".to_string()), ctx);
                 return ctx.quit();
             }
             ["help"] => Ok(help(&ctx.handles)),
@@ -180,39 +178,39 @@ impl State {
             }
             [name, command @ ..] => match ctx.handles.find(name) {
                 Some(handle) => running(handle).and_then(|handle| {
-                    handle.command(&ctx.bus, command)?;
+                    handle.command(ctx, command)?;
                     log!(ctx, HI, "Ran {}", words.join(" "));
                     Ok(String::new())
                 }),
                 None => Err(Rejected(format!("Unknown command: {name} (try 'help')"))),
             },
         };
-        reply.send(answer);
+        reply.send(answer, ctx);
     }
 
     /// Sets the param at `path`, such as `imu.baud`, or resets it without a value. Replies once the
     /// instance has, or right away if it can't be set to that.
     fn set(&mut self, path: &str, value: Option<&str>, reply: Reply, ctx: &Context<Console>) {
         let sent = find_param(path, &ctx.handles).and_then(|(handle, name)| {
-            let value = handle.set_param(&ctx.bus, name, value)?;
+            let value = handle.set_param(ctx, name, value)?;
             Ok((handle.id, name.to_string(), value.to_string()))
         });
         match sent {
             Ok((node, name, value)) => {
                 self.setting.push(Setting { node, name, value, reply });
             }
-            Err(error) => reply.send(Err(error)),
+            Err(error) => reply.send(Err(error), ctx),
         }
     }
 
     /// Tells whoever set this param that it's done.
-    fn answer_setting(&mut self, change: &Msg<ParamChange>, handles: &Handles) {
+    fn answer_setting(&mut self, change: &Msg<ParamChange>, ctx: &Context<Console>) {
         let is_done = |s: &Setting| {
             s.node == change.src && s.name == change.name && s.value == change.value
         };
         if let Some(n) = self.setting.iter().position(is_done) {
-            let answer = format!("{}.{} = {}", handles.name(change), change.name, change.value);
-            self.setting.remove(n).reply.send(Ok(answer));
+            let answer = format!("{}.{} = {}", ctx.name(change), change.name, change.value);
+            self.setting.remove(n).reply.send(Ok(answer), ctx);
         }
     }
 
@@ -357,7 +355,6 @@ mod tests {
     use keel_core::hub::Hub;
     use keel_core::messages::Packed;
     use keel_core::schema::Value;
-    use keel_core::tlm::Tlm;
 
     const KEEP: usize = 100;
 
@@ -390,16 +387,54 @@ mod tests {
         }
     }
 
+    /// Changes its telemetry a few times.
+    struct Changer;
+
+    impl Component for Changer {
+        type Event = NamedEvent;
+        type Params = ();
+        type Tlm = TestTlm;
+
+        async fn run(self, mut ctx: Context<Self>) {
+            tlm!(ctx, on = true);
+            tlm!(ctx, on = true);
+            tlm!(ctx, n = 1, x = 1.5);
+            tlm!(ctx, n = 0);
+            tlm!(ctx, x = 2.5);
+            assert!(ctx.tlm.on);
+        }
+    }
+
+    /// Leaves its telemetry as it starts.
+    struct Unchanged;
+
+    impl Component for Unchanged {
+        type Event = NamedEvent;
+        type Params = ();
+        type Tlm = TestTlm;
+
+        async fn run(self, _: Context<Self>) {}
+    }
+
+    fn log(hub: &Hub, src: NodeId, severity: Severity, text: &str) {
+        hub.send(src, ALL_NODES, &LogPacket { severity, message: text.to_string() });
+    }
+
     /// What a console with instances a (node 1) and b (node 2) has after `send`, and their handles.
-    fn after(send: impl FnOnce(&dyn Fn(NodeId) -> Bus)) -> (State, Handles) {
+    fn after(send: impl FnOnce(&Hub)) -> (State, Handles) {
         let hub = Hub::new(Clock::os());
         for id in [1, 2] {
             hub.listen(id, &ALL_NODES, |_| true);
         }
         let (tx, recorded) = mpsc::channel();
         hub.listen(ALL_NODES, &subscribe::<Msg>(), move |item| tx.send(item.clone()).is_ok());
-        send(&|id| hub.bus(id));
+        send(&hub);
         hub.stop();
+        record(recorded.iter().collect())
+    }
+
+    /// What that console has after these messages.
+    fn record(recorded: Vec<Msg>) -> (State, Handles) {
         let (named, lists) = mpsc::channel();
         let mut system = System::new(Clock::os());
         system.spawn("a", 1, Named(named.clone()));
@@ -422,11 +457,11 @@ mod tests {
 
     #[test]
     fn shows_what_was_not_printed() {
-        let (state, handles) = after(|bus| {
-            bus(1).log(Severity::DIAG, "Step 1");
-            bus(1).send(2, &Note { n: 7 });
-            bus(2).log(Severity::WARN, "Step 2");
-            bus(3).send(ALL_NODES, &Note { n: 0 });
+        let (state, handles) = after(|hub| {
+            log(hub, 1, Severity::DIAG, "Step 1");
+            hub.send(1, 2, &Note { n: 7 });
+            log(hub, 2, Severity::WARN, "Step 2");
+            hub.send(3, ALL_NODES, &Note { n: 0 });
         });
         let step1 = "DIAG  a            Step 1";
         let frame = "MSG   a            -> b Note  n=7";
@@ -461,9 +496,9 @@ mod tests {
 
     #[test]
     fn history_is_bounded() {
-        let (state, handles) = after(|bus| {
+        let (state, handles) = after(|hub| {
             for n in 0..KEEP + 5 {
-                bus(1).log(Severity::DIAG, format!("Step {n}"));
+                log(hub, 1, Severity::DIAG, &format!("Step {n}"));
             }
         });
         let lines = state.show(None, usize::MAX, &handles);
@@ -473,19 +508,13 @@ mod tests {
 
     #[test]
     fn tlm_keeps_latest_and_logs_changes_that_have_text() {
-        let (state, handles) = after(|bus| {
-            let mut a = Tlm::<TestTlm>::new(bus(1));
-            let b = Tlm::<TestTlm>::new(bus(2));
-            a.update(|t| t.on = true);
-            a.update(|t| t.on = true);
-            a.update(|t| {
-                t.n = 1;
-                t.x = 1.5;
-            });
-            a.update(|t| t.n = 0);
-            a.update(|t| t.x = 2.5);
-            assert!(a.on && !b.on);
-        });
+        let mut system = System::new(Clock::os());
+        let sent = system.tap();
+        system.spawn("a", 1, Changer);
+        system.spawn("b", 2, Unchanged);
+        system.shutdown();
+        // Not that they started and stopped.
+        let (state, handles) = record(sent.iter().filter(|item| item.is_log() || item.is_tlm()).collect());
         let expected = [
             "WARN  a            On: true",
             "LO    a            Count 1, reading 1.5",

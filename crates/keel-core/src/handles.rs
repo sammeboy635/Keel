@@ -4,7 +4,7 @@ use std::borrow::Cow;
 use std::slice;
 use std::sync::Arc;
 
-use super::bus::{NodeId, ALL_NODES};
+use super::router::{NodeId, ALL_NODES};
 use super::handle::Handle;
 use super::hub::{InstanceStarted, InstanceStopped};
 use super::messages::Msg;

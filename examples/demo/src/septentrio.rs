@@ -30,7 +30,7 @@ commands! {
 
 events! {
     pub enum SeptentrioEvent {
-        Cmd(SeptentrioCmd) to self,
+        Cmd(SeptentrioCmd),
         /// The receiver sent something.
         Received(StreamBytes) from Septentrio.port,
         /// The port opened or closed.
@@ -101,7 +101,7 @@ fn publish_position(pvt: &SbfPvtGeodetic, ctx: &mut Context<Septentrio>) {
     let position = position(pvt);
     // Not the receiver's own type if the position isn't sent, for example because of an error.
     let solution = position.as_ref().map_or(PvtSolutionType::NoPvt, |_| solution_type(pvt));
-    ctx.tlm.update(|t| {
+    ctx.update_tlm(|t| {
         t.blocks += 1;
         t.fix = format!("{solution:?}");
         t.satellites = position.as_ref().map_or(0, |p| p.satellites);
@@ -118,7 +118,7 @@ fn publish_position(pvt: &SbfPvtGeodetic, ctx: &mut Context<Septentrio>) {
 
 fn publish_attitude(att: &SbfAttEuler, ctx: &mut Context<Septentrio>) {
     let attitude = attitude(att);
-    ctx.tlm.update(|t| {
+    ctx.update_tlm(|t| {
         t.blocks += 1;
         if let Some(a) = &attitude {
             t.heading_deg = a.heading_deg;

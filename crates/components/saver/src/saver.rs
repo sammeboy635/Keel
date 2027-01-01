@@ -22,9 +22,9 @@ commands! {
 
 events! {
     pub enum SaverEvent {
-        Cmd(SaverCmd) to self,
+        Cmd(SaverCmd),
         /// A component started: give it back its saved values.
-        Started(InstanceStarted) from bus,
+        Started(InstanceStarted),
         /// Someone's param was set. `from all` still works during shutdown.
         Changed(Msg<ParamChange>) from all,
     }
@@ -116,7 +116,7 @@ fn restore<S: Store>(handle: &Handle, values: &Values, ctx: &Context<Saver<S>>) 
         if instance != handle.name {
             continue;
         }
-        if let Err(error) = handle.set_param(&ctx.bus, name, Some(value)) {
+        if let Err(error) = handle.set_param(ctx, name, Some(value)) {
             log!(ctx, WARN, "Saved {path} = {value} not used: {error}");
         }
     }

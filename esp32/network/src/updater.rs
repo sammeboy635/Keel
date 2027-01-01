@@ -4,7 +4,6 @@ use std::time::Duration;
 
 use esp_idf_svc::ota::{EspOta, SlotState};
 use esp_idf_svc::sys::EspError;
-use keel_core::bus::Bus;
 use keel_core::prelude::*;
 use keel_esp32::upload::{self, Offer};
 use keel_secure::channel::{random, reply};
@@ -19,7 +18,9 @@ const LONGEST: u64 = 4 << 20;
 
 events! {
     pub enum UpdaterEvent {
-        Online(WifiUp) from bus,
+        Online(WifiUp),
+        /// Someone with the key is sending a program of this many bytes.
+        Receiving(usize),
         /// A new program was saved, or why it wasn't.
         Received(Result<(), String>),
         /// The listener failed.
@@ -47,7 +48,7 @@ impl Component for Updater {
                     Ok(listener) => {
                         log!(ctx, HI, "Ready for updates on port {}", upload::PORT);
                         keep_program(&ctx);
-                        let uploads = Uploads { listener, key: self.key.clone(), bus: ctx.bus.clone() };
+                        let uploads = Uploads { listener, key: self.key.clone(), updater: ctx.address() };
                         let receive = move || uploads.next().map(UpdaterEvent::Received);
                         listening = Some(board::with_thread_name(c"uploads", || {
                             ctx.source(receive, UpdaterEvent::Stopped)
@@ -56,6 +57,7 @@ impl Component for Updater {
                     Err(error) => log!(ctx, WARN, "Can't listen: {error}"),
                 },
                 UpdaterEvent::Online(_) => {}
+                UpdaterEvent::Receiving(bytes) => log!(ctx, HI, "Receiving {bytes} bytes"),
                 UpdaterEvent::Received(Ok(())) => {
                     log!(ctx, HI, "Update saved, restarting");
                     ctx.quit();
@@ -102,7 +104,7 @@ fn go_back_if_new(ctx: &Context<Updater>) {
 struct Uploads {
     listener: TcpListener,
     key: String,
-    bus: Bus,
+    updater: Address<UpdaterEvent>,
 }
 
 impl Uploads {
@@ -122,7 +124,7 @@ impl Uploads {
         stream.set_read_timeout(Some(PATIENCE)).map_err(|e| e.to_string())?;
         stream.set_write_timeout(Some(PATIENCE)).map_err(|e| e.to_string())?;
         let offer = Offer::read(stream, &self.key, random()?)?;
-        log!(self, HI, "Receiving {} bytes", offer.size);
+        self.updater.send(UpdaterEvent::Receiving(offer.size));
 
         // Erases that much, and fails if it doesn't fit.
         let flash = |error: EspError| format!("flash: {error}");

@@ -40,7 +40,7 @@ impl Component for Terminal {
 
         while let Some(event) = ctx.next().await {
             match event {
-                TerminalEvent::Typed(typed) => typist.send(typed, &ctx.bus),
+                TerminalEvent::Typed(typed) => typist.send(typed, &ctx),
                 TerminalEvent::Answered(answer) => typist.answered(answer),
                 TerminalEvent::Stopped => ctx.quit(),
             }

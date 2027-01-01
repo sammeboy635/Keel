@@ -1,20 +1,15 @@
-//! Carries everything that components send: messages to each other, log lines, telemetry, and param
-//! changes. `from bus` hears what's for that component, and `from all` hears everything.
+//! Who hears what. Everything that components send goes through the hub's `Router`: messages to each other, log lines, telemetry, and param
+//! changes. `Ping(PingMsg)` in `events!` hears what's for that component or for everyone, and `from all`
+//! hears everything.
 //!
 //! A component's ID is only its address. Sending to it reaches that component, and sending to 0 reaches
 //! all of them, so none can have 0 as its own. What a component hears is up to its `events!`.
 
-use std::sync::mpsc::Sender;
-use std::time::Duration;
-
-use super::clock::Time;
-use super::entry::{LogPacket, Severity};
-use super::hub::HubMsg;
-use super::messages::{Contents, Msg, Packed, Received};
+use super::messages::{Contents, Msg, Received};
 use super::params::ParamAsk;
 use super::schema::{Group, Schema};
 
-/// A node's address on the bus. Each instance has one, given to `System::spawn`.
+/// A node's address. Each instance has one, given to `System::spawn`.
 pub type NodeId = u32;
 
 /// Everyone: every other node when sending, any sender when listening. No component has this ID.
@@ -30,69 +25,22 @@ pub(super) const fn is_keels(schema: Option<Schema>) -> bool {
     matches!(schema, Some(Schema { group: Group::Keel, kind, .. }) if kind != ParamAsk::SCHEMA.kind)
 }
 
-/// One instance's end of the bus, `ctx.bus`. Everything that it sends goes through here, stamped with
-/// its ID and the time.
-#[derive(Clone)]
-pub struct Bus {
-    node: NodeId,
-    pub(super) time: Time,
-    hub: Sender<HubMsg>,
-}
-
-impl Bus {
-    pub(super) fn new(node: NodeId, time: Time, hub: Sender<HubMsg>) -> Self {
-        Self { node, time, hub }
-    }
-
-    /// The time since the system's clock read zero.
-    pub fn now(&self) -> Duration {
-        self.time.now()
-    }
-
-    /// Sends `msg` to one node, or to every other node if `dst` is `ALL_NODES`.
-    ///
-    /// Returns whether the bus took it, not whether it arrived: `false` if the system has shut down.
-    pub fn send<M: Contents>(&self, dst: NodeId, msg: &M) -> bool {
-        const { assert!(M::SCHEMA.is_some() || !M::COMMANDS.is_empty(), "only a type declared with `messages!` or `commands!` can be sent") };
-        const { assert!(!is_tlm(M::SCHEMA), "telemetry is sent with `tlm!`") };
-        const { assert!(!is_keels(M::SCHEMA), "only keel sends messages of this kind") };
-        self.send_packed(dst, msg.pack())
-    }
-
-    /// Logs one line without keeping any value. If the ground should be able to ask for the
-    /// value later, use telemetry instead.
-    pub fn log(&self, severity: Severity, text: impl Into<String>) {
-        let packet = LogPacket { severity, message: text.into() };
-        self.send_packed(ALL_NODES, packet.pack());
-    }
-
-    /// Sends everyone what `origin` sent in another program, at that time there.
-    pub(super) fn send_for(&self, origin: NodeId, at: Duration, contents: Packed) {
-        let message = Msg { at, src: self.node, origin: Some(origin), dst: ALL_NODES, contents };
-        let _ = self.hub.send(HubMsg::Message(message));
-    }
-
-    /// Sends anything, unchecked.
-    pub(super) fn send_packed(&self, dst: NodeId, contents: Packed) -> bool {
-        let message = Msg { at: self.now(), src: self.node, origin: None, dst, contents };
-        self.hub.send(HubMsg::Message(message)).is_ok()
-    }
-
-    /// From now on, `event` only hears what's in `from`.
-    pub(super) fn follow(&self, event: usize, from: Vec<Subscription>) {
-        let _ = self.hub.send(HubMsg::Follow { id: self.node, event, from });
-    }
+/// Only compiles if a component may send an `M`.
+pub(super) fn check_sendable<M: Contents>() {
+    const { assert!(M::SCHEMA.is_some() || !M::COMMANDS.is_empty(), "only a type declared with `messages!` or `commands!` can be sent") };
+    const { assert!(!is_tlm(M::SCHEMA), "telemetry is sent with `tlm!`") };
+    const { assert!(!is_keels(M::SCHEMA), "only keel sends messages of this kind") };
 }
 
 /// Sends a message to one node, or to every other node with `ALL_NODES`:
 /// `send!(ctx, ALL_NODES, Position { latitude, longitude })`.
 ///
 /// `ctx` is the `Context`. The message is only borrowed, so it can still be used afterwards.
-/// Returns the same as `Bus::send`: whether the bus took it.
+/// Returns the same as `ctx.send`: whether it was taken, not whether it arrived.
 #[macro_export]
 macro_rules! send {
     ($ctx:expr, $to:expr, $message:expr $(,)?) => {
-        $ctx.bus.send($to, &$message)
+        $ctx.send($to, &$message)
     };
 }
 
@@ -120,11 +68,11 @@ macro_rules! nodes {
     (@after $before:expr;) => {};
     (@after $before:expr; [$( $meta:tt )*] $vis:vis $name:ident $( $rest:tt )*) => {
         $( $meta )*
-        $vis const $name: $crate::bus::NodeId = $before + 1;
+        $vis const $name: $crate::router::NodeId = $before + 1;
         $crate::nodes!(@after $name; $( $rest )*);
     };
     ($( $(#[$meta:meta])* $vis:vis $name:ident ),+ $(,)?) => {
-        $crate::nodes!(@after $crate::bus::ALL_NODES; $( [$( #[$meta] )*] $vis $name )+);
+        $crate::nodes!(@after $crate::router::ALL_NODES; $( [$( #[$meta] )*] $vis $name )+);
     };
 }
 
@@ -132,42 +80,51 @@ pub use nodes;
 
 /// What a component hears: one type of message or any, from one node or from everyone.
 ///
-/// Each event that's listed with `from` or `to` in `events!` becomes one of these. A component whose types
+/// Each event that holds a message in `events!` becomes one of these. A component whose types
 /// are picked where it's spawned has a field with them instead, made with `subscribe`, and lists
 /// `Heard(Msg) from MyComponent.field`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Subscription {
-    /// `None` is any type.
-    schema: Option<Schema>,
+    kind: Kind,
     /// Who sends it.
     from: NodeId,
-    to: Audience,
+    /// Whether it also hears what's sent to others, and what the component sends itself.
+    from_all: bool,
 }
 
-/// Whose messages a component hears.
+/// Which type of message a component hears.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) enum Audience {
-    /// Its own, and what others send to everyone: `from bus`.
-    Bus,
-    /// Only its own: `to self`.
-    Itself,
-    /// Everyone's, and what it sends itself: `from all`.
-    All,
+enum Kind {
+    Any,
+    One(Schema),
+    /// Any command. Opening it checks whether it's one of the component's.
+    Commands,
 }
 
-/// The same as `from bus` in `events!`: every `M` that anyone sends to everyone, or to the component that
+/// The same as `Ping(PingMsg)` in `events!`: every `M` that anyone sends to everyone, or to the component that
 /// has this. With `subscribe::<LogPacket>()` it's the log.
 ///
 /// `subscribe::<Msg>()` is the same as `from all`: everything that anyone sends, to anyone.
 pub fn subscribe<M: Received>() -> Subscription {
     const { assert!(M::Contents::COMMANDS.is_empty(), "commands can't be subscribed to by type: use `Msg`") };
-    let to = if M::Contents::SCHEMA.is_some() { Audience::Bus } else { Audience::All };
-    Subscription::new::<M>(to)
+    let plain = Subscription::new::<M>();
+    if plain.kind == Kind::Any { plain.all() } else { plain }
 }
 
 impl Subscription {
-    pub(super) fn new<M: Received>(to: Audience) -> Self {
-        Self { schema: M::Contents::SCHEMA, from: ALL_NODES, to }
+    /// Every `M` that's sent to the component, or to everyone.
+    pub(super) fn new<M: Received>() -> Self {
+        let kind = match M::Contents::SCHEMA {
+            Some(schema) => Kind::One(schema),
+            None if M::Contents::COMMANDS.is_empty() => Kind::Any,
+            None => Kind::Commands,
+        };
+        Self { kind, from: ALL_NODES, from_all: false }
+    }
+
+    /// Also those that are sent to others.
+    pub(super) fn all(self) -> Self {
+        Self { from_all: true, ..self }
     }
 
     /// Only those that this node sends.
@@ -177,34 +134,41 @@ impl Subscription {
 
     /// Whatever this node sends to the component, or to everyone.
     pub(super) fn any_from(node: NodeId) -> Self {
-        Self { schema: None, from: node, to: Audience::Bus }
+        Self { kind: Kind::Any, from: node, from_all: false }
     }
 
     /// Only this type, if it's for any.
     pub(super) fn only(self, schema: Option<Schema>) -> Self {
-        Self { schema: self.schema.or(schema), ..self }
+        match (self.kind, schema) {
+            (Kind::Any, Some(schema)) => Self { kind: Kind::One(schema), ..self },
+            _ => self,
+        }
     }
 
     /// Whether it hears everyone's messages, as with `from all`.
     pub fn is_from_all(&self) -> bool {
-        self.to == Audience::All
+        self.from_all
     }
 
     /// Whether `node` hears `message`, if it has this.
     fn includes(&self, message: &Msg, node: NodeId) -> bool {
-        let is_own = message.dst == node;
-        let is_for_it = match self.to {
-            Audience::All => true,
-            Audience::Bus => is_own || (message.dst == ALL_NODES && message.src != node),
-            Audience::Itself => is_own,
-        };
-        is_for_it
+        let is_for_it = message.dst == node || (message.dst == ALL_NODES && message.src != node);
+        (self.from_all || is_for_it)
             && (self.from == ALL_NODES || self.from == message.src)
-            && self.schema.is_none_or(|schema| {
-                let sent = message.schema;
-                // The name too, because all telemetry has the same number. Opening it checks the rest.
+            && self.kind.includes(&message.schema)
+    }
+}
+
+impl Kind {
+    fn includes(&self, sent: &Schema) -> bool {
+        match self {
+            Self::Any => true,
+            // The name too, because all telemetry has the same number. Opening it checks the rest.
+            Self::One(schema) => {
                 (schema.group, schema.kind) == (sent.group, sent.kind) && schema.name == sent.name
-            })
+            }
+            Self::Commands => sent.group == Group::Command,
+        }
     }
 }
 

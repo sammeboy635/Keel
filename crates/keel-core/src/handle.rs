@@ -2,12 +2,14 @@
 
 use std::sync::Arc;
 
-use super::bus::{Bus, NodeId};
+use super::router::NodeId;
 use super::commands::CommandMeta;
+use super::context::Context;
 use super::error::Rejected;
 use super::messages::{Contents, Msg};
 use super::params::{ParamChange, ParamInfo, ParamSet, ParamTable, Params};
 use super::schema::Value;
+use super::system::Component;
 
 /// Checks a param's name and new value, or its reset, and gives the value it would have.
 type Check = dyn Fn(&str, Option<&str>) -> Result<Value, Rejected> + Send + Sync;
@@ -66,9 +68,9 @@ impl Handle {
         message.src == self.id && message.origin.is_none()
     }
 
-    /// Sends a command as an operator would type it, `[command, args..]`, from whoever `bus` belongs to.
+    /// Sends a command as an operator would type it, `[command, args..]`, from the component that `ctx` belongs to.
     /// Doesn't wait for the instance to handle it. If it has stopped, the log says so.
-    pub fn command(&self, bus: &Bus, words: &[&str]) -> Result<(), Rejected> {
+    pub fn command<C: Component>(&self, ctx: &Context<C>, words: &[&str]) -> Result<(), Rejected> {
         let instance = self.name;
         let [name, args @ ..] = words else {
             return Err(Rejected(format!("Missing {instance} command (try 'help')")));
@@ -79,18 +81,23 @@ impl Handle {
         };
         let command = (meta.parse)(args)
             .map_err(|e| Rejected(format!("{e}\nUsage: {}", meta.usage(instance))))?;
-        bus.send_packed(self.id, command);
+        ctx.send_packed(self.id, command);
         Ok(())
     }
 
-    /// Sets one of its params, or resets it if `raw` is `None`, from whoever `bus` belongs to. Gives the
-    /// new value, or says why it can't be that.
+    /// Sets one of its params, or resets it if `raw` is `None`, from the component that `ctx` belongs
+    /// to. Gives the new value, or says why it can't be that.
     ///
     /// Doesn't wait for the instance to do it. Once it has, it logs that and sends everyone a `ParamChange`.
-    pub fn set_param(&self, bus: &Bus, name: &str, raw: Option<&str>) -> Result<Value, Rejected> {
+    pub fn set_param<C: Component>(
+        &self,
+        ctx: &Context<C>,
+        name: &str,
+        raw: Option<&str>,
+    ) -> Result<Value, Rejected> {
         let value = (self.check)(name, raw)?;
         let set = ParamSet { name: name.to_string(), value: value.to_string() };
-        bus.send_packed(self.id, set.pack());
+        ctx.send_packed(self.id, set.pack());
         Ok(value)
     }
 

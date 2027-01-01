@@ -1,8 +1,9 @@
 //! Where to reach a component, from anywhere.
 
+use std::io;
 use std::sync::mpsc::Sender;
 
-use super::bus::NodeId;
+use super::router::NodeId;
 use super::events::Reader;
 use super::handles::Handles;
 use super::hub::Seat;
@@ -13,8 +14,10 @@ use super::messages::Msg;
 pub(super) enum Mail<E> {
     /// For the component itself.
     Event(Box<E>),
-    /// A message that keel handles for it: a `ParamSet` or a `ParamAsk`.
+    /// A message that keel handles for it: a `ParamSet`, a `ParamAsk`, or a command it doesn't have.
     Keel(Box<Msg>),
+    /// Why one of its sources ended, and the event for that.
+    SourceFailed(Box<(io::Error, E)>),
     /// Everyone's handles, with one more that's about to start.
     Handles(Box<Handles>),
     Quit,
@@ -22,7 +25,7 @@ pub(super) enum Mail<E> {
 
 /// Where to reach an instance.
 pub struct Address<E> {
-    /// For sending it messages with `ctx.bus`.
+    /// For sending it messages with `send!`.
     pub id: NodeId,
     pub(super) tx: Sender<Mail<E>>,
     pub(super) seat: Seat,

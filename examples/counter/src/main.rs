@@ -22,7 +22,7 @@ commands! {
 
 events! {
     pub enum CounterEvent {
-        Cmd(CounterCmd) to self,
+        Cmd(CounterCmd),
         Tick every CounterParams.period_ms ms,
     }
 }

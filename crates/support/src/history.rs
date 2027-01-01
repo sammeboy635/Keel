@@ -1,4 +1,4 @@
-//! The latest log lines and bus messages, for the console and the web page.
+//! The latest log lines and messages, for the console and the web page.
 
 use std::collections::VecDeque;
 

@@ -16,10 +16,10 @@ commands! {
 
 events! {
     pub enum HealthEvent {
-        Cmd(HealthCmd) to self,
-        Stuck(InstanceStuck) from bus,
-        Recovered(InstanceRecovered) from bus,
-        Stopped(InstanceStopped) from bus,
+        Cmd(HealthCmd),
+        Stuck(InstanceStuck),
+        Recovered(InstanceRecovered),
+        Stopped(InstanceStopped),
     }
 }
 

@@ -39,7 +39,7 @@ commands! {
 
 events! {
     pub enum RecorderEvent {
-        Cmd(RecorderCmd) to self,
+        Cmd(RecorderCmd),
         Recorded(Msg) from Recorder.record,
         /// Time to decide whether to record.
         Begin after BEGIN_AFTER,
@@ -48,7 +48,7 @@ events! {
     }
 }
 
-/// Records what's in `record` to MCAP files in `dir`. With `vec![subscribe::<Msg>()]`, that's every bus
+/// Records what's in `record` to MCAP files in `dir`. With `vec![subscribe::<Msg>()]`, that's every
 /// message, log line, telemetry update, and param change:
 ///
 /// - `/<instance>/<message>`: messages it sent, with a `ParamChange` for each param set

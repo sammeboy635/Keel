@@ -10,7 +10,7 @@ commands! {
 
 events! {
     pub enum ResultsEvent {
-        Cmd(ResultsCmd) to self,
+        Cmd(ResultsCmd),
         /// Once everything that shows the log has started.
         Begin after 100 ms,
     }

@@ -17,7 +17,7 @@ use crate::http::{content_type, listen, respond, stream_events, Request};
 const PERIOD: Duration = Duration::from_millis(50);
 /// Updates a browser can fall behind by before it's disconnected. It then reconnects.
 const BACKLOG: usize = 100;
-/// Log lines and bus messages kept for browsers that connect later.
+/// Log lines and messages kept for browsers that connect later.
 const KEEP: usize = 1000;
 
 telemetry! {
@@ -34,11 +34,11 @@ commands! {
 
 events! {
     pub enum WebEvent {
-        Cmd(WebCmd) to self,
+        Cmd(WebCmd),
         Recorded(Msg) from all,
         /// Someone typed a line for the console on the page.
         Typed(Typed),
-        Answered(ConsoleAnswer) to self,
+        Answered(ConsoleAnswer),
         /// A browser wants updates.
         Viewer(SyncSender<String>),
         /// Time to accept connections and send what's new.
@@ -86,7 +86,7 @@ impl Component for Web {
             match event {
                 WebEvent::Cmd(WebCmd::Address) => log!(ctx, HI, "{address}"),
                 WebEvent::Recorded(item) => feed.add(item, &mut ctx.handles),
-                WebEvent::Typed(typed) => typist.send(typed, &ctx.bus),
+                WebEvent::Typed(typed) => typist.send(typed, &ctx),
                 WebEvent::Answered(answer) => typist.answered(answer),
                 WebEvent::Viewer(viewer) => {
                     // The others get what's new first, so that this one doesn't get it twice.
@@ -151,7 +151,7 @@ struct Feed {
     changed: Vec<&'static str>,
     /// The names of those with new telemetry since then.
     new_tlm: Vec<&'static str>,
-    /// Log lines and bus messages, for browsers that connect later too.
+    /// Log lines and messages, for browsers that connect later too.
     log: History,
     log_sent: u64,
 }
@@ -215,7 +215,7 @@ impl Feed {
     }
 }
 
-/// Bus messages have the severity `MSG`.
+/// Messages have the severity `MSG`.
 fn line_json(item: &Msg, handles: &Handles) -> String {
     let (severity, text) = match item.decode::<LogPacket>() {
         Some(line) => (line.severity.name(), line.message),

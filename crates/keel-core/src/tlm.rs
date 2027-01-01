@@ -6,14 +6,14 @@
 
 use std::ops::Deref;
 
-use super::bus::{Bus, ALL_NODES};
+use super::entry::LogPacket;
 use super::messages::{Contents, Packed};
 use super::schema::{Group, Schema};
 
 /// A component's telemetry: a message with all of its values. Implemented by `telemetry!`.
 pub trait TlmTable: Contents + Default + Clone + Send {
-    /// Logs the text of each field that has one and is different from `old`.
-    fn log_changes(&self, old: &Self, bus: &Bus);
+    /// A log line for each field that has text and is different from `old`.
+    fn log_changes(&self, old: &Self) -> Vec<LogPacket>;
 }
 
 const NO_TLM: Schema = Schema { group: Group::Telemetry, kind: 0, name: "", fields: &[] };
@@ -32,48 +32,47 @@ impl Contents for () {
 }
 
 impl TlmTable for () {
-    fn log_changes(&self, _: &Self, _: &Bus) {}
+    fn log_changes(&self, _: &Self) -> Vec<LogPacket> {
+        Vec::new()
+    }
 }
 
 /// A component's telemetry, `ctx.tlm`.
 ///
-/// Read fields directly (`ctx.tlm.sent`); change them with `update`, which also sends them
+/// Read fields directly (`ctx.tlm.sent`). Change them with `tlm!` or `ctx.update_tlm`, which also send them
 /// if they're different.
 pub struct Tlm<T> {
     table: T,
-    /// The table as it was last sent.
-    sent: Packed,
-    bus: Bus,
+    /// The table as it was last sent. `None` before the first time.
+    sent: Option<Packed>,
+}
+
+/// What to send after an update.
+pub(super) struct Changes {
+    pub lines: Vec<LogPacket>,
+    /// The whole table, if anything in it is different.
+    pub table: Option<Packed>,
 }
 
 impl<T: TlmTable> Tlm<T> {
-    /// Starts from defaults and sends them.
-    pub fn new(bus: Bus) -> Self {
-        let table = T::default();
-        let sent = table.pack();
-        let tlm = Self { table, sent, bus };
-        tlm.send();
-        tlm
+    /// Starts from defaults, which the first update sends.
+    pub(super) fn new() -> Self {
+        Self { table: T::default(), sent: None }
     }
 
-    /// Changes any number of fields together. Each changed field that has log text writes
-    /// one line, showing the values after the change. If nothing is different, nothing is sent,
-    /// so there's no need to check first.
-    pub fn update(&mut self, change: impl FnOnce(&mut T)) {
+    /// Changes any number of fields together, and gives what's to be sent because of it.
+    pub(super) fn update(&mut self, change: impl FnOnce(&mut T)) -> Changes {
         let old = self.table.clone();
         change(&mut self.table);
-        self.table.log_changes(&old, &self.bus);
-        let new = self.table.pack();
-        if new.payload != self.sent.payload {
-            self.sent = new;
-            self.send();
-        }
-    }
+        let lines = self.table.log_changes(&old);
 
-    fn send(&self) {
-        if !self.sent.schema.fields.is_empty() {
-            self.bus.send_packed(ALL_NODES, self.sent.clone());
+        let new = self.table.pack();
+        let is_sent = self.sent.as_ref().is_some_and(|sent| sent.payload == new.payload);
+        if is_sent || new.schema.fields.is_empty() {
+            return Changes { lines, table: None };
         }
+        self.sent = Some(new.clone());
+        Changes { lines, table: Some(new) }
     }
 }
 
@@ -89,11 +88,11 @@ impl<T> Deref for Tlm<T> {
 /// `tlm!(ctx, sent += 1, last_ping = count)`.
 ///
 /// `ctx` is the `Context`. For anything else, such as an `if` or a value that needs another
-/// telemetry field, use `ctx.tlm.update`.
+/// telemetry field, use `ctx.update_tlm`.
 #[macro_export]
 macro_rules! tlm {
     ($ctx:expr, $( $field:ident $op:tt $value:expr ),+ $(,)?) => {
-        $ctx.tlm.update(|t| { $( t.$field $op $value; )+ })
+        $ctx.update_tlm(|t| { $( t.$field $op $value; )+ })
     };
 }
 
@@ -155,15 +154,17 @@ macro_rules! telemetry {
         $crate::contents!($name { $( $field ),* });
 
         impl $crate::tlm::TlmTable for $name {
-            #[allow(unused_variables)]
-            fn log_changes(&self, old: &Self, bus: &$crate::bus::Bus) {
+            #[allow(unused_mut, unused_variables)]
+            fn log_changes(&self, old: &Self) -> Vec<$crate::entry::LogPacket> {
+                let mut lines = Vec::new();
                 let Self { $( $field ),* } = self;
                 $( $(
                     if *$field != old.$field {
                         let severity = $crate::entry::Severity::$sev;
-                        bus.log(severity, format!($text));
+                        lines.push($crate::entry::LogPacket { severity, message: format!($text) });
                     }
                 )? )*
+                lines
             }
         }
     };

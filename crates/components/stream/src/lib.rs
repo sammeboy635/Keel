@@ -11,7 +11,7 @@
 //!
 //! For a device on the network, spawn a `Udp` instead, and nothing else changes.
 //!
-//! That component lists `Received(Msg<StreamBytes>) to self` to hear all of its ports, told apart by
+//! That component lists `Received(Msg<StreamBytes>)` to hear all of its ports, told apart by
 //! `received.src`, or `FromRadio(Msg<StreamBytes>) from Gps.radio` to hear one of them. If it matters when a
 //! port opens or closes, for example to set the device up, it also lists `StreamStatus`.
 

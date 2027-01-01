@@ -30,7 +30,7 @@
 //!
 //! events! {
 //!     pub enum CounterEvent {
-//!         Cmd(CounterCmd) to self,
+//!         Cmd(CounterCmd),
 //!         Tick every CounterParams.period_ms ms,
 //!     }
 //! }
@@ -112,7 +112,6 @@
 #![warn(missing_docs)]
 
 pub mod address;
-pub mod bus;
 pub mod clock;
 pub mod commands;
 pub mod context;
@@ -126,6 +125,7 @@ pub mod messages;
 pub mod params;
 pub mod prelude;
 pub mod proto_wire;
+pub mod router;
 pub mod schema;
 pub mod sequence;
 pub mod settings;

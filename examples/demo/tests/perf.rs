@@ -17,8 +17,8 @@ const TIMEOUT: Duration = Duration::from_secs(60);
 
 events! {
     enum BenchEvent {
-        Ping(PingMsg) from bus,
-        Pong(PongMsg) from bus,
+        Ping(PingMsg),
+        Pong(PongMsg),
     }
 }
 
@@ -105,7 +105,7 @@ impl Component for Ticker {
     }
 }
 
-/// Pings to the real ponger and back: two trips through the bus each. `in_flight` is how many
+/// Pings to the real ponger and back: two trips through the hub each. `in_flight` is how many
 /// are on their way at once.
 fn round_trip(name: &str, in_flight: usize, count: usize) {
     let mut system = quiet_system(Clock::os());
@@ -262,7 +262,7 @@ impl Component for Reporter {
         };
         time("Telemetry update", &mut |n| tlm!(ctx, a = n));
         time("Telemetry update with log text", &mut |n| tlm!(ctx, logged = n));
-        time("Log line", &mut |n| ctx.bus.log(Severity::DIAG, format!("Line {n}")));
+        time("Log line", &mut |n| ctx.log(Severity::DIAG, format!("Line {n}")));
         drop(self);
         while ctx.next().await.is_some() {}
     }

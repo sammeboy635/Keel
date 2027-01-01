@@ -175,7 +175,7 @@ fn list_options(commands: &[CommandMeta]) -> String {
 /// }
 /// ```
 ///
-/// The component lists `Cmd(PingerCmd) to self` in its `events!`. Then an operator can type them, and
+/// The component lists `Cmd(PingerCmd)` in its `events!`. Then an operator can type them, and
 /// other components can send them: `send!(ctx, PINGER, PingerCmd::Send { count: 5 })`.
 ///
 /// Arguments are positional, and are required unless they have a default. Put required arguments first.

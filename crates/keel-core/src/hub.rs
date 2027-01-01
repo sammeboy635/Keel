@@ -21,11 +21,11 @@ use std::task::{self, Waker};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use super::bus::{Bus, Listener, NodeId, Router, Subscription, ALL_NODES};
 use super::clock::{Clock, Time};
-use super::entry::Severity;
+use super::entry::{LogPacket, Severity};
 use super::events::Nodes;
 use super::messages::{Contents, Msg};
+use super::router::{Listener, NodeId, Router, Subscription, ALL_NODES};
 
 /// How many threads run components, unless `System::threads` says otherwise.
 const THREADS: usize = 2;
@@ -60,7 +60,7 @@ pub(super) enum HubMsg {
     /// This event of the node `id` only hears `from` now.
     Follow { id: NodeId, event: usize, from: Vec<Subscription> },
     /// From now on, components are stopping.
-    CloseBus,
+    Closing,
     /// The threads that run components.
     Threads(Vec<Worker>),
     /// A new component, and its ID.
@@ -96,6 +96,16 @@ pub(super) struct Seat {
 }
 
 impl Seat {
+    /// Sends a message for the component. `false` if the system has shut down.
+    pub fn send(&self, message: Msg) -> bool {
+        self.hub.send(HubMsg::Message(message)).is_ok()
+    }
+
+    /// From now on, `event` only hears what's in `from`.
+    pub fn follow(&self, event: usize, from: Vec<Subscription>) {
+        let _ = self.hub.send(HubMsg::Follow { id: self.id, event, from });
+    }
+
     /// Has the component run, because something arrived for it.
     pub fn wake(&self) {
         let _ = self.hub.send(HubMsg::Wake(self.id));
@@ -117,7 +127,7 @@ pub struct Hub {
 }
 
 impl Hub {
-    /// A hub without components, for only its bus.
+    /// A hub without components, which only passes on messages.
     pub fn new(clock: Clock) -> Self {
         Self::start(Time::Real(clock))
     }
@@ -127,7 +137,6 @@ impl Hub {
         let mut state = State {
             rx,
             router: Router::new(),
-            bus: Bus::new(ALL_NODES, time.clone(), tx.clone()),
             components: BTreeMap::new(),
             ready: VecDeque::new(),
             checked: Duration::ZERO,
@@ -150,9 +159,12 @@ impl Hub {
         &self.time
     }
 
-    /// For the instance on this node to send with.
-    pub fn bus(&self, node: NodeId) -> Bus {
-        Bus::new(node, self.time.clone(), self.tx.clone())
+    /// Sends a message from `src`, for what isn't a component. It can be of any type.
+    ///
+    /// Returns whether it was taken, not whether it arrived.
+    pub fn send<M: Contents>(&self, src: NodeId, dst: NodeId, message: &M) -> bool {
+        let message = Msg { at: self.time.now(), src, origin: None, dst, contents: message.pack() };
+        self.tx.send(HubMsg::Message(message)).is_ok()
     }
 
     /// Calls `deliver` with every message from now on that `node` hears with `hears`, until it returns
@@ -163,12 +175,12 @@ impl Hub {
     }
 
     pub(super) fn add(&self, listener: Listener) {
-        self.send(HubMsg::Listen(listener));
+        self.tell(HubMsg::Listen(listener));
     }
 
     /// From now on, it's fine if a message is for a node that has stopped.
-    pub(super) fn close_bus(&self) {
-        self.send(HubMsg::CloseBus);
+    pub(super) fn closing(&self) {
+        self.tell(HubMsg::Closing);
     }
 
     /// A place for a component that will `join`.
@@ -185,9 +197,9 @@ impl Hub {
     pub(super) fn join(&mut self, seat: &Seat, component: impl Future<Output = ()> + Send + 'static) {
         if let Some(count) = self.threads.take() {
             let workers = (0..count).map(|thread| self.start_thread(thread)).collect();
-            self.send(HubMsg::Threads(workers));
+            self.tell(HubMsg::Threads(workers));
         }
-        self.send(HubMsg::Join(seat.id, Box::pin(component)));
+        self.tell(HubMsg::Join(seat.id, Box::pin(component)));
     }
 
     fn start_thread(&self, thread: usize) -> Worker {
@@ -200,26 +212,24 @@ impl Hub {
     }
 
     pub(super) fn advance(&self, advance: Advance) {
-        self.send(HubMsg::Advance(advance));
+        self.tell(HubMsg::Advance(advance));
     }
 
     /// Waits until everything sent so far has been passed on, and what the hub logs about it too.
     pub fn sync(&self) {
-        for _ in 0..2 {
-            let (reply, done) = mpsc::channel();
-            self.send(HubMsg::Sync(reply));
-            let _ = done.recv();
-        }
+        let (reply, done) = mpsc::channel();
+        self.tell(HubMsg::Sync(reply));
+        let _ = done.recv();
     }
 
     /// Stops after passing on everything sent so far.
     pub fn stop(self) {
         self.sync();
-        self.send(HubMsg::Stop);
+        self.tell(HubMsg::Stop);
         let _ = self.thread.join();
     }
 
-    fn send(&self, msg: HubMsg) {
+    fn tell(&self, msg: HubMsg) {
         let _ = self.tx.send(msg);
     }
 }
@@ -253,8 +263,6 @@ impl Component {
 struct State {
     rx: Receiver<HubMsg>,
     router: Router,
-    /// For what the hub itself has to say.
-    bus: Bus,
     components: BTreeMap<NodeId, Component>,
     /// Those here that have something to handle, the longest waiting first.
     ready: VecDeque<NodeId>,
@@ -287,12 +295,12 @@ impl State {
         match msg {
             HubMsg::Message(message) => {
                 if let Err(problem) = self.router.route(&message) {
-                    self.bus.log(Severity::WARN, problem);
+                    self.warn(problem);
                 }
             }
             HubMsg::Listen(listener) => self.router.listen(listener),
             HubMsg::Follow { id, event, from } => self.router.follow(id, event, from),
-            HubMsg::CloseBus => self.router.close(),
+            HubMsg::Closing => self.router.close(),
             HubMsg::Threads(threads) => {
                 self.free = (0..threads.len()).collect();
                 self.threads = threads;
@@ -328,10 +336,22 @@ impl State {
         }
     }
 
+    /// Passes on something from the hub itself to everyone.
+    fn send(&mut self, message: &impl Contents) {
+        let contents = message.pack();
+        let message = Msg { at: self.time.now(), src: ALL_NODES, origin: None, dst: ALL_NODES, contents };
+        // Only fails for a message to one node.
+        let _ = self.router.route(&message);
+    }
+
+    fn warn(&mut self, text: String) {
+        self.send(&LogPacket { severity: Severity::WARN, message: text });
+    }
+
     /// Tells every component about one of them.
-    fn tell_everyone(&self, news: &impl Contents) {
+    fn tell_everyone(&mut self, news: &impl Contents) {
         if self.router.is_open() {
-            self.bus.send_packed(ALL_NODES, news.pack());
+            self.send(news);
         }
     }
 
@@ -405,7 +425,7 @@ impl State {
         if finished || !component.in_next {
             if !finished {
                 // Nothing would ever wake it.
-                self.bus.log(Severity::WARN, "Stopped a component: it can only await `ctx.next()`");
+                self.warn("Stopped a component: it can only await `ctx.next()`".to_string());
             }
             self.components.remove(&id);
             self.router.leave(id);

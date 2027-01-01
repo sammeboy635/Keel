@@ -11,11 +11,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::address::{Address, Mail};
-use super::bus::{subscribe, Bus, Listener, NodeId, Subscription, ALL_NODES};
+use super::router::{check_sendable, subscribe, Listener, NodeId, Subscription, ALL_NODES};
 use super::clock::{Clock, Time};
 use super::commands::CommandMeta;
 use super::context::{Context, NodeParam};
-use super::entry::Severity;
 use super::events::{Events, Heard, Subscriptions};
 use super::handle::Handle;
 use super::handles::Handles;
@@ -111,8 +110,6 @@ struct Spawned {
 /// Spawn the instances, `wait`, then `shutdown`.
 pub struct System {
     hub: Hub,
-    /// For what the program itself sends.
-    main: Bus,
     instances: Vec<Spawned>,
     /// What every `ctx.handles` starts as.
     handles: Handles,
@@ -154,7 +151,6 @@ impl System {
         let (quit, quits) = mpsc::channel();
         let hub = Hub::start(time);
         Self {
-            main: hub.bus(ALL_NODES),
             hub,
             instances: Vec::new(),
             handles: Handles::default(),
@@ -203,17 +199,16 @@ impl System {
         let commands: Arc<[CommandMeta]> = events.commands.into();
         let (tx, mail) = mpsc::channel();
         let address = Address { id, tx, seat: self.hub.seat(id) };
-        let bus = self.hub.bus(id);
-        self.hub.listen(id, &ALL_NODES, for_keel(&address, commands.clone(), bus.clone()));
+        self.hub.listen(id, &ALL_NODES, for_keel(&address, commands.clone()));
         let nodes = self.attach(name, &address, events.heard, &component, &params.now);
         // It can be sent messages now, such as its saved params. So the others get its handle, and then hear
         // that it started, before anything that it sends.
         self.handles = self.handles.with(Handle::new(name, id, commands, &params));
         self.instances.iter().for_each(|other| (other.tell)(self.handles.clone()));
-        bus.send_packed(ALL_NODES, InstanceStarted { id }.pack());
+        self.hub.send(id, ALL_NODES, &InstanceStarted { id });
 
-        let (own, quit) = (address.clone(), self.quit.clone());
-        let mut ctx = Context::new(own, mail, params, bus, self.handles.clone(), quit);
+        let (own, quit, time) = (address.clone(), self.quit.clone(), self.hub.time().clone());
+        let mut ctx = Context::new(own, mail, params, time, self.handles.clone(), quit);
         ctx.listen(events.timed, nodes, &component);
         // In a box, or the `async` below would set aside room for it twice.
         let run = Box::pin(component.run(ctx));
@@ -292,7 +287,8 @@ impl System {
     ///
     /// It's from node 0, so an answer to its `src` would go to everyone.
     pub fn send<M: Contents>(&self, dst: NodeId, message: M) -> bool {
-        self.main.send(dst, &message)
+        check_sendable::<M>();
+        self.hub.send(ALL_NODES, dst, &message)
     }
 
     /// Everything that anyone sends from now on, as `from all` gives it to a component. After `run_for`,
@@ -324,7 +320,7 @@ impl System {
     /// that list something `from all` stop after the others, once they've been sent everything. The last
     /// one spawned stops first, so the first one spawned hears the final lines of all of them.
     pub fn shutdown(self) {
-        self.hub.close_bus();
+        self.hub.closing();
         self.hub.advance(Advance::Frozen);
         // So that what was sent before this still arrives first.
         self.hub.sync();
@@ -338,23 +334,19 @@ impl System {
     }
 }
 
-/// What keel does with each message for an instance: passes on a `ParamSet` and a `ParamAsk`, and logs when
-/// it's a command that isn't one of `commands`. The rest is up to its events.
+/// Passes on the messages that keel handles for an instance, in `ctx.next()`: a `ParamSet`, a `ParamAsk`, and
+/// a command that isn't one of `commands`. The rest is up to its events.
 fn for_keel<E: Send + 'static>(
     address: &Address<E>,
     commands: Arc<[CommandMeta]>,
-    bus: Bus,
 ) -> impl Fn(&Msg) -> bool + Send + 'static {
     let own = address.clone();
     move |message| {
-        if message.schema == ParamSet::SCHEMA || message.schema == ParamAsk::SCHEMA {
-            return own.deliver(Mail::Keel(Box::new(message.clone())));
-        }
-        let is_command = message.schema.group == Group::Command;
+        let is_param = message.schema == ParamSet::SCHEMA || message.schema == ParamAsk::SCHEMA;
+        let is_command = message.schema.group == Group::Command && message.dst != ALL_NODES;
         let is_known = commands.iter().any(|command| command.schema == message.schema);
-        if is_command && !is_known && message.dst != ALL_NODES {
-            let (name, sender) = (message.schema.name, message.src);
-            bus.log(Severity::WARN, format!("Not one of my commands: {name} from node {sender}"));
+        if is_param || (is_command && !is_known) {
+            return own.deliver(Mail::Keel(Box::new(message.clone())));
         }
         true
     }

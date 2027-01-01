@@ -30,7 +30,7 @@ commands! {
 
 events! {
     pub enum PingerEvent {
-        Cmd(PingerCmd) to self,
+        Cmd(PingerCmd),
         Pong(PongMsg) from Pinger.ponger,
         /// Time to send the next automatic ping. Stopped unless it's running.
         Tick every PingerParams.interval_ms ms,

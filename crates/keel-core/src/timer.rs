@@ -6,8 +6,7 @@ use std::collections::VecDeque;
 use std::mem;
 use std::time::Duration;
 
-use super::bus::Bus;
-use super::entry::Severity;
+use super::clock::Time;
 use super::sequence::{Sequence, Timetable};
 
 /// The least time between two warnings about the same timer, so that they don't flood the log.
@@ -19,7 +18,14 @@ const WARN_EVERY: Duration = Duration::from_secs(10);
 /// such an event, to say which one: `ctx.timers.stop(MyEvent::Tick)`.
 pub struct Timers<E> {
     entries: Vec<Entry<E>>,
-    bus: Bus,
+    time: Time,
+}
+
+/// An event that's due.
+pub(super) struct Due<E> {
+    pub event: E,
+    /// What to log about it, if it's too late.
+    pub warning: Option<String>,
 }
 
 struct Entry<E> {
@@ -44,8 +50,8 @@ enum Gives<E> {
 }
 
 impl<E> Timers<E> {
-    pub(super) fn new(bus: Bus) -> Self {
-        Self { entries: Vec::new(), bus }
+    pub(super) fn new(time: Time) -> Self {
+        Self { entries: Vec::new(), time }
     }
 
     /// Creates an idle timer that gives the component `event()` when it fires, and says which one it is.
@@ -109,7 +115,7 @@ impl<E> Timers<E> {
     }
 
     fn set(&mut self, timer: usize, time: Duration, repeats: bool) {
-        let now = self.bus.time.now();
+        let now = self.time.now();
         let entry = &mut self.entries[timer];
         let is_off = entry.stopped || (repeats && time.is_zero());
         entry.latest = Some((time, repeats));
@@ -122,7 +128,7 @@ impl<E> Timers<E> {
     /// The time between two events counts from when the first was handed over, so they're never closer
     /// together than the timetable says. If the component is busy, the rest is late instead.
     pub fn play(&mut self, sequence: &Sequence, timetable: Timetable<E>) {
-        let now = self.bus.time.now();
+        let now = self.time.now();
         let entry = &mut self.entries[sequence.0];
         entry.due = timetable.0.front().and_then(|(at, _)| now.checked_add(*at));
         entry.gives = Gives::Sequence(timetable.0);
@@ -147,49 +153,51 @@ impl<E> Timers<E> {
     }
 
     /// The event of the one that has been due the longest, if any is.
-    pub(super) fn take_due(&mut self) -> Option<E> {
-        let now = self.bus.time.now();
+    pub(super) fn take_due(&mut self) -> Option<Due<E>> {
+        let now = self.time.now();
         let is_due = |entry: &&mut Entry<E>| entry.due.is_some_and(|due| due <= now);
         let entry = self.entries.iter_mut().filter(is_due).min_by_key(|entry| entry.due)?;
-        entry.fire(now, &self.bus)
+        entry.fire(now, &self.time)
     }
 }
 
 impl<E> Entry<E> {
     /// Gives its event, and sets when it fires next.
-    fn fire(&mut self, now: Duration, bus: &Bus) -> Option<E> {
+    fn fire(&mut self, now: Duration, time: &Time) -> Option<Due<E>> {
         let due = self.due.take()?;
         match &mut self.gives {
             Gives::Event(make) => {
                 let event = make();
+                let mut warning = None;
                 if let Some((period, true)) = self.latest {
                     self.due = next_due(due, period, now);
-                    self.count_missed(now.saturating_sub(due), period, now, bus);
+                    warning = self.count_missed(now.saturating_sub(due), period, now, time);
                 }
-                Some(event)
+                Some(Due { event, warning })
             }
             Gives::Sequence(left) => {
                 let (at, event) = left.pop_front()?;
                 self.due = left.front().and_then(|(next, _)| now.checked_add(next.saturating_sub(at)));
-                Some(event)
+                Some(Due { event, warning: None })
             }
         }
     }
 
-    /// Counts the periods missed by firing this `late`, and warns about them.
-    fn count_missed(&mut self, late: Duration, period: Duration, now: Duration, bus: &Bus) {
+    /// Counts the periods missed by firing this `late`, and gives a warning about them now and then.
+    fn count_missed(&mut self, late: Duration, period: Duration, now: Duration, time: &Time) -> Option<String> {
         self.missed += late.as_nanos() / period.as_nanos();
 
         let warned_recently = match self.warned {
-            Some(warned) => bus.time.real(now.saturating_sub(warned)) < WARN_EVERY,
+            Some(warned) => time.real(now.saturating_sub(warned)) < WARN_EVERY,
             None => false,
         };
         if self.missed == 0 || warned_recently {
-            return;
+            return None;
         }
-        bus.log(Severity::WARN, format!("Too late for a {period:?} timer: {} missed", self.missed));
+        let warning = format!("Too late for a {period:?} timer: {} missed", self.missed);
         self.missed = 0;
         self.warned = Some(now);
+        Some(warning)
     }
 }
 
@@ -204,7 +212,6 @@ fn next_due(due: Duration, period: Duration, now: Duration) -> Option<Duration> 
 mod tests {
     use super::*;
     use crate::clock::Clock;
-    use crate::hub::Hub;
 
     const MS: Duration = Duration::from_millis(1);
 
@@ -228,8 +235,7 @@ mod tests {
     #[test]
     fn independent_timers_share_one_inbox() {
         let clock = Clock::os();
-        let hub = Hub::new(clock);
-        let mut timers = Timers::new(hub.bus(1));
+        let mut timers = Timers::new(Time::Real(clock));
         let fast = timers.add(|| Fired::Fast);
         let slow = timers.add(|| Fired::Slow);
         let once = timers.add(|| Fired::Once);
@@ -251,7 +257,7 @@ mod tests {
         let mut fired = Vec::new();
         while clock.now() < end {
             match timers.take_due() {
-                Some(event) => fired.push(event),
+                Some(due) => fired.push(due.event),
                 None => std::thread::sleep(MS),
             }
         }

@@ -61,7 +61,7 @@ These come first, because someone using keel can run into them.
 | C5 | `source` | The sender's name, and also a thread that reads: `ctx.source` | Goes away with B1 | Done |
 | C6 | `decode`, `open`, `unpack`, `read`, and `pack`, `encode`, `to_bytes` | `decode` alone does three different things | `pack`/`unpack` for contents, `encode`/`decode` for bytes, `open` for a `Msg` | |
 | C7 | instance, component, node, module | "Module is not running" is the only place that says module to a user | Component is the type, instance is one that runs, node is its address. No module | |
-| C8 | `from bus` and `from all` | Both are the bus. Only the docs say that `from bus` means "sent to me or to everyone" | Your call: leave it, or something like `to me`. It would change every component | |
+| C8 | `from bus` and `from all` | Both are the bus. Only the docs say that `from bus` means "sent to me or to everyone" | Your call: leave it, or something like `to me`. It would change every component | Done: `from bus` is gone. An event that holds a message arrives by itself |
 
 ## D. Comments that are no longer true
 

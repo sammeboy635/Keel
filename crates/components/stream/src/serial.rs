@@ -14,11 +14,11 @@ params! {
 
 events! {
     pub enum SerialEvent {
-        Cmd(StreamCmd) to self,
+        Cmd(StreamCmd),
         PathChanged on SerialParams.path,
         BaudChanged on SerialParams.baud,
         /// Someone sent this port bytes for its device.
-        Write(StreamBytes) to self,
+        Write(StreamBytes),
         /// The device sent these bytes.
         Read(Vec<u8>),
         /// Reading failed, for example because the device was unplugged.
@@ -34,7 +34,7 @@ events! {
 /// use the `/dev/cu.*` name: opening `/dev/tty.*` can wait forever.
 pub struct Serial {
     /// Who gets the bytes that arrive, as `StreamBytes`, and hears when the port opens or closes, as
-    /// `StreamStatus`.
+    /// `StreamStatus`. Not `ALL_NODES`: every other port would pass the bytes on to its device.
     pub to: NodeId,
 }
 

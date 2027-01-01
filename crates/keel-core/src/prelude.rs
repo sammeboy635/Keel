@@ -3,7 +3,7 @@
 //! Anything rarer is imported from its own module, so the import says where it comes from.
 
 pub use super::address::Address;
-pub use super::bus::{subscribe, NodeId, Subscription, ALL_NODES};
+pub use super::router::{subscribe, NodeId, Subscription, ALL_NODES};
 pub use super::clock::Clock;
 pub use super::context::{Context, Source};
 pub use super::entry::{LogPacket, Severity};
@@ -13,12 +13,12 @@ pub use super::sequence::{Sequence, Timetable};
 pub use super::system::{Component, System};
 
 // What a component does with its `ctx`.
-pub use super::bus::send;
+pub use super::router::send;
 pub use super::entry::log;
 pub use super::tlm::tlm;
 
 // The tables, and what `messages!` ones arrive in.
-pub use super::bus::nodes;
+pub use super::router::nodes;
 pub use super::commands::commands;
 pub use super::events::events;
 pub use super::messages::{messages, Msg};

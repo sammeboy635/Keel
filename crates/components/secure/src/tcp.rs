@@ -20,9 +20,9 @@ const PAUSE: Duration = Duration::from_secs(1);
 
 events! {
     pub enum SecureTcpEvent {
-        Cmd(StreamCmd) to self,
+        Cmd(StreamCmd),
         /// Someone sent this port bytes for the other side.
-        Write(StreamBytes) to self,
+        Write(StreamBytes),
         Opened(Writer),
         /// The other side sent these bytes.
         Read(Vec<u8>),
@@ -49,7 +49,7 @@ pub enum Side {
 /// One connection at a time: another one waits until the first is gone.
 pub struct SecureTcp {
     /// Who gets the bytes that arrive, as `StreamBytes`, and hears when the port opens or closes, as
-    /// `StreamStatus`.
+    /// `StreamStatus`. Not `ALL_NODES`: every other port would pass the bytes on to its device.
     pub to: NodeId,
     /// Both sides need the same. Make it long and random.
     pub key: String,

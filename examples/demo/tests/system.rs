@@ -50,7 +50,7 @@ fn the_console_controls_itself_and_stops_the_program() {
 
 events! {
     enum TunerEvent {
-        Started(InstanceStarted) from bus,
+        Started(InstanceStarted),
     }
 }
 
@@ -66,8 +66,8 @@ impl Component for Tuner {
         while let Some(event) = ctx.next().await {
             let TunerEvent::Started(InstanceStarted { id }) = event;
             let Some(instance) = ctx.handles.get(id) else { continue };
-            let _ = instance.set_param(&ctx.bus, "interval_ms", Some("5"));
-            let _ = instance.set_param(&ctx.bus, "max_pings", Some("7"));
+            let _ = instance.set_param(&ctx, "interval_ms", Some("5"));
+            let _ = instance.set_param(&ctx, "max_pings", Some("7"));
         }
     }
 }

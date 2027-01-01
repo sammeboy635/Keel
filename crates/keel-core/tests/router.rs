@@ -1,9 +1,10 @@
-//! Who hears a message on the bus, and passing them on to another program.
+//! Who hears a message, and passing them on to another program.
 
 use std::sync::mpsc;
 
 use keel_core::hub::Hub;
 use keel_core::prelude::*;
+use keel_core::schema::Group;
 
 messages! {
     9 Note { 1 n: u32 }
@@ -15,14 +16,31 @@ telemetry! {
     }
 }
 
+events! {
+    enum LinkEvent {}
+}
+
+/// Passes on what arrived from another program.
+struct Link(Vec<u8>);
+
+impl Component for Link {
+    type Event = LinkEvent;
+    type Params = ();
+    type Tlm = ();
+
+    async fn run(self, ctx: Context<Self>) {
+        ctx.pass_on(&self.0, &[NoteTlm::SCHEMA, Note::SCHEMA, LogPacket::SCHEMA]);
+    }
+}
+
 /// What everyone hears if `data` arrives from another program.
 fn passed_on(data: &[u8]) -> Vec<Msg> {
-    let hub = Hub::new(Clock::os());
-    let (tx, heard) = mpsc::channel();
-    hub.listen(ALL_NODES, &subscribe::<Msg>(), move |item| tx.send(item.clone()).is_ok());
-    hub.bus(5).pass_on(data, &[NoteTlm::SCHEMA, Note::SCHEMA, LogPacket::SCHEMA]);
-    hub.stop();
-    heard.try_iter().collect()
+    let mut system = System::new(Clock::os());
+    let heard = system.tap();
+    system.spawn("link", 5, Link(data.to_vec()));
+    system.shutdown();
+    // Not that the link started and stopped.
+    heard.iter().filter(|message| message.schema.group != Group::Keel).collect()
 }
 
 #[test]
@@ -30,8 +48,8 @@ fn messages_reach_another_program() {
     let hub = Hub::new(Clock::os());
     let (tx, sent) = mpsc::channel();
     hub.listen(ALL_NODES, &subscribe::<Msg>(), move |item| tx.send(item.clone()).is_ok());
-    hub.bus(1).send(ALL_NODES, &Note { n: 7 });
-    hub.bus(1).log(Severity::WARN, "Hot");
+    hub.send(1, ALL_NODES, &Note { n: 7 });
+    hub.send(1, ALL_NODES, &LogPacket { severity: Severity::WARN, message: "Hot".to_string() });
     hub.stop();
     let sent: Vec<_> = sent.try_iter().collect();
 
@@ -59,10 +77,9 @@ fn addressing_rules() {
         rx
     });
 
-    let bus = |id| hub.bus(id);
-    assert!(bus(2).send(1, &Note { n: 10 }));
-    assert!(bus(2).send(ALL_NODES, &Note { n: 20 }));
-    assert!(bus(2).send(77, &Note { n: 30 }));
+    assert!(hub.send(2, 1, &Note { n: 10 }));
+    assert!(hub.send(2, ALL_NODES, &Note { n: 20 }));
+    assert!(hub.send(2, 77, &Note { n: 30 }));
     hub.stop();
 
     let heard = inboxes.map(|rx| {

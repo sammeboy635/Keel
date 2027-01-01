@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use super::bus::{Bus, NodeId, ALL_NODES};
+use super::router::{NodeId, ALL_NODES};
 use super::entry::LogPacket;
 use super::messages::{Msg, Packed};
 use super::schema::{Group, Schema};
@@ -28,7 +28,7 @@ crate::messages! { keel:
 }
 
 impl Msg {
-    /// For `Bus::pass_on` in another program.
+    /// For `ctx.pass_on` in another program.
     pub fn to_bytes(&self) -> Vec<u8> {
         let Packed { schema, payload } = self.contents.clone();
         let mut packet = Packet { group: schema.group as u32, kind: schema.kind, payload, ..Packet::default() };
@@ -41,27 +41,18 @@ impl Msg {
         }
         packet.to_bytes()
     }
-}
-
-impl Bus {
-    /// Passes on what `to_bytes` made in another program, if it's one of these `types` and isn't
-    /// malformed. A message goes to everyone, from this node. So do a log line and telemetry, which also
-    /// say when that was and whose, as the other program had it.
-    pub fn pass_on(&self, data: &[u8], types: &[Schema]) {
-        let Ok(Packet { group, kind, payload, at, origin, name }) = Packet::decode(data) else { return };
+    /// What `to_bytes` made in another program, if it's one of these `types` and isn't malformed. It's for
+    /// everyone. Only the log and telemetry say when that was and whose, as the other program had it.
+    pub(super) fn from_bytes(data: &[u8], types: &[Schema]) -> Option<Self> {
+        let Packet { group, kind, payload, at, origin, name } = Packet::decode(data).ok()?;
         let is_type = |schema: &&Schema| {
             let is_named = schema.group != Group::Telemetry || schema.name == name;
             schema.group as u32 == group && schema.kind == kind && is_named
         };
-        let Some(&schema) = types.iter().find(is_type) else { return };
-        if schema.decode(&payload).is_err() {
-            return;
-        }
-        let contents = Packed { schema, payload };
-        if schema.group == Group::Telemetry || schema == LogPacket::SCHEMA {
-            self.send_for(origin, at, contents);
-        } else {
-            self.send_packed(ALL_NODES, contents);
-        }
+        let schema = *types.iter().find(is_type)?;
+        schema.decode(&payload).ok()?;
+        let has_origin = schema.group == Group::Telemetry || schema == LogPacket::SCHEMA;
+        let origin = has_origin.then_some(origin);
+        Some(Self { at, src: ALL_NODES, origin, dst: ALL_NODES, contents: Packed { schema, payload } })
     }
 }

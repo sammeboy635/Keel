@@ -14,7 +14,7 @@ const PERIOD: Duration = Duration::from_millis(50);
 
 events! {
     enum FaultyEvent {
-        Cmd(PingerCmd) to self,
+        Cmd(PingerCmd),
     }
 }
 

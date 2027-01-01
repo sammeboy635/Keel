@@ -11,16 +11,18 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::address::{Address, Mail};
-use super::bus::{Bus, NodeId, Subscription, ALL_NODES};
-use super::entry::{log, Severity};
+use super::clock::Time;
+use super::entry::{log, LogPacket, Severity};
 use super::events::NodesGetter;
 use super::handle::Handle;
 use super::handles::Handles;
-use super::messages::{Contents, Msg};
+use super::messages::{Contents, Msg, Packed};
 use super::params::{ParamAsk, ParamChange, ParamInfo, ParamSet, ParamTable, Params};
+use super::router::{check_sendable, NodeId, Subscription, ALL_NODES};
+use super::schema::Schema;
 use super::system::Component;
-use super::timer::Timers;
-use super::tlm::Tlm;
+use super::timer::{Due, Timers};
+use super::tlm::{Changes, Tlm};
 use super::when::{Period, When};
 
 /// How long a component keeps its thread while there's more for it. Then the others in line get a turn.
@@ -31,15 +33,14 @@ const TURN: Duration = Duration::from_millis(1);
 ///
 /// `while let Some(event) = ctx.next().await` gives the component its events.
 pub struct Context<C: Component> {
-    /// The instance's end of the bus: what `send!` and `log!` use.
-    pub bus: Bus,
-    /// The instance's telemetry. Read its fields directly; change them with `update`.
+    /// The instance's telemetry. Read its fields directly; change them with `tlm!`.
     pub tlm: Tlm<C::Tlm>,
     /// Reaches every instance, also this one, and says how it is if it's kept up to date. `ctx.name` looks
     /// up who sent a message.
     pub handles: Handles,
     /// Stops and resets the events listed with `every` and `after`, and plays sequences.
     pub timers: Timers<C::Event>,
+    time: Time,
     own: Address<C::Event>,
     mail: Receiver<Mail<C::Event>>,
     quit: Sender<()>,
@@ -70,7 +71,7 @@ struct PeriodParam {
 
 /// Who an event listed with `from` listens to, when that's a param.
 pub(super) struct NodeParam {
-    /// The event's number, for `Bus::follow`.
+    /// The event's number, for `Seat::follow`.
     pub event: usize,
     /// Gets them from the params.
     pub nodes: NodesGetter,
@@ -84,17 +85,17 @@ impl<C: Component> Context<C> {
         own: Address<C::Event>,
         mail: Receiver<Mail<C::Event>>,
         params: Params<C::Params>,
-        bus: Bus,
+        time: Time,
         handles: Handles,
         quit: Sender<()>,
     ) -> Self {
-        Self {
-            tlm: Tlm::new(bus.clone()),
+        let mut ctx = Self {
+            tlm: Tlm::new(),
             handles,
             own,
             mail,
             quit,
-            timers: Timers::new(bus.clone()),
+            timers: Timers::new(time.clone()),
             timer_went_last: false,
             turn_start: Instant::now(),
             params,
@@ -102,8 +103,11 @@ impl<C: Component> Context<C> {
             on_params: Vec::new(),
             periods: Vec::new(),
             nodes: Vec::new(),
-            bus,
-        }
+            time,
+        };
+        // Sends what it starts as.
+        ctx.update_tlm(|_| {});
+        ctx
     }
 
     /// Adds the events listed with `every`, `after`, `on`, and `from` a param.
@@ -140,6 +144,8 @@ impl<C: Component> Context<C> {
             self.set_param(&set);
         } else if message.decode::<ParamAsk>().is_some() {
             self.answer_ask(message.src);
+        } else {
+            log!(self, WARN, "Not one of my commands: {} from node {}", message.schema.name, message.src);
         }
     }
 
@@ -163,7 +169,7 @@ impl<C: Component> Context<C> {
 
     fn send_param(&self, to: NodeId, param: &ParamInfo) {
         let change = ParamChange { name: param.name.to_string(), value: param.value.to_string() };
-        self.bus.send_packed(to, change.pack());
+        self.send_packed(to, change.pack());
     }
 
     /// Tells one node about each param that isn't as it started.
@@ -186,7 +192,7 @@ impl<C: Component> Context<C> {
             let Some(new) = (each.nodes)(&self.params.now) else { continue };
             if new != each.now {
                 each.now = new.clone();
-                self.bus.follow(each.event, new);
+                self.own.seat.follow(each.event, new);
             }
         }
     }
@@ -223,7 +229,10 @@ impl<C: Component> Context<C> {
 
             let mail_first = mem::take(&mut self.timer_went_last);
             if !mail_first {
-                if let Some(event) = self.timers.take_due() {
+                if let Some(Due { event, warning }) = self.timers.take_due() {
+                    if let Some(warning) = warning {
+                        self.log(Severity::WARN, warning);
+                    }
                     self.timer_went_last = true;
                     return Taken::Event(event);
                 }
@@ -231,6 +240,11 @@ impl<C: Component> Context<C> {
             match self.mail.try_recv() {
                 Ok(Mail::Event(event)) => return Taken::Event(*event),
                 Ok(Mail::Keel(message)) => self.handle_message(&message),
+                Ok(Mail::SourceFailed(failed)) => {
+                    let (error, stopped) = *failed;
+                    log!(self, WARN, "Stopped reading: {error}");
+                    return Taken::Event(stopped);
+                }
                 Ok(Mail::Handles(handles)) => self.handles.add_new(*handles),
                 Ok(Mail::Quit) | Err(TryRecvError::Disconnected) => return Taken::Quit,
                 // Back to the timers.
@@ -258,7 +272,7 @@ impl<C: Component> Context<C> {
 
     /// Never in a simulation, where real time must not change the order of things.
     fn turn_is_over(&self) -> bool {
-        !self.bus.time.is_simulated() && self.turn_start.elapsed() >= TURN
+        !self.time.is_simulated() && self.turn_start.elapsed() >= TURN
     }
 }
 
@@ -271,9 +285,54 @@ enum Taken<E> {
 
 /// Everything else.
 impl<C: Component> Context<C> {
+    /// Sends `message` to one node, or to every other node if `dst` is `ALL_NODES`. Who sent it and when is
+    /// filled in. `send!` does the same.
+    ///
+    /// Returns whether it was taken, not whether it arrived: `false` if the system has shut down.
+    pub fn send<M: Contents>(&self, dst: NodeId, message: &M) -> bool {
+        check_sendable::<M>();
+        self.send_packed(dst, message.pack())
+    }
+
+    /// Sends anything, unchecked.
+    pub(super) fn send_packed(&self, dst: NodeId, contents: Packed) -> bool {
+        self.own.seat.send(Msg { at: self.now(), src: self.own.id, origin: None, dst, contents })
+    }
+
+    /// Logs one line, for a severity that's only known at run time. Otherwise there's `log!`.
+    pub fn log(&self, severity: Severity, text: impl Into<String>) {
+        let line = LogPacket { severity, message: text.into() };
+        self.send_packed(ALL_NODES, line.pack());
+    }
+
+    /// Changes any number of telemetry fields together. Each changed field that has log text writes one
+    /// line, showing the values after the change. If nothing is different, nothing is sent, so there's no
+    /// need to check first. `tlm!` is shorter for simple changes.
+    pub fn update_tlm(&mut self, change: impl FnOnce(&mut C::Tlm)) {
+        let Changes { lines, table } = self.tlm.update(change);
+        for line in lines {
+            self.send_packed(ALL_NODES, line.pack());
+        }
+        if let Some(table) = table {
+            self.send_packed(ALL_NODES, table);
+        }
+    }
+
+    /// Sends everyone what `Msg::to_bytes` made in another program, if it's one of these `types` and isn't
+    /// malformed. It's from this node, but a log line and telemetry also say when that was and whose, as the
+    /// other program had it.
+    pub fn pass_on(&self, data: &[u8], types: &[Schema]) {
+        let Some(mut message) = Msg::from_bytes(data, types) else { return };
+        message.src = self.own.id;
+        if message.origin.is_none() {
+            message.at = self.now();
+        }
+        self.own.seat.send(message);
+    }
+
     /// The time since the system's clock read zero.
     pub fn now(&self) -> Duration {
-        self.bus.now()
+        self.time.now()
     }
 
     /// The name of who sent `message`, such as `gnss_a`. One in another program has no name here, so it's
@@ -312,7 +371,7 @@ impl<C: Component> Context<C> {
         mut read: impl FnMut() -> io::Result<C::Event> + Send + 'static,
         stopped: C::Event,
     ) -> Source {
-        let (own, bus) = (self.own.clone(), self.bus.clone());
+        let own = self.own.clone();
         let (keep, dropped) = mpsc::channel();
         thread::spawn(move || loop {
             let result = read();
@@ -325,8 +384,7 @@ impl<C: Component> Context<C> {
                 }
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                 Err(error) => {
-                    bus.log(Severity::WARN, format!("Stopped reading: {error}"));
-                    own.send(stopped);
+                    own.deliver(Mail::SourceFailed(Box::new((error, stopped))));
                     return;
                 }
             }

@@ -85,7 +85,7 @@ sequenceDiagram
 
     Note over w0: runs pinger
     w0->>hub: send!(ctx, PONGER, ping)
-    Note over hub: ponger listed<br>Ping from bus
+    Note over hub: ponger listed<br>Ping(PingMsg)
     hub->>mail: Ping(ping)
     Note over hub: ponger is ready
     hub->>w1: ponger itself
@@ -266,7 +266,7 @@ That's seven threads for keel, each with an 8 KB stack, besides the ones that ES
 | Part | File |
 |---|---|
 | The hub and the worker threads | [`hub.rs`](../crates/keel-core/src/hub.rs) |
-| Who hears which message | `Router` in [`bus.rs`](../crates/keel-core/src/bus.rs) |
+| Who hears which message | `Router` in [`router.rs`](../crates/keel-core/src/router.rs) |
 | `ctx.next()`, sources, and all that a component owns | [`context.rs`](../crates/keel-core/src/context.rs) |
 | Timers and their schedule | [`timer.rs`](../crates/keel-core/src/timer.rs) |
 | `spawn`, `wait`, and `shutdown` | [`system.rs`](../crates/keel-core/src/system.rs) |

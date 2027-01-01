@@ -23,7 +23,7 @@ events! {
     enum ProberEvent {
         /// Far enough apart for everything about the last ping to have been printed.
         Tick every 50 ms,
-        Pong(PongMsg) from bus,
+        Pong(PongMsg),
     }
 }
 

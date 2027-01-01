@@ -3,7 +3,7 @@
 use std::ops::Deref;
 use std::time::Duration;
 
-use super::bus::{is_tlm, NodeId};
+use super::router::{is_tlm, NodeId};
 use super::commands::CommandMeta;
 use super::entry::LogPacket;
 use super::schema::Schema;

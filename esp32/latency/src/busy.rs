@@ -19,7 +19,7 @@ const BUSY: NodeId = 1;
 
 events! {
     pub enum BusyEvent {
-        Again(PingMsg) to self,
+        Again(PingMsg),
     }
 }
 

@@ -10,7 +10,7 @@ const CONSOLE: NodeId = 99;
 events! {
     pub enum TypingEvent {
         Typed(Typed),
-        Answered(ConsoleAnswer) to self,
+        Answered(ConsoleAnswer),
     }
 }
 
@@ -26,7 +26,7 @@ impl Component for Typing {
         let mut typist = Typist::new(CONSOLE);
         while let Some(event) = ctx.next().await {
             match event {
-                TypingEvent::Typed(typed) => typist.send(typed, &ctx.bus),
+                TypingEvent::Typed(typed) => typist.send(typed, &ctx),
                 TypingEvent::Answered(answer) => typist.answered(answer),
             }
         }

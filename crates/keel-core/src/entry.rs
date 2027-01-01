@@ -65,12 +65,11 @@ crate::messages! { keel:
 /// Logs one line, with the severity's name and text as for `format!`:
 /// `log!(ctx, WARN, "Can't send: {error}")`.
 ///
-/// `ctx` is anything with a `bus` field that's a `Bus`, such as a `Context`. If the severity
-/// is only known at run time, use `ctx.bus.log`.
+/// `ctx` is the `Context`. If the severity is only known at run time, use `ctx.log`.
 #[macro_export]
 macro_rules! log {
     ($ctx:expr, $severity:ident, $($text:tt)+) => {
-        $ctx.bus.log($crate::entry::Severity::$severity, ::std::format!($($text)+))
+        $ctx.log($crate::entry::Severity::$severity, ::std::format!($($text)+))
     };
 }
 

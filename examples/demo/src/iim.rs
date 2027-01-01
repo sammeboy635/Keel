@@ -53,7 +53,7 @@ commands! {
 
 events! {
     pub enum IimEvent {
-        Cmd(IimCmd) to self,
+        Cmd(IimCmd),
         /// Something the IMU is told during setup has changed.
         SetupChanged on IimParams.{rate_div, pps_sync},
         /// The IMU sent something: samples, or answers.
@@ -255,7 +255,7 @@ fn sample(data: &IimDataStream) -> ImuSample {
 }
 
 /// Counts samples, and keeps the latest for telemetry. That's sent once a second instead of for
-/// each sample, which would only repeat what's on the bus.
+/// each sample, which would only repeat what was sent.
 #[derive(Default)]
 struct Samples {
     count: u32,
@@ -286,7 +286,7 @@ impl Samples {
     /// Updates telemetry.
     fn show(&mut self, ctx: &mut Context<Iim>) {
         let rate_hz = self.rate_hz(ctx.now());
-        ctx.tlm.update(|t| {
+        ctx.update_tlm(|t| {
             t.rate_hz = rate_hz;
             t.samples = self.count;
             t.missed = self.missed;

@@ -22,7 +22,7 @@ fn pong_matches_the_proto3_wire_format() {
 
 events! {
     enum ProbeEvent {
-        Pong(Msg<PongMsg>) from bus,
+        Pong(Msg<PongMsg>),
     }
 }
 

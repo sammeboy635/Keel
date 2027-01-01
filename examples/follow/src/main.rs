@@ -50,7 +50,7 @@ fn set(ctx: &Context<Operator>, instance: &str, param: &str, value: u32) {
     let Some(handle) = ctx.handles.find(instance) else {
         return log!(ctx, WARN, "No instance {instance}");
     };
-    if let Err(error) = handle.set_param(&ctx.bus, param, Some(&value.to_string())) {
+    if let Err(error) = handle.set_param(ctx, param, Some(&value.to_string())) {
         log!(ctx, WARN, "Can't set {param}: {error}");
     }
 }

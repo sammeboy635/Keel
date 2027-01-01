@@ -3,7 +3,7 @@
 use std::any::Any;
 use std::marker::PhantomData;
 
-use super::bus::{is_keels, is_tlm, Audience, NodeId, Subscription};
+use super::router::{NodeId, Subscription};
 use super::commands::CommandMeta;
 use super::messages::{Contents, Msg, Received};
 use super::when::When;
@@ -81,23 +81,15 @@ impl<E: Events> Subscriptions<E> {
         self.timed.push((when, event));
     }
 
-    /// For an event listed with `from bus`.
-    pub fn from_bus<R: Received>(&mut self, event: fn(R) -> E) {
+    /// For an event that holds a message, listed with nothing after it.
+    fn from_anyone<R: Received>(&mut self, event: fn(R) -> E) {
         self.commands.extend(R::Contents::COMMANDS);
-        self.hear(Audience::Bus, event);
-    }
-
-    /// For an event listed with `to self`.
-    pub fn to_self<R: Received>(&mut self, event: fn(R) -> E) {
-        const { assert!(!is_tlm(R::Contents::SCHEMA), "telemetry is sent to everyone: use `from bus`") };
-        const { assert!(!is_keels(R::Contents::SCHEMA), "keel sends these to everyone: use `from bus`") };
-        self.commands.extend(R::Contents::COMMANDS);
-        self.hear(Audience::Itself, event);
+        self.hear(Subscription::new::<R>(), event);
     }
 
     /// For an event listed with `from all`.
     pub fn from_all<R: Received>(&mut self, event: fn(R) -> E) {
-        self.hear(Audience::All, event);
+        self.hear(Subscription::new::<R>().all(), event);
     }
 
     /// For an event listed with `from` and a param or field of `P`.
@@ -114,8 +106,8 @@ impl<E: Events> Subscriptions<E> {
         self.heard.push(Heard { nodes: Box::new(nodes), event: reader(event) });
     }
 
-    fn hear<R: Received>(&mut self, to: Audience, event: fn(R) -> E) {
-        let nodes = move |_: &dyn Any| Some(vec![Subscription::new::<R>(to)]);
+    fn hear<R: Received>(&mut self, subscription: Subscription, event: fn(R) -> E) {
+        let nodes = move |_: &dyn Any| Some(vec![subscription.clone()]);
         self.heard.push(Heard { nodes: Box::new(nodes), event: reader(event) });
     }
 }
@@ -124,29 +116,40 @@ fn reader<R: Received, E: 'static>(event: fn(R) -> E) -> Reader<E> {
     Box::new(move |message| message.open().map(|opened| event(R::receive(opened))))
 }
 
-/// For `events!` to check what one of a component's own events holds. Most types aren't a message, so
-/// they get the answer from `HoldsOther`. Rust prefers the one here for those that are.
+/// For `events!` to tell apart what an event holds, if nothing says where it comes from. A message is
+/// subscribed to, here. Anything else is the component's own event, and gets what's in `HoldsOther`. Rust
+/// prefers the ones here for a type that has both.
 #[doc(hidden)]
-pub struct Own<T>(PhantomData<T>);
+pub struct Holds<T>(PhantomData<T>);
 
-impl<T: Received> Own<T> {
-    pub const HOLDS_COMMANDS: bool = !T::Contents::COMMANDS.is_empty();
+impl<T> Holds<T> {
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Self {
+        Self(PhantomData)
+    }
+}
+
+impl<T: Received> Holds<T> {
+    pub fn subscribe<E: Events>(&self, to: &mut Subscriptions<E>, event: fn(T) -> E) {
+        to.from_anyone(event);
+    }
 }
 
 #[doc(hidden)]
-pub trait HoldsOther {
-    const HOLDS_COMMANDS: bool = false;
+pub trait HoldsOther<T> {
+    fn subscribe<E: Events>(&self, _: &mut Subscriptions<E>, _: fn(T) -> E) {}
 }
 
-impl<T> HoldsOther for Own<T> {}
+impl<T> HoldsOther<T> for Holds<T> {}
 
 /// Declare what a component reacts to. Listing something here is what makes it arrive:
 ///
-/// - `Cmd(MyCmd) to self`: one of its commands, declared with `commands!`.
+/// - `Ping(Msg<PingMsg>)`: a message that another component sends to this one, or to everyone.
+/// - `Cmd(MyCmd)`: one of its commands, declared with `commands!`, from an operator or another component.
+/// - `Read(Vec<u8>)` or `Stopped`: holds no message, so it's the component's own. Its sources and threads
+///   send it.
 ///
-/// Any other variant is the component's own. It can't hold commands, so forgetting `to self` doesn't
-/// compile. With `every`, it arrives that often for as long as
-/// the component runs, first after one period:
+/// With `every`, it arrives that often for as long as the component runs, first after one period:
 ///
 /// - `Tick every 500 ms` or `Tick every 1 s`
 /// - `Tick every PERIOD`: a `Duration`. Put anything longer than a path in parentheses.
@@ -163,16 +166,14 @@ impl<T> HoldsOther for Own<T> {}
 /// With `on`, it arrives when one of the component's params is set: `PortChanged on MyParams.port`,
 /// or `Changed on MyParams.{rate, size}` for either of them.
 ///
-/// With `from bus`, it arrives with each message of that type: `Ping(Msg<PingMsg>) from bus`. Then
-/// `ping.count` is one of its fields and `ping.src` is the ID of who sent it, for an answer: see
-/// [`Msg`](crate::messages::Msg). `Changed(Msg<ParamChange>) from bus` arrives whenever a
-/// param of another component is set, because that's sent to everyone. So is
-/// `Started(InstanceStarted) from bus`, for each instance that starts later. `ctx.handles` has them all.
+/// In a message such as `Ping(Msg<PingMsg>)`, `ping.count` is one of its fields and `ping.src` is the ID of
+/// who sent it, for an answer: see [`Msg`](crate::messages::Msg). `Changed(Msg<ParamChange>)` arrives
+/// whenever a param of another component is set, because that's sent to everyone. So is
+/// `Started(InstanceStarted)`, for each instance that starts later. `ctx.handles` has them all.
 ///
-/// That includes messages sent to everyone. With `to self`, only those sent to this component's own ID
-/// arrive: `Received(Msg<StreamBytes>) to self`.
+/// Commands can be sent to everyone too. Then they arrive in each component that lists them.
 ///
-/// List the type without `Msg` if it doesn't matter who sent it or when: `Ping(PingMsg) from bus` is just
+/// List the type without `Msg` if it doesn't matter who sent it or when: `Ping(PingMsg)` is just
 /// the contents. That's how to match on a command: `MyEvent::Cmd(MyCmd::Start) => ...`.
 ///
 /// With `from` and one of the component's `u32` params, only messages from the node with that ID
@@ -187,7 +188,7 @@ impl<T> HoldsOther for Own<T> {}
 /// `Recorder { record: vec![subscribe::<GnssPosition>().from(GNSS), subscribe::<LogPacket>()] }`. With
 /// `subscribe::<Msg>()`, it hears everything, as with `from all` below.
 ///
-/// The log and telemetry are messages to everyone too: `Imu(Msg<ImuTlm>) from bus` hears that telemetry
+/// The log and telemetry are messages to everyone too: `Imu(Msg<ImuTlm>)` hears that telemetry
 /// from every other component.
 ///
 /// With `from all`, it arrives with each message of that type that anyone sends, to anyone:
@@ -195,8 +196,8 @@ impl<T> HoldsOther for Own<T> {}
 ///
 /// A plain `Msg` can be of any type, and stays packed until you `decode` it:
 ///
-/// - `Heard(Msg) from bus`: all that others send it or everyone, also their log lines and telemetry.
-/// - `Recorded(Msg) from all`: every bus message, log line, and telemetry update, for recorders and
+/// - `Heard(Msg)`: all that others send it or everyone, also their log lines and telemetry.
+/// - `Recorded(Msg) from all`: every message, log line, and telemetry update, for recorders and
 ///   downlinks. Don't log or update telemetry for each one: that arrives here too, so it
 ///   would never end.
 ///
@@ -206,29 +207,21 @@ impl<T> HoldsOther for Own<T> {}
 macro_rules! events {
     // The component's own.
     (@subscribe $to:ident [$variant:ident]) => {};
-    (@subscribe $to:ident [$variant:ident $ty:ty]) => {
-        const _: () = {
-            #[allow(unused_imports)]
-            use $crate::events::HoldsOther as _;
-            ::std::assert!(
-                !$crate::events::Own::<$ty>::HOLDS_COMMANDS,
-                ::std::concat!(
-                    "no commands would arrive as `", stringify!($variant), "`: add `to self` after it"
-                )
-            );
-        };
-    };
-    (@subscribe $to:ident [$variant:ident $ty:ty] from bus) => { $to.from_bus(Self::$variant); };
+    // A message, or else the component's own.
+    (@subscribe $to:ident [$variant:ident $ty:ty]) => {{
+        #[allow(unused_imports)]
+        use $crate::events::HoldsOther as _;
+        $crate::events::Holds::<$ty>::new().subscribe($to, Self::$variant);
+    }};
     (@subscribe $to:ident [$variant:ident $ty:ty] from all) => { $to.from_all(Self::$variant); };
-    (@subscribe $to:ident [$variant:ident $ty:ty] to self) => { $to.to_self(Self::$variant); };
     (@subscribe $to:ident [$variant:ident $ty:ty] from $holder:ident . $node:ident) => {
         $to.from_node(|holder: &$holder| $crate::events::Nodes::subscriptions(&holder.$node), Self::$variant);
     };
     (@subscribe $to:ident $variant:tt to $( $rest:tt )*) => {
-        ::std::compile_error!("write it as `Ping(Msg<PingMsg>) to self`");
+        ::std::compile_error!("write only `Ping(Msg<PingMsg>)`: that's what's sent to it or everyone");
     };
     (@subscribe $to:ident $variant:tt from $( $rest:tt )*) => {
-        ::std::compile_error!("write it as `Ping(Msg<PingMsg>) from bus`, `from all`, or `from MyParams.node`");
+        ::std::compile_error!("write `from all` or `from MyParams.node`, or only `Ping(Msg<PingMsg>)` for what's sent to it or everyone");
     };
     (@subscribe $to:ident [$variant:ident $( $ty:ty )?] $( $when:tt )+) => {
         $to.timed($crate::when!($( $when )+), || Self::$variant);

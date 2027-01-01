@@ -53,7 +53,7 @@ While the program runs, open <http://127.0.0.1:8080> to see every component's te
 - It does the same as typing the command or `param set` in the console, with the same checks. Param changes are saved.
 - Only this computer can open it, and other websites can't use it. There's no login, so anyone using this computer can send commands: don't expose the port to a network.
 - The prompt under the log does everything the terminal does, including `quit`. Tab completes, and the up arrow brings back earlier lines.
-- The log has everything in one list: log lines, bus messages (hidden until you pick **Messages and up**), and what you type there with its answers. Pick `console` to see only what was typed and which commands ran, or another component for only its lines. Reloading the page clears your answers.
+- The log has everything in one list: log lines, messages (hidden until you pick **Messages and up**), and what you type there with its answers. Pick `console` to see only what was typed and which commands ran, or another component for only its lines. Reloading the page clears your answers.
 - These filters are separate from the console's params, such as `console.level`, which are for the terminal.
 - Updates arrive up to 20 times a second, with the latest value of each field and up to 1,000 log lines and messages.
 - If the port is taken, the program runs without the page and logs a warning. Change `port` in `src/main.rs`.
@@ -65,7 +65,7 @@ Recording is off by default. Turn it on with `recorder start`, or with `param se
 
 | Topic | Contents |
 |---|---|
-| `/<instance>/<message>` | bus messages that instance sent, such as `/imu/ImuSample` |
+| `/<instance>/<message>` | messages that instance sent, such as `/imu/ImuSample` |
 | `/<instance>/tlm` | its telemetry, one field per value, whenever one changes |
 | `/<instance>/ParamChange` | the name and new value, each time one of its params is set |
 | `/<instance>/log` | its log lines, including those the console hides |

@@ -1,7 +1,6 @@
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::Duration;
 
-use keel_core::bus::Bus;
 use keel_core::error::Rejected;
 use keel_core::prelude::*;
 
@@ -51,7 +50,7 @@ pub(crate) fn wait(answer: &Receiver<Answer>) -> Answer {
 }
 
 /// Types lines into a console for the threads of one component, and remembers who waits for which answer.
-/// The component lists `Typed(Typed)` and `Answered(ConsoleAnswer) to self`, and passes on both.
+/// The component lists `Typed(Typed)` and `Answered(ConsoleAnswer)`, and passes on both.
 pub struct Typist {
     console: NodeId,
     last: u32,
@@ -65,10 +64,10 @@ impl Typist {
     }
 
     /// Sends a line to the console.
-    pub fn send(&mut self, typed: Typed, bus: &Bus) {
+    pub fn send<C: Component>(&mut self, typed: Typed, ctx: &Context<C>) {
         self.last = self.last.wrapping_add(1);
         self.waiting.push((self.last, typed.reply));
-        bus.send(self.console, &ConsoleLine { number: self.last, line: typed.line });
+        send!(ctx, self.console, ConsoleLine { number: self.last, line: typed.line });
     }
 
     /// Passes an answer on to the thread that waits for it.

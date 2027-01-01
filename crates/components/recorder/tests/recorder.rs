@@ -13,7 +13,7 @@ use keel_testing::Operator;
 
 events! {
     enum LastWordsEvent {
-        Heard(Msg) to self,
+        Heard(Msg),
     }
 }
 

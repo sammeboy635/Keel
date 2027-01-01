@@ -14,7 +14,7 @@ events! {
         /// A packet from the other side.
         Arrived(StreamBytes) from Link.port,
         Port(StreamStatus) from Link.port,
-        Stopped(InstanceStopped) from bus,
+        Stopped(InstanceStopped),
     }
 }
 
@@ -58,7 +58,7 @@ impl Component for Link {
             return;
         }
         if let Some(schema) = self.receive.iter().find(|schema| !can_receive(schema)) {
-            log!(ctx, FATAL, "Can't receive {}: only messages, telemetry, and the log", schema.name);
+            log!(ctx, FATAL, "Can't receive {}: only telemetry, the log, and messages other than `StreamBytes`", schema.name);
             return;
         }
         let mut open = false;
@@ -79,7 +79,7 @@ impl Component for Link {
                         latest.insert(message.src, message);
                     }
                 }
-                LinkEvent::Arrived(StreamBytes { data }) => ctx.bus.pass_on(&data, &self.receive),
+                LinkEvent::Arrived(StreamBytes { data }) => ctx.pass_on(&data, &self.receive),
                 LinkEvent::Port(StreamStatus { open: now_open }) => {
                     if now_open && !open {
                         for tlm in latest.values() {
@@ -94,10 +94,11 @@ impl Component for Link {
     }
 }
 
-/// Not commands, or what only keel sends.
+/// Not commands, or what only keel sends. Nor `StreamBytes`, which every port would pass on to its device.
 fn can_receive(schema: &Schema) -> bool {
     match schema.group {
-        Group::Message | Group::Telemetry => true,
+        Group::Message => *schema != StreamBytes::SCHEMA,
+        Group::Telemetry => true,
         Group::Command => false,
         Group::Keel => *schema == LogPacket::SCHEMA,
     }
