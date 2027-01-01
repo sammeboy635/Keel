@@ -3,7 +3,7 @@ name = "keel-stream"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.85"
-description = "Ports that devices stream bytes over, such as serial ports and UDP, as components"
+description = "Ports that devices stream bytes over, such as serial ports, UDP, and TCP, as components"
 license-file = "../../../LICENSE"
 publish = false
 

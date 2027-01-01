@@ -9,7 +9,7 @@
 //! system.spawn("gnss_port", GNSS_PORT, Serial { to: GNSS });
 //! ```
 //!
-//! For a device on the network, spawn a `Udp` instead, and nothing else changes.
+//! For a device on the network, spawn a `Udp` or `Tcp` instead, and nothing else changes.
 //!
 //! That component lists `Received(Msg<StreamBytes>)` to hear all of its ports, told apart by
 //! `received.src`, or `FromRadio(Msg<StreamBytes>) from Gps.radio` to hear one of them. If it matters when a
@@ -19,9 +19,11 @@ mod bytes;
 mod connection;
 mod port;
 mod serial;
+mod tcp;
 mod udp;
 
 pub use bytes::{StreamBytes, StreamStatus};
 pub use connection::{StreamCmd, StreamTlm};
 pub use serial::{Serial, SerialEvent, SerialParams};
+pub use tcp::{Tcp, TcpEvent, TcpParams};
 pub use udp::{Udp, UdpEvent, UdpParams};

@@ -39,19 +39,21 @@ pub trait Device {
 pub struct Connection<D> {
     /// Who gets what arrives.
     to: NodeId,
-    /// The source reads until it's dropped.
-    open: Option<(D, Source)>,
+    /// While it's open.
+    device: Option<D>,
+    /// Reads until it's dropped. `Tcp` has one before it's open, because that's what opens it.
+    source: Option<Source>,
     closed_at: Duration,
 }
 
 impl<D: Device> Connection<D> {
     /// Not open yet.
     pub fn new(to: NodeId) -> Self {
-        Self { to, open: None, closed_at: Duration::ZERO }
+        Self { to, device: None, source: None, closed_at: Duration::ZERO }
     }
 
     pub fn device(&self) -> Option<&D> {
-        self.open.as_ref().map(|(device, _)| device)
+        self.device.as_ref()
     }
 
     /// Opens the port called `name` with `open`, unless it's open already or was closed just now. An empty
@@ -62,29 +64,46 @@ impl<D: Device> Connection<D> {
         name: &str,
         open: impl FnOnce(&Context<C>) -> io::Result<(D, Source)>,
     ) {
-        if self.open.is_some() || ctx.now() - self.closed_at < CLOSED {
+        if self.device.is_some() || ctx.now() - self.closed_at < CLOSED {
             return;
         }
         if name.is_empty() {
             return tlm!(ctx, status = "not connected".to_string());
         }
         match open(ctx) {
-            Ok(opened) => {
-                self.open = Some(opened);
-                tlm!(ctx, status = format!("open, {name}"));
-                send!(ctx, self.to, StreamStatus { open: true });
+            Ok((device, source)) => {
+                self.read_from(source);
+                self.opened(ctx, name, device);
             }
             Err(error) => tlm!(ctx, status = format!("can't open {name}: {error}")),
         }
     }
 
-    /// The next `check` opens it again.
-    pub fn close<C: Component<Tlm = StreamTlm>>(&mut self, ctx: &mut Context<C>) {
-        if self.open.take().is_some() {
+    /// Reads from `source` until the port is closed.
+    pub fn read_from(&mut self, source: Source) {
+        self.source = Some(source);
+    }
+
+    /// The port called `name` is open now.
+    pub fn opened<C: Component<Tlm = StreamTlm>>(&mut self, ctx: &mut Context<C>, name: &str, device: D) {
+        self.device = Some(device);
+        tlm!(ctx, status = format!("open, {name}"));
+        send!(ctx, self.to, StreamStatus { open: true });
+    }
+
+    /// The port isn't open, and why. Its source goes on, and can open it again.
+    pub fn lost<C: Component<Tlm = StreamTlm>>(&mut self, ctx: &mut Context<C>, why: String) {
+        if self.device.take().is_some() {
             send!(ctx, self.to, StreamStatus { open: false });
         }
+        tlm!(ctx, status = why);
+    }
+
+    /// The next `check` opens it again.
+    pub fn close<C: Component<Tlm = StreamTlm>>(&mut self, ctx: &mut Context<C>) {
+        self.source = None;
         self.closed_at = ctx.now();
-        tlm!(ctx, status = "closed".to_string());
+        self.lost(ctx, "closed".to_string());
     }
 
     /// Passes on what the device sent, and logs it if `print`.
@@ -104,8 +123,8 @@ impl<D: Device> Connection<D> {
     /// Sends bytes to the device.
     pub fn write<C: Component<Tlm = StreamTlm>>(&mut self, ctx: &mut Context<C>, data: &[u8]) {
         let size = data.len() as u64;
-        let result = match &mut self.open {
-            Some((device, _)) => device.send(data),
+        let result = match &mut self.device {
+            Some(device) => device.send(data),
             None => Err(ErrorKind::NotConnected.into()),
         };
         match result {

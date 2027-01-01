@@ -38,7 +38,8 @@ events! {
 ///
 /// Spawn it before its port, or it misses that the port opened.
 pub struct Link {
-    /// The node with the port. It must send and receive whole packets, as `Udp` does.
+    /// The node with the port. It must send and receive whole packets, as `Udp` does, and `Tcp`
+    /// doesn't.
     pub port: NodeId,
     /// What to send to the other side. Not `subscribe::<Msg>()`: that would be its own packets too.
     pub send: Vec<Subscription>,

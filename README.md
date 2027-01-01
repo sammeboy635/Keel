@@ -207,7 +207,7 @@ Each arrives at its time, and the component handles other events in between. Aft
 
 ## Devices
 
-For a device on a serial port, spawn a [`Serial`](crates/components/stream/src/serial.rs) for it, or a [`Udp`](crates/components/stream/src/udp.rs) if it's on the network: that opens the port, and trades bytes with your component as `StreamBytes`. For anything else, the component owns the device and turns its data into messages. How it reads depends on the device:
+For a device on a serial port, spawn a [`Serial`](crates/components/stream/src/serial.rs) for it, or a [`Udp`](crates/components/stream/src/udp.rs) or [`Tcp`](crates/components/stream/src/tcp.rs) if it's on the network: that opens the port, and trades bytes with your component as `StreamBytes`. For anything else, the component owns the device and turns its data into messages. How it reads depends on the device:
 
 - **It answers when asked** (most I2C and SPI sensors): read it on an event listed with `every`.
 - **It sends when it wants** (serial, UDP): `ctx.source(move || read(&mut port).map(MyEvent::Received), MyEvent::Stopped)`. The closure can wait, because it runs on its own thread. An error is logged, ends it, and sends `Stopped`. Dropping the `Source` it returns ends it too.
