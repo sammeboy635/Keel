@@ -23,7 +23,8 @@ use esp_idf_svc::sys;
 use keel_console::{Console, ConsoleAnswer, ConsoleLine};
 use keel_core::prelude::*;
 use keel_link::Link;
-use keel_secure::{SecureTcp, Side};
+use keel_secure::Secure;
+use keel_stream::Tcp;
 use network::{Secrets, Updater, Wifi};
 use results::Results;
 
@@ -59,11 +60,11 @@ fn main() {
         ],
         receive: vec![ConsoleLine::SCHEMA],
     };
-    let console_port = SecureTcp {
+    let console_port = Tcp {
         to: CONSOLE_LINK,
-        key: secrets.update_key.clone(),
-        side: Side::Listen { port: network::CONSOLE_PORT },
-    };
+        layers: vec![Box::new(Secure::new(secrets.update_key.clone()))],
+    }
+    .with(|params| params.listen = network::CONSOLE_PORT.into());
     let lines = measure();
     name_threads(c"keel-hub");
     // One more than the default, because sending the log can block one for up to 2 seconds.

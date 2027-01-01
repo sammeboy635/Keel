@@ -25,6 +25,7 @@ keel-link.workspace = true
 keel-ping-pong.workspace = true
 keel-saver.workspace = true
 keel-secure.workspace = true
+keel-stream.workspace = true
 libc.workspace = true
 lora.workspace = true
 network.workspace = true

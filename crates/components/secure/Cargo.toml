@@ -3,7 +3,7 @@ name = "keel-secure"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.85"
-description = "A port between two programs that both have a key, encrypted, as a component"
+description = "Encryption between two programs that both have a key, as a layer for a port"
 license-file = "../../../LICENSE"
 publish = false
 
@@ -11,6 +11,5 @@ publish = false
 chacha20 = "0.10"
 getrandom = "0.4"
 hmac = "0.13"
-keel-core = { path = "../../keel-core" }
 keel-stream = { path = "../stream" }
 sha2 = "0.11"

@@ -14,4 +14,5 @@ keel-console = { path = "../../crates/components/console" }
 keel-core = { path = "../../crates/keel-core" }
 keel-link = { path = "../../crates/components/link" }
 keel-secure = { path = "../../crates/components/secure" }
+keel-stream = { path = "../../crates/components/stream" }
 sha2 = "0.11"

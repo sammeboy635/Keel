@@ -21,7 +21,8 @@ use keel_ping_pong::messages::{PingMsg, PongMsg};
 use keel_ping_pong::pinger::Pinger;
 use keel_ping_pong::ponger::Ponger;
 use keel_saver::Saver;
-use keel_secure::{SecureTcp, Side};
+use keel_secure::Secure;
+use keel_stream::Tcp;
 use lora::{AmplifierPins, HeltecV4, Lora};
 use network::{Secrets, Updater, Wifi};
 
@@ -107,11 +108,11 @@ fn main() {
         ],
         receive: vec![ConsoleLine::SCHEMA],
     };
-    let console_port = SecureTcp {
+    let console_port = Tcp {
         to: CONSOLE_LINK,
-        key: secrets.update_key.clone(),
-        side: Side::Listen { port: network::CONSOLE_PORT },
-    };
+        layers: vec![Box::new(Secure::new(secrets.update_key.clone()))],
+    }
+    .with(|params| params.listen = network::CONSOLE_PORT.into());
     let wifi = Wifi {
         modem: peripherals.modem,
         settings: settings.clone(),

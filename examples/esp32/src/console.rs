@@ -5,7 +5,8 @@ use keel_console::{Console, ConsoleAnswer, ConsoleLine, Terminal};
 use keel_core::prelude::*;
 use keel_esp32::CONSOLE_PORT;
 use keel_link::Link;
-use keel_secure::{SecureTcp, Side};
+use keel_secure::Secure;
+use keel_stream::Tcp;
 
 nodes! {
     CONSOLE,
@@ -40,11 +41,12 @@ fn linked_to(board: &str, key: String, level: Severity) -> System {
         ],
         receive: vec![ConsoleAnswer::SCHEMA, LogPacket::SCHEMA],
     };
-    let side = Side::Connect { address: format!("{board}:{CONSOLE_PORT}") };
+    let board_port = Tcp { to: LINK, layers: vec![Box::new(Secure::new(key))] }
+        .with(|params| params.address = format!("{board}:{CONSOLE_PORT}"));
 
     let mut system = System::new(Clock::os());
     system.spawn("console", CONSOLE, console);
     system.spawn("link", LINK, link);
-    system.spawn("board_port", BOARD_PORT, SecureTcp { to: LINK, key, side });
+    system.spawn("board_port", BOARD_PORT, board_port);
     system
 }

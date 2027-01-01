@@ -4,5 +4,5 @@
 pub mod secrets;
 pub mod upload;
 
-/// Where the chip's link listens, for a `SecureTcp`. It has the log and the console.
+/// Where the chip's link listens, for a `Tcp` with `Compress` and `Secure`. It has the log and the console.
 pub const CONSOLE_PORT: u16 = 3234;

@@ -126,7 +126,7 @@ flowchart LR
     subgraph computer ["Your computer"]
         terminal
         link_c["link"]
-        board_port["board_port<br>SecureTcp"]
+        board_port["board_port<br>Tcp with Secure"]
         terminal -- ConsoleLine --> link_c
         link_c -- ConsoleAnswer --> terminal
         link_c -- LogPacket --> console_c["console"]
@@ -134,7 +134,7 @@ flowchart LR
     end
 
     subgraph board ["The board"]
-        console_port["console_port<br>SecureTcp"]
+        console_port["console_port<br>Tcp with Secure"]
         console_link
         console
         console_port <-- StreamBytes --> console_link
@@ -152,7 +152,12 @@ The log is sent like anything else: the board has `subscribe::<LogPacket>()` in 
 
 One computer at a time: while `--console` is open, a second one waits.
 
-**Only receive `ConsoleLine` over a `SecureTcp`.** Whoever can send one can change every param and restart the program, and `Udp` and `Lora` take packets from anyone.
+**Only receive `ConsoleLine` over a port with the `Secure` layer.** Whoever can send one can change every param and restart the program, and without `Secure`, a port takes packets from anyone. Only `Tcp` can have layers so far:
+
+```rust
+let console_port = Tcp { to: CONSOLE_LINK, layers: vec![Box::new(Secure::new(key))] }
+    .with(|params| params.listen = 3234);
+```
 
 ## In the code
 
@@ -161,4 +166,5 @@ One computer at a time: while `--console` is open, a second one waits.
 | `Link` | [`link.rs`](../crates/components/link/src/link.rs) |
 | A `Msg` as bytes | [`wire.rs`](../crates/keel-core/src/wire.rs) |
 | `StreamBytes` and `StreamStatus` | [`bytes.rs`](../crates/components/stream/src/bytes.rs) |
-| The ports | [`lora.rs`](../esp32/lora/src/lora.rs), [`udp.rs`](../crates/components/stream/src/udp.rs), [`tcp.rs`](../crates/components/secure/src/tcp.rs) |
+| The ports | [`lora.rs`](../esp32/lora/src/lora.rs), [`udp.rs`](../crates/components/stream/src/udp.rs), [`tcp.rs`](../crates/components/stream/src/tcp.rs) |
+| Layers, and the one that encrypts | [`layer.rs`](../crates/components/stream/src/layer.rs), [`secure.rs`](../crates/components/secure/src/secure.rs) |

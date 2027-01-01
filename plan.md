@@ -38,7 +38,7 @@ These come first, because someone using keel can run into them.
 | B1 | `Msg` has the sender's name (`source`) and its ID (`src`) | Your idea: only the ID, with names looked up from a list. A link sends its list, so the other side's instances get a `Handle` here too, and `tlm list` and the web page show their telemetry | A receiver needs the list to show a name. Links have to send theirs, and say which program an ID is from | Large | Done |
 | B2 | A `ParamChange` says who it's about in the `Msg` itself, but `InstanceStopped`, `Stuck`, and `Recovered` come from node 0 and have an `id` field | Send them from that instance's ID, and drop the field | The hub speaks for a component, which could look odd in the log. Easier after B1, because the hub doesn't know names | Small | |
 | B3 | Wiring is written twice: `Serial { to: GNSS }` and `Septentrio { port: GNSS_PORT }`. If they don't match, nothing says so | Drop `to`. A port sends to everyone, and whoever wants it lists `from X.port`, as they already do | A plain `Msg from bus` would also hear raw bytes. No component lists that today | Medium | |
-| B4 | `Connection` does opening, closing, and counting for `Serial` and `Udp`. `SecureTcp` and `Lora` do it again themselves | Have `SecureTcp` use it. Leave `Lora`, whose queue is really different | Maybe a more general `Connection`. If it doesn't get simpler, I stop | Medium | |
+| B4 | `Connection` does opening, closing, and counting for `Serial` and `Udp`. `SecureTcp` did it again itself | `SecureTcp` is gone: `Tcp` uses `Connection`, and `Secure` is a layer for it. `Lora` stays as it is, because its queue is really different | Nothing | Medium | Done |
 | B5 | Every component's keel part is called for every log line and telemetry update, only to ignore it. The hub already filters for events | Give it two `Subscription`s: what's sent to it, and `ParamAsk` | Nothing. Should make logging cheaper with many components; I'd measure it | Small | |
 | B6 | `Display` wakes for every message and throws away all but telemetry | A `Vec<Subscription>` field, as in `Recorder` | `display show` could only pick from the types listed in `main` | Small | |
 | B7 | In a `Link`, `send` is `subscribe::<PingMsg>()`, but `receive` is `PingMsg::SCHEMA` | `subscribe` in both | `.from(…)` means nothing in `receive`, so it would have to be refused | Small | |
@@ -48,7 +48,7 @@ These come first, because someone using keel can run into them.
 | B11 | `ping-pong` on the board measures free memory itself, waits 5 seconds, and prints it. `board` already has it as telemetry | Remove it from `main` | The number from before keel starts | Small | Done |
 | B12 | Bytes are turned into hex in both `schema.rs` and `connection.rs` | Use the one in `schema.rs` | Nothing | Tiny | Done |
 | B13 | A message's number is both `PingMsg::KIND` and `PingMsg::SCHEMA.kind` | Only `SCHEMA.kind` | Nothing | Tiny | Done |
-| B14 | `upload.rs` proves the key, encrypts, and checks for damage itself. `SecureTcp` already does all three with `Proved` and `Sealed` | Use those two in `upload.rs` | An older board can't take an update from the new tool, so each needs USB once. It's also security code that works | Medium | |
+| B14 | `upload.rs` proves the key, encrypts, and checks for damage itself. `Secure` already does all three | Use it in `upload.rs` | An older board can't take an update from the new tool, so each needs USB once. It's also security code that works | Medium | |
 
 ## C. Names
 

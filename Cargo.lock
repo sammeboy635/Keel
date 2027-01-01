@@ -288,6 +288,7 @@ dependencies = [
  "keel-core",
  "keel-link",
  "keel-secure",
+ "keel-stream",
  "sha2",
 ]
 
@@ -349,7 +350,6 @@ dependencies = [
  "chacha20",
  "getrandom",
  "hmac",
- "keel-core",
  "keel-stream",
  "sha2",
 ]

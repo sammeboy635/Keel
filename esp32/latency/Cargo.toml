@@ -20,6 +20,7 @@ keel-core.workspace = true
 keel-link.workspace = true
 keel-ping-pong.workspace = true
 keel-secure.workspace = true
+keel-stream.workspace = true
 libc.workspace = true
 network.workspace = true
 
