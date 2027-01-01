@@ -51,6 +51,12 @@ system.spawn("radio_pinger", RADIO_PINGER, Pinger { ponger: RADIO_LINK });
 
 To use the network instead, spawn a `Udp { to: RADIO_LINK }` as the port. Nothing else changes.
 
+`Serial` and `Tcp` don't keep packets whole: one can arrive in parts, or together with the next. So turn on their `packets` param, on both sides. The port then marks where each packet ends, and drops those that were damaged on the way:
+
+```rust
+system.spawn("port", PORT, Tcp { to: LINK }.with(|params| params.packets = true));
+```
+
 ## Example: a ping over the radio
 
 The pinger was given the link's ID as its ponger. On the other board the ping comes from the link there, so that's who the ponger answers.

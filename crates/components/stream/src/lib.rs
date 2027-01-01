@@ -14,9 +14,13 @@
 //! That component lists `Received(Msg<StreamBytes>)` to hear all of its ports, told apart by
 //! `received.src`, or `FromRadio(Msg<StreamBytes>) from Gps.radio` to hear one of them. If it matters when a
 //! port opens or closes, for example to set the device up, it also lists `StreamStatus`.
+//!
+//! `Serial` and `Tcp` don't keep each `StreamBytes` whole. Between two programs that both run keel, turn on
+//! their `packets` param on both sides.
 
 mod bytes;
 mod connection;
+mod packets;
 mod port;
 mod serial;
 mod tcp;

@@ -56,7 +56,7 @@ impl Component for Udp {
             let params = ctx.params();
             match event {
                 UdpEvent::Read(data) => connection.received(&mut ctx, data, params.print),
-                UdpEvent::Write(bytes) => connection.write(&mut ctx, &bytes.data),
+                UdpEvent::Write(bytes) => connection.write(&mut ctx, bytes.data),
                 UdpEvent::SettingsChanged
                 | UdpEvent::Stopped
                 | UdpEvent::Cmd(StreamCmd::Reopen) => connection.close(&mut ctx),

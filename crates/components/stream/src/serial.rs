@@ -8,6 +8,7 @@ params! {
     pub struct SerialParams {
         path: String = String::new() => "Such as /dev/ttyUSB0 or /dev/cu.usbmodem1 (empty = not connected)",
         baud: u32 = 115_200, 4_800..=4_000_000 => "Speed, the same as the device's",
+        packets: bool = false => "Keep each `StreamBytes` whole, for a port between two keel programs (the same on both sides)",
         print: bool = false => "Log everything that arrives, for testing",
     }
 }
@@ -32,6 +33,9 @@ events! {
 ///
 /// It opens once `path` is set. If the device is unplugged, it opens again when it's back. On macOS,
 /// use the `/dev/cu.*` name: opening `/dev/tty.*` can wait forever.
+///
+/// A serial port doesn't keep each `StreamBytes` whole: two can arrive as one, or one in parts. Turn on
+/// `packets` if a program that does the same is on the other side, as a `Link` needs.
 pub struct Serial {
     /// Who gets the bytes that arrive, as `StreamBytes`, and hears when the port opens or closes, as
     /// `StreamStatus`. Not `ALL_NODES`: every other port would pass the bytes on to its device.
@@ -47,10 +51,11 @@ impl Component for Serial {
         let mut connection = Connection::<Port>::new(self.to);
 
         while let Some(event) = ctx.next().await {
-            let SerialParams { path, baud, print } = ctx.params();
+            let SerialParams { path, baud, packets, print } = ctx.params();
+            connection.packets = packets;
             match event {
                 SerialEvent::Read(data) => connection.received(&mut ctx, data, print),
-                SerialEvent::Write(bytes) => connection.write(&mut ctx, &bytes.data),
+                SerialEvent::Write(bytes) => connection.write(&mut ctx, bytes.data),
                 SerialEvent::BaudChanged => {
                     // If it isn't open, it opens with the new speed.
                     if let Some(Err(error)) = connection.device().map(|port| port.set_baud(baud)) {

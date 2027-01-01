@@ -17,8 +17,12 @@
 //! ```
 //!
 //! The port can be anything that sends and receives whole packets as `StreamBytes`: `keel-stream`'s `Udp`,
-//! or the ESP32's `Lora`. **Not `Serial` yet:** there, one `StreamBytes` can hold part of a message or
-//! several, and nothing marks where each one ends.
+//! or the ESP32's `Lora`. `Serial` and `Tcp` only do that with their `packets` param on, which both
+//! sides need:
+//!
+//! ```ignore
+//! system.spawn("link_port", LINK_PORT, Serial { to: LINK }.with(|params| params.packets = true));
+//! ```
 
 mod link;
 

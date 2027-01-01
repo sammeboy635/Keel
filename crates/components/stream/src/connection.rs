@@ -7,6 +7,7 @@ use keel_core::prelude::*;
 use keel_core::schema::hex;
 
 use crate::bytes::{StreamBytes, StreamStatus};
+use crate::packets::{pack, unpack, Arriving, LONGEST};
 
 /// How long a read waits for something to arrive, before it's checked whether to stop.
 pub const QUIET: Duration = Duration::from_millis(100);
@@ -20,6 +21,7 @@ telemetry! {
         received: u64 => "Bytes received",
         sent: u64 => "Bytes sent",
         unsent: u64 => "Bytes that couldn't be sent, for example because the port wasn't open",
+        damaged: u64 => "Packets that arrived damaged or in part, and were dropped, if `packets` is on",
     }
 }
 
@@ -44,12 +46,22 @@ pub struct Connection<D> {
     /// Reads until it's dropped. `Tcp` has one before it's open, because that's what opens it.
     source: Option<Source>,
     closed_at: Duration,
+    /// Whether to keep each `StreamBytes` whole, which the other side must do too.
+    pub packets: bool,
+    arriving: Arriving,
 }
 
 impl<D: Device> Connection<D> {
     /// Not open yet.
     pub fn new(to: NodeId) -> Self {
-        Self { to, device: None, source: None, closed_at: Duration::ZERO }
+        Self {
+            to,
+            device: None,
+            source: None,
+            closed_at: Duration::ZERO,
+            packets: false,
+            arriving: Arriving::default(),
+        }
     }
 
     pub fn device(&self) -> Option<&D> {
@@ -87,6 +99,8 @@ impl<D: Device> Connection<D> {
     /// The port called `name` is open now.
     pub fn opened<C: Component<Tlm = StreamTlm>>(&mut self, ctx: &mut Context<C>, name: &str, device: D) {
         self.device = Some(device);
+        // The rest of an old packet won't come.
+        self.arriving = Arriving::default();
         tlm!(ctx, status = format!("open, {name}"));
         send!(ctx, self.to, StreamStatus { open: true });
     }
@@ -108,7 +122,7 @@ impl<D: Device> Connection<D> {
 
     /// Passes on what the device sent, and logs it if `print`.
     pub fn received<C: Component<Tlm = StreamTlm>>(
-        &self,
+        &mut self,
         ctx: &mut Context<C>,
         data: Vec<u8>,
         print: bool,
@@ -117,14 +131,33 @@ impl<D: Device> Connection<D> {
         if print {
             log!(ctx, HI, "{}", readable(&data));
         }
-        send!(ctx, self.to, StreamBytes { data });
+        if !self.packets {
+            send!(ctx, self.to, StreamBytes { data });
+            return;
+        }
+        for packed in self.arriving.add(&data) {
+            match unpack(&packed) {
+                Some(data) => {
+                    send!(ctx, self.to, StreamBytes { data });
+                }
+                None => tlm!(ctx, damaged += 1),
+            }
+        }
     }
 
     /// Sends bytes to the device.
-    pub fn write<C: Component<Tlm = StreamTlm>>(&mut self, ctx: &mut Context<C>, data: &[u8]) {
+    pub fn write<C: Component<Tlm = StreamTlm>>(&mut self, ctx: &mut Context<C>, mut data: Vec<u8>) {
+        if self.packets {
+            if data.len() > LONGEST {
+                tlm!(ctx, unsent += data.len() as u64);
+                log!(ctx, WARN, "Can't send {} bytes: the most in a packet is {LONGEST}", data.len());
+                return;
+            }
+            data = pack(&data);
+        }
         let size = data.len() as u64;
         let result = match &mut self.device {
-            Some(device) => device.send(data),
+            Some(device) => device.send(&data),
             None => Err(ErrorKind::NotConnected.into()),
         };
         match result {

@@ -21,6 +21,7 @@ params! {
         address: String = String::new() => "What it connects to, such as 192.168.1.20:5000 (empty = it waits on `listen`)",
         listen: u32 = 0, 0..=65_535 => "Port that it waits on for a connection, if `address` is empty (0 = not connected)",
         silence_s: u32 = 0, 0..=3_600 => "Connect again if nothing arrives for this many seconds (0 = never)",
+        packets: bool = false => "Keep each `StreamBytes` whole, for a port between two keel programs (the same on both sides)",
         print: bool = false => "Log everything that arrives, for testing",
     }
 }
@@ -45,7 +46,8 @@ events! {
 /// other side to connect. If the connection is lost, it tries again.
 ///
 /// Nothing gets lost or out of order while it's open, but TCP doesn't keep each `StreamBytes` whole: two can
-/// arrive as one, or one in parts. So it can't be the port of a `Link`.
+/// arrive as one, or one in parts. Turn on `packets` if a program that does the same is on the other side, as
+/// a `Link` needs.
 ///
 /// One connection at a time: another one waits until the first is gone. If the other side loses power, it
 /// can't say so. Set `silence_s` to notice, if it normally sends all the time.
@@ -67,16 +69,15 @@ impl Component for Tcp {
         start(&mut connection, &mut ctx);
 
         while let Some(event) = ctx.next().await {
+            let params = ctx.params();
+            connection.packets = params.packets;
             match event {
                 TcpEvent::Opened(peer) => {
                     let name = peer.address.to_string();
                     connection.opened(&mut ctx, &name, peer);
                 }
-                TcpEvent::Read(data) => {
-                    let print = ctx.params().print;
-                    connection.received(&mut ctx, data, print);
-                }
-                TcpEvent::Write(bytes) => connection.write(&mut ctx, &bytes.data),
+                TcpEvent::Read(data) => connection.received(&mut ctx, data, params.print),
+                TcpEvent::Write(bytes) => connection.write(&mut ctx, bytes.data),
                 TcpEvent::Closed(why) => connection.lost(&mut ctx, why),
                 TcpEvent::SettingsChanged | TcpEvent::Cmd(StreamCmd::Reopen) => {
                     connection.close(&mut ctx);
