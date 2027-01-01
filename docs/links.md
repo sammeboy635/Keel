@@ -54,7 +54,7 @@ To use the network instead, spawn a `Udp { to: RADIO_LINK }` as the port. Nothin
 `Serial` and `Tcp` don't keep packets whole: one can arrive in parts, or together with the next. So turn on their `packets` param, on both sides. The port then marks where each packet ends, and drops those that were damaged on the way:
 
 ```rust
-system.spawn("port", PORT, Tcp { to: LINK }.with(|params| params.packets = true));
+system.spawn("port", PORT, Tcp { to: LINK, layers: vec![] }.with(|params| params.packets = true));
 ```
 
 ## Example: a ping over the radio

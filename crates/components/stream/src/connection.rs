@@ -1,12 +1,14 @@
 //! What every kind of port has in common: opening it, closing it, and passing on bytes.
 
 use std::io::{self, ErrorKind};
+use std::mem;
 use std::time::Duration;
 
 use keel_core::prelude::*;
 use keel_core::schema::hex;
 
 use crate::bytes::{StreamBytes, StreamStatus};
+use crate::layer::Layers;
 use crate::packets::{pack, unpack, Arriving, LONGEST};
 
 /// How long a read waits for something to arrive, before it's checked whether to stop.
@@ -43,10 +45,18 @@ pub struct Connection<D> {
     to: NodeId,
     /// While it's open.
     device: Option<D>,
+    /// What to call it, while it's open.
+    name: String,
+    /// Whether `to` knows that it's open, which it hears once the layers are ready.
+    is_ready: bool,
+    /// Whether the layers ended the connection. The status already says why.
+    is_refused: bool,
     /// Reads until it's dropped. `Tcp` has one before it's open, because that's what opens it.
     source: Option<Source>,
     closed_at: Duration,
-    /// Whether to keep each `StreamBytes` whole, which the other side must do too.
+    /// What changes each packet on its way.
+    layers: Layers,
+    /// Whether to keep each `StreamBytes` whole, which the other side must do too. Layers always need that.
     pub packets: bool,
     arriving: Arriving,
 }
@@ -54,11 +64,19 @@ pub struct Connection<D> {
 impl<D: Device> Connection<D> {
     /// Not open yet.
     pub fn new(to: NodeId) -> Self {
+        Self::with_layers(to, Layers::new(Vec::new()))
+    }
+
+    pub fn with_layers(to: NodeId, layers: Layers) -> Self {
         Self {
             to,
             device: None,
+            name: String::new(),
+            is_ready: false,
+            is_refused: false,
             source: None,
             closed_at: Duration::ZERO,
+            layers,
             packets: false,
             arriving: Arriving::default(),
         }
@@ -96,21 +114,61 @@ impl<D: Device> Connection<D> {
         self.source = Some(source);
     }
 
-    /// The port called `name` is open now.
+    /// The port called `name` is open now. `to` hears that once the layers are ready.
     pub fn opened<C: Component<Tlm = StreamTlm>>(&mut self, ctx: &mut Context<C>, name: &str, device: D) {
         self.device = Some(device);
+        self.name = name.to_string();
+        self.is_refused = false;
         // The rest of an old packet won't come.
         self.arriving = Arriving::default();
-        tlm!(ctx, status = format!("open, {name}"));
-        send!(ctx, self.to, StreamStatus { open: true });
+        self.run_layers(ctx, |layers, out| layers.start(out));
+    }
+
+    /// Call it once a second if it has layers.
+    pub fn tick<C: Component<Tlm = StreamTlm>>(&mut self, ctx: &mut Context<C>) {
+        if self.device.is_some() {
+            self.run_layers(ctx, |layers, out| layers.tick(out));
+        }
+    }
+
+    /// Has the layers do something, sends what they want to send, and tells `to` once they're ready. An error
+    /// closes the device.
+    fn run_layers<C: Component<Tlm = StreamTlm>, T>(
+        &mut self,
+        ctx: &mut Context<C>,
+        run: impl FnOnce(&mut Layers, &mut Vec<Vec<u8>>) -> Result<T, String>,
+    ) -> Option<T> {
+        let mut out = Vec::new();
+        let result = run(&mut self.layers, &mut out);
+        for packet in out {
+            self.write_bytes(ctx, &pack(&packet));
+        }
+        match result {
+            Ok(done) => {
+                if !self.is_ready && self.layers.are_ready() {
+                    self.is_ready = true;
+                    tlm!(ctx, status = format!("open, {}", self.name));
+                    send!(ctx, self.to, StreamStatus { open: true });
+                }
+                Some(done)
+            }
+            Err(why) => {
+                self.lost(ctx, why);
+                self.is_refused = true;
+                None
+            }
+        }
     }
 
     /// The port isn't open, and why. Its source goes on, and can open it again.
     pub fn lost<C: Component<Tlm = StreamTlm>>(&mut self, ctx: &mut Context<C>, why: String) {
-        if self.device.take().is_some() {
+        self.device = None;
+        if mem::take(&mut self.is_ready) {
             send!(ctx, self.to, StreamStatus { open: false });
         }
-        tlm!(ctx, status = why);
+        if !mem::take(&mut self.is_refused) {
+            tlm!(ctx, status = why);
+        }
     }
 
     /// The next `check` opens it again.
@@ -131,23 +189,39 @@ impl<D: Device> Connection<D> {
         if print {
             log!(ctx, HI, "{}", readable(&data));
         }
-        if !self.packets {
+        if !self.has_packets() {
             send!(ctx, self.to, StreamBytes { data });
             return;
         }
         for packed in self.arriving.add(&data) {
-            match unpack(&packed) {
-                Some(data) => {
-                    send!(ctx, self.to, StreamBytes { data });
-                }
-                None => tlm!(ctx, damaged += 1),
+            let Some(packet) = unpack(&packed) else {
+                tlm!(ctx, damaged += 1);
+                continue;
+            };
+            // A layer may have ended it at the last packet.
+            if self.device.is_none() {
+                return;
+            }
+            let data = self.run_layers(ctx, |layers, out| layers.receive(packet, out));
+            if let Some(Some(data)) = data {
+                send!(ctx, self.to, StreamBytes { data });
             }
         }
     }
 
     /// Sends bytes to the device.
     pub fn write<C: Component<Tlm = StreamTlm>>(&mut self, ctx: &mut Context<C>, mut data: Vec<u8>) {
-        if self.packets {
+        if self.has_packets() {
+            if !self.is_ready {
+                tlm!(ctx, unsent += data.len() as u64);
+                return;
+            }
+            let size = data.len() as u64;
+            let Some(changed) = self.run_layers(ctx, |layers, _| layers.send(data)) else {
+                tlm!(ctx, unsent += size);
+                return;
+            };
+            data = changed;
             if data.len() > LONGEST {
                 tlm!(ctx, unsent += data.len() as u64);
                 log!(ctx, WARN, "Can't send {} bytes: the most in a packet is {LONGEST}", data.len());
@@ -155,9 +229,17 @@ impl<D: Device> Connection<D> {
             }
             data = pack(&data);
         }
+        self.write_bytes(ctx, &data);
+    }
+
+    fn has_packets(&self) -> bool {
+        self.packets || !self.layers.is_empty()
+    }
+
+    fn write_bytes<C: Component<Tlm = StreamTlm>>(&mut self, ctx: &mut Context<C>, data: &[u8]) {
         let size = data.len() as u64;
         let result = match &mut self.device {
-            Some(device) => device.send(&data),
+            Some(device) => device.send(data),
             None => Err(ErrorKind::NotConnected.into()),
         };
         match result {

@@ -8,12 +8,13 @@ use keel_core::prelude::*;
 
 use crate::bytes::StreamBytes;
 use crate::connection::{Connection, Device, StreamCmd, StreamTlm, QUIET};
+use crate::layer::{Layer, Layers};
 
 /// The most bytes to read at once.
 const LARGEST_READ: usize = 4096;
 /// How long to wait for the other side to answer, or to take what's sent.
 const PATIENCE: Duration = Duration::from_secs(2);
-/// Between attempts to connect.
+/// Between attempts to connect, also after a connection is lost.
 const PAUSE: Duration = Duration::from_secs(1);
 
 params! {
@@ -39,6 +40,8 @@ events! {
         Closed(String),
         /// Never happens, because the thread that reads keeps trying.
         Stopped,
+        /// For the layers.
+        Tick every 1 s,
     }
 }
 
@@ -52,11 +55,15 @@ events! {
 /// One connection at a time: another one waits until the first is gone. If the other side loses power, it
 /// can't say so. Set `silence_s` to notice, if it normally sends all the time.
 ///
-/// Nothing is encrypted, and it takes a connection from anyone.
+/// Without a layer for it, nothing is encrypted, and it takes a connection from anyone.
 pub struct Tcp {
     /// Who gets the bytes that arrive, as `StreamBytes`, and hears when the port opens or closes, as
     /// `StreamStatus`. Not `ALL_NODES`: every other port would pass the bytes on to its device.
     pub to: NodeId,
+    /// What changes each packet on its way, such as `Secure`. They're used in this order to send, so the one
+    /// that encrypts comes last. The other side needs the same. None for a device. Any layer also turns on
+    /// `packets`.
+    pub layers: Vec<Box<dyn Layer>>,
 }
 
 impl Component for Tcp {
@@ -65,7 +72,7 @@ impl Component for Tcp {
     type Tlm = StreamTlm;
 
     async fn run(self, mut ctx: Context<Self>) {
-        let mut connection = Connection::new(self.to);
+        let mut connection = Connection::with_layers(self.to, Layers::new(self.layers));
         start(&mut connection, &mut ctx);
 
         while let Some(event) = ctx.next().await {
@@ -83,6 +90,7 @@ impl Component for Tcp {
                     connection.close(&mut ctx);
                     start(&mut connection, &mut ctx);
                 }
+                TcpEvent::Tick => connection.tick(&mut ctx),
                 TcpEvent::Stopped => {}
             }
         }
@@ -112,6 +120,13 @@ pub struct Peer {
     /// Shared with the reader, because an ESP32 can't make a second handle with `try_clone`.
     stream: Arc<TcpStream>,
     address: SocketAddr,
+}
+
+/// Ends the connection. The reader notices.
+impl Drop for Peer {
+    fn drop(&mut self) {
+        let _ = self.stream.shutdown(Shutdown::Both);
+    }
 }
 
 impl Device for Peer {
@@ -149,14 +164,11 @@ struct Reader {
 impl Reader {
     /// Waits for the next thing to happen. `Interrupted` if nothing did for a while, and no other errors.
     fn next(&mut self) -> io::Result<TcpEvent> {
-        let was_open = self.open.is_some();
-        let result = if was_open { self.read() } else { self.open() };
+        let result = if self.open.is_some() { self.read() } else { self.open() };
         match result {
             Err(error) if error.kind() != ErrorKind::Interrupted => {
                 self.open = None;
-                if !was_open {
-                    thread::sleep(PAUSE);
-                }
+                thread::sleep(PAUSE);
                 Ok(TcpEvent::Closed(error.to_string()))
             }
             result => result,

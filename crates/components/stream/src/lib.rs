@@ -17,9 +17,12 @@
 //!
 //! `Serial` and `Tcp` don't keep each `StreamBytes` whole. Between two programs that both run keel, turn on
 //! their `packets` param on both sides.
+//!
+//! A `Tcp` can also have layers, which change each packet on its way, such as `Secure` from `keel-secure`.
 
 mod bytes;
 mod connection;
+mod layer;
 mod packets;
 mod port;
 mod serial;
@@ -28,6 +31,7 @@ mod udp;
 
 pub use bytes::{StreamBytes, StreamStatus};
 pub use connection::{StreamCmd, StreamTlm};
+pub use layer::{Layer, Received};
 pub use serial::{Serial, SerialEvent, SerialParams};
 pub use tcp::{Tcp, TcpEvent, TcpParams};
 pub use udp::{Udp, UdpEvent, UdpParams};
