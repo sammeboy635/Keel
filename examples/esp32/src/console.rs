@@ -6,7 +6,7 @@ use keel_core::prelude::*;
 use keel_esp32::CONSOLE_PORT;
 use keel_link::Link;
 use keel_secure::Secure;
-use keel_stream::Tcp;
+use keel_stream::{Compress, Tcp};
 
 nodes! {
     CONSOLE,
@@ -41,8 +41,12 @@ fn linked_to(board: &str, key: String, level: Severity) -> System {
         ],
         receive: vec![ConsoleAnswer::SCHEMA, LogPacket::SCHEMA],
     };
-    let board_port = Tcp { to: LINK, layers: vec![Box::new(Secure::new(key))] }
-        .with(|params| params.address = format!("{board}:{CONSOLE_PORT}"));
+    let board_port = Tcp {
+        to: LINK,
+        // The same as on the board.
+        layers: vec![Box::new(Compress::new()), Box::new(Secure::new(key))],
+    }
+    .with(|params| params.address = format!("{board}:{CONSOLE_PORT}"));
 
     let mut system = System::new(Clock::os());
     system.spawn("console", CONSOLE, console);

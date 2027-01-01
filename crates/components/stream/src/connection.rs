@@ -24,6 +24,8 @@ telemetry! {
         sent: u64 => "Bytes sent",
         unsent: u64 => "Bytes that couldn't be sent, for example because the port wasn't open",
         damaged: u64 => "Packets that arrived damaged or in part, and were dropped, if `packets` is on",
+        compress_before: u64 => "Bytes before `Compress` made them smaller, both ways together",
+        compress_after: u64 => "Bytes that were left of those",
     }
 }
 
@@ -126,6 +128,13 @@ impl<D: Device> Connection<D> {
 
     /// Call it once a second if it has layers.
     pub fn tick<C: Component<Tlm = StreamTlm>>(&mut self, ctx: &mut Context<C>) {
+        // Only now, and not for each packet, because every change is a message.
+        if let Some(sizes) = self.layers.sizes() {
+            ctx.update_tlm(|tlm| {
+                tlm.compress_before = sizes.before;
+                tlm.compress_after = sizes.after;
+            });
+        }
         if self.device.is_some() {
             self.run_layers(ctx, |layers, out| layers.tick(out));
         }
@@ -216,18 +225,17 @@ impl<D: Device> Connection<D> {
                 tlm!(ctx, unsent += data.len() as u64);
                 return;
             }
-            let size = data.len() as u64;
-            let Some(changed) = self.run_layers(ctx, |layers, _| layers.send(data)) else {
-                tlm!(ctx, unsent += size);
-                return;
-            };
-            data = changed;
             if data.len() > LONGEST {
                 tlm!(ctx, unsent += data.len() as u64);
                 log!(ctx, WARN, "Can't send {} bytes: the most in a packet is {LONGEST}", data.len());
                 return;
             }
-            data = pack(&data);
+            let size = data.len() as u64;
+            let Some(changed) = self.run_layers(ctx, |layers, _| layers.send(data)) else {
+                tlm!(ctx, unsent += size);
+                return;
+            };
+            data = pack(&changed);
         }
         self.write_bytes(ctx, &data);
     }

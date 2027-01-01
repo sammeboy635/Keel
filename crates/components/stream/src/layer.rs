@@ -1,5 +1,5 @@
 /// Something that changes each packet on its way through a port, such as by encrypting it. Both sides of the
-/// port need the same layers, in the same order.
+/// port need the same layers, in the same order. Together, they can add up to 1,024 bytes to a packet.
 ///
 /// An error from any of these ends the connection, and is what the port's status then says.
 pub trait Layer: Send {
@@ -25,6 +25,20 @@ pub trait Layer: Send {
     fn tick(&mut self) -> Result<Option<Vec<u8>>, String> {
         Ok(None)
     }
+
+    /// For a layer that compresses: how much, since the program started.
+    fn sizes(&self) -> Option<Sizes> {
+        None
+    }
+}
+
+/// How many bytes went through a layer that compresses, both ways together.
+#[derive(Clone, Copy, Default)]
+pub struct Sizes {
+    /// Before compressing, or after decompressing.
+    pub before: u64,
+    /// What they were on the way.
+    pub after: u64,
 }
 
 /// What a `Layer` makes of something that arrived.
@@ -95,6 +109,11 @@ impl Layers {
             }
         }
         Ok(())
+    }
+
+    /// Those of the layer that compresses, if there is one.
+    pub fn sizes(&self) -> Option<Sizes> {
+        self.layers.iter().find_map(|layer| layer.sizes())
     }
 
     /// Opens each layer that only waited for those after it.

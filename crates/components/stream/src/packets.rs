@@ -5,6 +5,8 @@ use std::mem;
 
 /// The most bytes in one packet.
 pub const LONGEST: usize = 65_535;
+/// How many more there can be once layers have changed it.
+const LAYERS: usize = 1_024;
 /// Between packets, and nowhere in them.
 const END: u8 = 0;
 /// The most bytes in a row that `pack` can write without an `END`.
@@ -12,8 +14,9 @@ const LONGEST_RUN: usize = 254;
 /// How a full run without an `END` after it starts.
 const FULL_RUN: u8 = 255;
 const CHECKSUM: usize = 4;
+const LONGEST_CHECKED: usize = LONGEST + LAYERS + CHECKSUM;
 /// The most bytes that one packet takes on the way, with its checksum and the starts of its runs.
-const LONGEST_PACKED: usize = LONGEST + CHECKSUM + (LONGEST + CHECKSUM) / LONGEST_RUN + 1;
+const LONGEST_PACKED: usize = LONGEST_CHECKED + LONGEST_CHECKED / LONGEST_RUN + 1;
 
 /// Collects the bytes that arrive until a packet is complete.
 #[derive(Default)]
@@ -75,7 +78,7 @@ pub fn unpack(mut packed: &[u8]) -> Option<Vec<u8>> {
     }
     let length = checked.len().checked_sub(CHECKSUM)?;
     let sum = checked.split_off(length);
-    (length <= LONGEST && sum == checksum(&checked)).then_some(checked)
+    (length <= LONGEST + LAYERS && sum == checksum(&checked)).then_some(checked)
 }
 
 /// CRC-32, as in Ethernet and zip files.
