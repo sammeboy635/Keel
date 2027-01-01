@@ -54,7 +54,7 @@ These come first, because someone using keel can run into them.
 
 | # | Now | Problem | Better | You |
 |---|---|---|---|---|
-| C1 | `Instances` | It's a list of `Handle` | `Handles`, part of A4 | Done |
+| C1 | `Instances` | It's a list of `Handle` | `Handles`, part of A4. Since then, `Handles` is the list in `ctx.handles`, which replaced `Names` and `Instance(Handle)`. Each component can keep its own up to date with `update` | Done |
 | C2 | `Subscription`, `Subscriptions`, `Nodes`, `NodesGetter`, `NodeParam` | `Subscriptions` also has timers and commands. `Nodes` gives subscriptions, not nodes | `Subscription` stays. `Subscriptions` → `Listed`. The rest say `Hears` | |
 | C3 | `Packed`, `Packet`, `LogPacket`, and the radio's `Packet` | Four things that sound alike | `LogPacket` → `LogLine`. Core's `Packet` → `WireMsg` | |
 | C4 | `wire.rs`, `proto_wire.rs`, `Wire` | A file for links, and a file for proto3 | `wire.rs` → `link_format.rs`. `proto_wire.rs` → `proto3.rs` | |
@@ -80,15 +80,14 @@ All done.
 | What | Used by | Suggestion | You |
 |---|---|---|---|
 | `field_type!` | Only its own example and the README | Remove | Done |
-| `ctx.start_once`, `ctx.reset` | Only tests, outside keel itself | Keep: a silence timeout needs them, and `events!` can't do that | |
+| `ctx.start_once`, `ctx.reset` | Only tests, outside keel itself | `start_once` is gone. `ctx.timers.reset` takes an event from `events!`, and the pinger uses it | Done |
 
 ## F. Looks doubled, but I'd keep it
 
 | What | Why |
 |---|---|
-| `every` in `events!`, and `ctx.timer` | `Pinger` starts and stops its timer on command, which `every` can't do |
+| `every` and `after` in `events!`, and sequences | The IMU plays its setup as a sequence, with events that carry what to send |
 | Params that aren't one message, as telemetry is | We worked this out before: more code, and we'd lose what changed |
-| `Instance(Handle)` that isn't a `Msg` | A `Handle` has a function in it, which can't be packed |
 | `Handle` and `Address` | `Handle` reaches any component from outside. `Address` gives one its own events, from its own threads |
 | The updater listening by itself, not through a `Link` | It has to work even if everything else on the board is broken. What it does on that connection is B14 |
 | A `Printer` in each small example | Each example can be read by itself |

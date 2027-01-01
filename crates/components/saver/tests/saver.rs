@@ -66,7 +66,7 @@ fn bad_values_are_reported_and_bad_files_are_left_alone() {
     // A value that is no longer allowed, and a component that is no longer there.
     fs::write(&path, "gone.x = 1\nponger.step = 999\n").unwrap();
     let (system, operator) = start(&path);
-    wait_until("warning", || warned(&operator, "ponger", "Saved step = 999 not used"));
+    wait_until("warning", || warned(&operator, "saver", "Saved ponger.step = 999 not used"));
     assert_eq!(operator.param("ponger.step"), "1");
     operator.run("param set ponger.step 2");
     system.shutdown();

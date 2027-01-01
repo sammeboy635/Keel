@@ -4,21 +4,19 @@ use std::sync::mpsc::Sender;
 
 use super::bus::NodeId;
 use super::events::Reader;
+use super::handles::Handles;
 use super::hub::Seat;
 use super::messages::Msg;
-use super::names::Names;
-use super::params::ParamSet;
 
 /// What arrives for a component. The large ones are in a box, because the channel sets aside room for 31 of
 /// these, each as big as the largest.
 pub(super) enum Mail<E> {
+    /// For the component itself.
     Event(Box<E>),
-    /// Sets one of its params.
-    Set(Box<ParamSet>),
-    /// This node wants to know which of its params aren't as they started.
-    Ask(NodeId),
-    /// Everyone's names, with one more that's about to start.
-    Names(Box<Names>),
+    /// A message that keel handles for it: a `ParamSet` or a `ParamAsk`.
+    Keel(Box<Msg>),
+    /// Everyone's handles, with one more that's about to start.
+    Handles(Box<Handles>),
     Quit,
 }
 

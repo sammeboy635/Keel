@@ -2,7 +2,7 @@
 //!
 //! A component type declares what it can do (`params!`, `telemetry!`, `commands!`, `events!`) and never
 //! names itself. `System::spawn` gives each instance its name, node ID, and `Context`, and connects it to
-//! the hub, which runs it, and to the instances that reach others.
+//! the hub, which runs it.
 
 use std::any::TypeId;
 use std::future::Future;
@@ -18,9 +18,9 @@ use super::context::{Context, NodeParam};
 use super::entry::Severity;
 use super::events::{Events, Heard, Subscriptions};
 use super::handle::Handle;
-use super::hub::{Advance, Hub};
+use super::handles::Handles;
+use super::hub::{Advance, Hub, InstanceStarted};
 use super::messages::{Contents, Msg};
-use super::names::Names;
 use super::params::{ParamAsk, ParamSet, ParamTable, Params};
 use super::schema::Group;
 use super::tlm::TlmTable;
@@ -97,11 +97,10 @@ const RESERVED: [&str; 8] = ["param", "tlm", "help", "quit", "exit", "restart", 
 
 /// What it takes to stop an instance.
 struct Spawned {
-    handle: Handle,
     /// Lists something `from all`, or has a `subscribe::<Msg>()`, so it stops after the others.
     outlasts: bool,
-    /// Gives it everyone's names.
-    name: Box<dyn Fn(Names)>,
+    /// Gives it everyone's handles.
+    tell: Box<dyn Fn(Handles)>,
     quit: Box<dyn Fn()>,
     /// Ends when it has finished.
     finished: Receiver<()>,
@@ -115,9 +114,8 @@ pub struct System {
     /// For what the program itself sends.
     main: Bus,
     instances: Vec<Spawned>,
-    names: Names,
-    /// Those that list `Instance` in their events.
-    reaching: Vec<Box<dyn Fn(Handle) -> bool + Send>>,
+    /// What every `ctx.handles` starts as.
+    handles: Handles,
     quit: Sender<()>,
     quits: Receiver<()>,
 }
@@ -159,8 +157,7 @@ impl System {
             main: hub.bus(ALL_NODES),
             hub,
             instances: Vec::new(),
-            names: Names::default(),
-            reaching: Vec::new(),
+            handles: Handles::default(),
             quit,
             quits,
         }
@@ -203,22 +200,20 @@ impl System {
         };
         let outlasts = events.heard.iter().any(is_from_all);
 
-        // First, so that everyone has its name before anything that it sends.
-        self.names = self.names.with(id, name);
-        self.instances.iter().for_each(|other| (other.name)(self.names.clone()));
-
         let commands: Arc<[CommandMeta]> = events.commands.into();
         let (tx, mail) = mpsc::channel();
         let address = Address { id, tx, seat: self.hub.seat(id) };
         let bus = self.hub.bus(id);
         self.hub.listen(id, &ALL_NODES, for_keel(&address, commands.clone(), bus.clone()));
         let nodes = self.attach(name, &address, events.heard, &component, &params.now);
-        // It can be sent messages now, such as its saved params.
-        let handle = Handle::new(name, id, commands, &params);
-        self.introduce(&handle, &address, events.instance);
+        // It can be sent messages now, such as its saved params. So the others get its handle, and then hear
+        // that it started, before anything that it sends.
+        self.handles = self.handles.with(Handle::new(name, id, commands, &params));
+        self.instances.iter().for_each(|other| (other.tell)(self.handles.clone()));
+        bus.send_packed(ALL_NODES, InstanceStarted { id }.pack());
 
         let (own, quit) = (address.clone(), self.quit.clone());
-        let mut ctx = Context::new(own, handle.clone(), mail, params, bus, self.names.clone(), quit);
+        let mut ctx = Context::new(own, mail, params, bus, self.handles.clone(), quit);
         ctx.listen(events.timed, nodes, &component);
         // In a box, or the `async` below would set aside room for it twice.
         let run = Box::pin(component.run(ctx));
@@ -229,12 +224,11 @@ impl System {
             run.await;
         });
 
-        let (to, named) = (address.clone(), address.clone());
+        let (to, told) = (address.clone(), address.clone());
         self.instances.push(Spawned {
-            handle,
             outlasts,
-            name: Box::new(move |names| {
-                named.deliver(Mail::Names(Box::new(names)));
+            tell: Box::new(move |handles| {
+                told.deliver(Mail::Handles(Box::new(handles)));
             }),
             quit: Box::new(move || {
                 to.deliver(Mail::Quit);
@@ -242,25 +236,6 @@ impl System {
             finished,
         });
         address
-    }
-
-    /// Tells those that listed `Instance` about the new one. If it did too, `event` is what makes that
-    /// event, and it's told about all the others, now and later.
-    fn introduce<E: Events>(
-        &mut self,
-        new: &Handle,
-        address: &Address<E>,
-        event: Option<fn(Handle) -> E>,
-    ) {
-        self.reaching.retain(|deliver| deliver(new.clone()));
-
-        let Some(event) = event else { return };
-        let to = address.clone();
-        let deliver = move |handle| to.send(event(handle));
-        for other in &self.instances {
-            deliver(other.handle.clone());
-        }
-        self.reaching.push(Box::new(deliver));
     }
 
     /// Connects the events that come from messages. Returns those whose nodes are a param, because it can
@@ -306,7 +281,7 @@ impl System {
             "instance name is reserved: {name}"
         );
         assert!(id != ALL_NODES, "{name} can't have node ID 0: sending to 0 reaches everyone");
-        for Spawned { handle: other, .. } in &self.instances {
+        for other in self.handles.iter() {
             assert!(other.name != name, "duplicate instance name: {name}");
             assert!(other.id != id, "duplicate node ID {id}: {} and {name}", other.name);
         }
@@ -363,7 +338,7 @@ impl System {
     }
 }
 
-/// What keel does with each message for an instance: handles a `ParamSet` and a `ParamAsk`, and logs when
+/// What keel does with each message for an instance: passes on a `ParamSet` and a `ParamAsk`, and logs when
 /// it's a command that isn't one of `commands`. The rest is up to its events.
 fn for_keel<E: Send + 'static>(
     address: &Address<E>,
@@ -372,11 +347,8 @@ fn for_keel<E: Send + 'static>(
 ) -> impl Fn(&Msg) -> bool + Send + 'static {
     let own = address.clone();
     move |message| {
-        if let Some(set) = message.decode::<ParamSet>() {
-            return own.deliver(Mail::Set(Box::new(set)));
-        }
-        if message.decode::<ParamAsk>().is_some() {
-            return own.deliver(Mail::Ask(message.src));
+        if message.schema == ParamSet::SCHEMA || message.schema == ParamAsk::SCHEMA {
+            return own.deliver(Mail::Keel(Box::new(message.clone())));
         }
         let is_command = message.schema.group == Group::Command;
         let is_known = commands.iter().any(|command| command.schema == message.schema);

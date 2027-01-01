@@ -2,7 +2,6 @@ use std::time::Duration;
 
 use keel_core::bus::Bus;
 use keel_core::error::Rejected;
-use keel_core::names::Names;
 use keel_core::params::{unknown, ParamAsk, ParamChange, ParamInfo};
 use keel_core::prelude::*;
 use keel_core::schema::hex;
@@ -44,7 +43,6 @@ commands! {
 events! {
     pub enum ConsoleEvent {
         Cmd(ConsoleCmd) to self,
-        Instance(Handle),
         Recorded(Msg) from all,
         /// Someone sent a line. A link sends those from another program to everyone.
         Line(Msg<ConsoleLine>) from bus,
@@ -70,17 +68,16 @@ impl Component for Console {
 
     async fn run(self, mut ctx: Context<Self>) {
         let mut state = State::new(self.keep);
-        state.handles.add(ctx.handle());
         send!(ctx, ALL_NODES, ParamAsk {});
 
         while let Some(event) = ctx.next().await {
             match event {
-                ConsoleEvent::Instance(handle) => state.handles.add(handle),
                 ConsoleEvent::Recorded(item) => {
+                    ctx.handles.update(&item);
                     if let Some(change) = item.open::<ParamChange>() {
-                        state.answer_setting(&change, &ctx.names);
+                        state.answer_setting(&change, &ctx.handles);
                     }
-                    state.record(item, &ctx.params(), &ctx.names);
+                    state.record(item, &ctx.params(), &ctx.handles);
                 }
                 ConsoleEvent::Line(line) => {
                     let words: Vec<&str> = line.line.split_whitespace().collect();
@@ -88,7 +85,7 @@ impl Component for Console {
                     state.answer(&words, reply, &ctx);
                 }
                 ConsoleEvent::Cmd(ConsoleCmd::Mute { instance }) => {
-                    if instance == KEEL || state.handles.find(&instance).is_some() {
+                    if instance == KEEL || ctx.handles.find(&instance).is_some() {
                         state.muted.push(instance);
                     } else {
                         log!(ctx, WARN, "No instance to mute: {instance}");
@@ -97,7 +94,7 @@ impl Component for Console {
                 ConsoleEvent::Cmd(ConsoleCmd::Unmute { instance }) => {
                     state.muted.retain(|name| *name != instance);
                 }
-                ConsoleEvent::PrintTlm => state.print_tlm(ctx.now(), &ctx.params(), &ctx.names),
+                ConsoleEvent::PrintTlm => state.print_tlm(ctx.now(), &ctx.params(), &ctx.handles),
             }
         }
     }
@@ -129,8 +126,6 @@ fn running(handle: &Handle) -> Result<&Handle, Rejected> {
 }
 
 struct State {
-    /// Including the console itself.
-    handles: Handles,
     /// Log lines and messages, printed or not.
     history: History,
     muted: Vec<String>,
@@ -149,7 +144,6 @@ struct Setting {
 impl State {
     fn new(keep: usize) -> Self {
         Self {
-            handles: Handles::default(),
             history: History::new(keep),
             muted: Vec::new(),
             setting: Vec::new(),
@@ -167,24 +161,24 @@ impl State {
                 reply.send(Ok("Stopping".to_string()));
                 return ctx.quit();
             }
-            ["help"] => Ok(self.help()),
-            ["param", "list"] => Ok(self.list_params()),
-            ["param", "get", path] => self.get(path),
+            ["help"] => Ok(help(&ctx.handles)),
+            ["param", "list"] => Ok(list_params(&ctx.handles)),
+            ["param", "get", path] => get(path, &ctx.handles),
             ["param", "set", path, value] => return self.set(path, Some(value), reply, ctx),
             ["param", "reset", path] => return self.set(path, None, reply, ctx),
-            ["tlm", "list"] => Ok(self.list_tlm()),
+            ["tlm", "list"] => Ok(list_tlm(&ctx.handles)),
             ["console", "show", ..] if self.history.limit() == 0 => {
                 Err(Rejected("This console doesn't keep old lines".to_string()))
             }
             ["console", "show", rest @ ..] => {
                 let count = rest.iter().find_map(|w| w.parse().ok()).unwrap_or(20);
                 let instance = rest.iter().copied().find(|w| w.parse::<usize>().is_err());
-                Ok(self.show(instance, count, &ctx.names).join("\n"))
+                Ok(self.show(instance, count, &ctx.handles).join("\n"))
             }
             [group @ ("param" | "tlm"), ..] => {
                 Err(Rejected(format!("Unknown {group} command (try 'help')")))
             }
-            [name, command @ ..] => match self.handles.find(name) {
+            [name, command @ ..] => match ctx.handles.find(name) {
                 Some(handle) => running(handle).and_then(|handle| {
                     handle.command(&ctx.bus, command)?;
                     log!(ctx, HI, "Ran {}", words.join(" "));
@@ -196,18 +190,10 @@ impl State {
         reply.send(answer);
     }
 
-    /// Says what the param at `path` is, such as `imu.baud`.
-    fn get(&self, path: &str) -> Answer {
-        let (handle, name) = self.find_param(path)?;
-        let param = handle.params.iter().find(|param| param.name == name);
-        let ParamInfo { value, default, range, .. } = param.ok_or_else(|| unknown(path))?;
-        Ok(format!("{path} = {value} (default: {default}, range: {range})"))
-    }
-
     /// Sets the param at `path`, such as `imu.baud`, or resets it without a value. Replies once the
     /// instance has, or right away if it can't be set to that.
     fn set(&mut self, path: &str, value: Option<&str>, reply: Reply, ctx: &Context<Console>) {
-        let sent = self.find_param(path).and_then(|(handle, name)| {
+        let sent = find_param(path, &ctx.handles).and_then(|(handle, name)| {
             let value = handle.set_param(&ctx.bus, name, value)?;
             Ok((handle.id, name.to_string(), value.to_string()))
         });
@@ -220,139 +206,146 @@ impl State {
     }
 
     /// Tells whoever set this param that it's done.
-    fn answer_setting(&mut self, change: &Msg<ParamChange>, names: &Names) {
+    fn answer_setting(&mut self, change: &Msg<ParamChange>, handles: &Handles) {
         let is_done = |s: &Setting| {
             s.node == change.src && s.name == change.name && s.value == change.value
         };
         if let Some(n) = self.setting.iter().position(is_done) {
-            let answer = format!("{}.{} = {}", names.sender(change), change.name, change.value);
+            let answer = format!("{}.{} = {}", handles.name(change), change.name, change.value);
             self.setting.remove(n).reply.send(Ok(answer));
         }
     }
 
-    /// The instance in `path`, if it's running, and the param's own name.
-    fn find_param<'a>(&self, path: &'a str) -> Result<(&Handle, &'a str), Rejected> {
-        let (instance, name) = path.split_once('.').ok_or_else(|| unknown(path))?;
-        let handle = self.handles.find(instance).ok_or_else(|| unknown(path))?;
-        Ok((running(handle)?, name))
-    }
-
-    fn help(&self) -> String {
-        let mut lines = vec!["Instance commands:".to_string()];
-        for handle in self.handles.iter() {
-            for c in handle.commands.iter() {
-                let usage = c.usage(handle.name);
-                lines.push(format!("  {usage:<36} {} (code {})", c.doc, c.code));
-            }
-        }
-        lines.push("Built-in commands:".to_string());
-        let built_in = BUILT_IN.iter();
-        lines.extend(built_in.map(|(usage, doc)| format!("  {usage:<36} {doc}")));
-        lines.join("\n")
-    }
-
-    fn list_params(&self) -> String {
-        let row = |name: &str, value: &str, default: &str, range: &str, doc: &str| {
-            format!("{name:<24} {value:<8} {default:<8} {range:<14} {doc}")
-        };
-        let mut lines = vec![row("NAME", "VALUE", "DEFAULT", "RANGE", "DESC")];
-        for handle in self.handles.iter() {
-            for p in handle.params.iter() {
-                let name = format!("{}.{}", handle.name, p.name);
-                let (value, default) = (p.value.to_string(), p.default.to_string());
-                lines.push(row(&name, &value, &default, &p.range, p.doc));
-            }
-        }
-        lines.join("\n")
-    }
-
-    fn list_tlm(&self) -> String {
-        let row = |name: &str, value: &str, level: &str, doc: &str| {
-            format!("{name:<24} {value:<12} {level:<5} {doc}")
-        };
-        let mut lines = vec![row("NAME", "VALUE", "LOG", "DESC")];
-        for handle in self.handles.iter() {
-            let Some(item) = &handle.tlm else { continue };
-            for (field, value) in item.schema.decode(&item.payload).unwrap_or_default() {
-                let name = format!("{}.{}", handle.name, field.name);
-                let level = field.log.map_or("-", Severity::name);
-                lines.push(row(&name, &value.to_string(), level, field.doc));
-            }
-        }
-        lines.join("\n")
-    }
-
     /// The last `count` lines and messages in time order, printed or not. With an
     /// `instance`, only its lines and the messages it sent or received.
-    fn show(&self, instance: Option<&str>, count: usize, names: &Names) -> Vec<String> {
-        let wanted = |item: &&Msg| instance.is_none_or(|name| self.involves(item, name, names));
+    fn show(&self, instance: Option<&str>, count: usize, handles: &Handles) -> Vec<String> {
+        let wanted = |item: &&Msg| instance.is_none_or(|name| self.involves(item, name, handles));
         let mut items: Vec<_> = self.history.since(0).filter(wanted).collect();
         // Components send at the same time, so items can arrive slightly out of order.
         items.sort_by_key(|item| item.at);
         let skip = items.len().saturating_sub(count);
-        items[skip..].iter().map(|item| text(item, names)).collect()
+        items[skip..].iter().map(|item| text(item, handles)).collect()
     }
 
-    fn involves(&self, item: &Msg, name: &str, names: &Names) -> bool {
+    fn involves(&self, item: &Msg, name: &str, handles: &Handles) -> bool {
         let received = match item.dst {
             _ if item.is_log() || item.is_tlm() => false,
             // A broadcast reached every node.
-            ALL_NODES => self.handles.find(name).is_some(),
-            dst => names.of(dst) == name,
+            ALL_NODES => handles.find(name).is_some(),
+            dst => handles.name_of(dst) == name,
         };
-        received || names.sender(item) == name
+        received || handles.name(item) == name
     }
+}
+
+/// Says what the param at `path` is, such as `imu.baud`.
+fn get(path: &str, handles: &Handles) -> Answer {
+    let (handle, name) = find_param(path, handles)?;
+    let param = handle.params.iter().find(|param| param.name == name);
+    let ParamInfo { value, default, range, .. } = param.ok_or_else(|| unknown(path))?;
+    Ok(format!("{path} = {value} (default: {default}, range: {range})"))
+}
+
+/// The instance in `path`, if it's running, and the param's own name.
+fn find_param<'a>(path: &'a str, handles: &'a Handles) -> Result<(&'a Handle, &'a str), Rejected> {
+    let (instance, name) = path.split_once('.').ok_or_else(|| unknown(path))?;
+    let handle = handles.find(instance).ok_or_else(|| unknown(path))?;
+    Ok((running(handle)?, name))
+}
+
+fn help(handles: &Handles) -> String {
+    let mut lines = vec!["Instance commands:".to_string()];
+    for handle in handles.iter() {
+        for c in handle.commands.iter() {
+            let usage = c.usage(handle.name);
+            lines.push(format!("  {usage:<36} {} (code {})", c.doc, c.code));
+        }
+    }
+    lines.push("Built-in commands:".to_string());
+    let built_in = BUILT_IN.iter();
+    lines.extend(built_in.map(|(usage, doc)| format!("  {usage:<36} {doc}")));
+    lines.join("\n")
+}
+
+fn list_params(handles: &Handles) -> String {
+    let row = |name: &str, value: &str, default: &str, range: &str, doc: &str| {
+        format!("{name:<24} {value:<8} {default:<8} {range:<14} {doc}")
+    };
+    let mut lines = vec![row("NAME", "VALUE", "DEFAULT", "RANGE", "DESC")];
+    for handle in handles.iter() {
+        for p in handle.params.iter() {
+            let name = format!("{}.{}", handle.name, p.name);
+            let (value, default) = (p.value.to_string(), p.default.to_string());
+            lines.push(row(&name, &value, &default, &p.range, p.doc));
+        }
+    }
+    lines.join("\n")
+}
+
+fn list_tlm(handles: &Handles) -> String {
+    let row = |name: &str, value: &str, level: &str, doc: &str| {
+        format!("{name:<24} {value:<12} {level:<5} {doc}")
+    };
+    let mut lines = vec![row("NAME", "VALUE", "LOG", "DESC")];
+    for handle in handles.iter() {
+        let Some(item) = &handle.tlm else { continue };
+        for (field, value) in item.schema.decode(&item.payload).unwrap_or_default() {
+            let name = format!("{}.{}", handle.name, field.name);
+            let level = field.log.map_or("-", Severity::name);
+            lines.push(row(&name, &value.to_string(), level, field.doc));
+        }
+    }
+    lines.join("\n")
 }
 
 /// Printing.
 impl State {
-    fn record(&mut self, item: Msg, params: &ConsoleParams, names: &Names) {
-        self.handles.update(&item);
+    fn record(&mut self, item: Msg, params: &ConsoleParams, handles: &Handles) {
         // Whoever typed the line shows its answer. `console show` would also repeat its own earlier ones.
         if item.is_tlm() || item.schema == ConsoleAnswer::SCHEMA {
             return;
         }
-        if self.prints(&item, params, names) {
-            print(&item, params, names);
+        if self.prints(&item, params, handles) {
+            print(&item, params, handles);
         }
         self.history.add(item);
     }
 
-    fn prints(&self, item: &Msg, params: &ConsoleParams, names: &Names) -> bool {
+    fn prints(&self, item: &Msg, params: &ConsoleParams, handles: &Handles) -> bool {
         let wanted = match item.decode::<LogPacket>() {
             Some(line) => line.severity >= params.level,
             None => params.messages || item.is_tlm(),
         };
-        let sender = names.sender(item);
+        let sender = handles.name(item);
         wanted && !self.muted.iter().any(|name| *name == sender)
     }
 
-    fn print_tlm(&self, at: Duration, params: &ConsoleParams, names: &Names) {
-        for item in self.handles.tlm().filter(|item| self.prints(item, params, names)) {
-            print(&Msg { at, ..item.clone() }, params, names);
+    fn print_tlm(&self, at: Duration, params: &ConsoleParams, handles: &Handles) {
+        for item in handles.tlm().filter(|item| self.prints(item, params, handles)) {
+            print(&Msg { at, ..item.clone() }, params, handles);
         }
     }
 }
 
-fn print(item: &Msg, params: &ConsoleParams, names: &Names) {
-    screen::print(&text(item, names));
+fn print(item: &Msg, params: &ConsoleParams, handles: &Handles) {
+    screen::print(&text(item, handles));
     if params.wire {
         let (size, bytes) = (item.payload.len(), hex(&item.payload));
         screen::print(&format!("{:>15} {size}B {bytes}", "proto"));
     }
 }
 
-fn text(item: &Msg, names: &Names) -> String {
+fn text(item: &Msg, handles: &Handles) -> String {
     let fields = || item.schema.format(&item.payload);
     let (tag, text) = match item.decode::<LogPacket>() {
         Some(line) => (line.severity.name(), line.message),
         None if item.is_tlm() => ("TLM", fields()),
         None => {
-            let (dst, name) = (names.of(item.dst), item.schema.name);
+            let (dst, name) = (handles.name_of(item.dst), item.schema.name);
             ("MSG", format!("-> {dst} {name}  {}", fields()))
         }
     };
-    let (time, sender) = (item.at.as_secs_f64(), names.sender(item));
+    let (time, sender) = (item.at.as_secs_f64(), handles.name(item));
     format!("{time:>9.3} {tag:<5} {sender:<12} {text}")
 }
 
@@ -384,8 +377,8 @@ mod tests {
         enum NamedEvent {}
     }
 
-    /// Only gives its handle, and the names it knows.
-    struct Named(mpsc::Sender<(Handle, Names)>);
+    /// Only gives the handles it has.
+    struct Named(mpsc::Sender<Handles>);
 
     impl Component for Named {
         type Event = NamedEvent;
@@ -393,12 +386,12 @@ mod tests {
         type Tlm = ();
 
         async fn run(self, ctx: Context<Self>) {
-            self.0.send((ctx.handle(), ctx.names.clone())).unwrap();
+            self.0.send(ctx.handles.clone()).unwrap();
         }
     }
 
-    /// What a console with instances a (node 1) and b (node 2) has after `send`, and their names.
-    fn after(send: impl FnOnce(&dyn Fn(NodeId) -> Bus)) -> (State, Names) {
+    /// What a console with instances a (node 1) and b (node 2) has after `send`, and their handles.
+    fn after(send: impl FnOnce(&dyn Fn(NodeId) -> Bus)) -> (State, Handles) {
         let hub = Hub::new(Clock::os());
         for id in [1, 2] {
             hub.listen(id, &ALL_NODES, |_| true);
@@ -407,24 +400,19 @@ mod tests {
         hub.listen(ALL_NODES, &subscribe::<Msg>(), move |item| tx.send(item.clone()).is_ok());
         send(&|id| hub.bus(id));
         hub.stop();
-        let mut state = State::new(KEEP);
-        let (handles, instances) = mpsc::channel();
+        let (named, lists) = mpsc::channel();
         let mut system = System::new(Clock::os());
-        system.spawn("a", 1, Named(handles.clone()));
-        system.spawn("b", 2, Named(handles));
-        let mut names = Names::default();
-        for (handle, known) in instances {
-            // b starts last, so it knows both.
-            if handle.name == "b" {
-                names = known;
-            }
-            state.handles.add(handle);
-        }
+        system.spawn("a", 1, Named(named.clone()));
+        system.spawn("b", 2, Named(named));
+        // b starts last, so it has both.
+        let mut handles = lists.into_iter().find(|list| list.find("b").is_some()).unwrap();
         system.shutdown();
+        let mut state = State::new(KEEP);
         for item in recorded {
-            state.record(item, &ConsoleParams::default(), &names);
+            handles.update(&item);
+            state.record(item, &ConsoleParams::default(), &handles);
         }
-        (state, names)
+        (state, handles)
     }
 
     /// Drops the time column.
@@ -434,7 +422,7 @@ mod tests {
 
     #[test]
     fn shows_what_was_not_printed() {
-        let (state, names) = after(|bus| {
+        let (state, handles) = after(|bus| {
             bus(1).log(Severity::DIAG, "Step 1");
             bus(1).send(2, &Note { n: 7 });
             bus(2).log(Severity::WARN, "Step 2");
@@ -444,15 +432,15 @@ mod tests {
         let frame = "MSG   a            -> b Note  n=7";
         let step2 = "WARN  b            Step 2";
         let broadcast = "MSG   node 3       -> all Note  n=0";
-        assert_eq!(text(state.show(None, 10, &names)), [step1, frame, step2, broadcast]);
-        assert_eq!(text(state.show(None, 1, &names)), [broadcast]);
-        assert_eq!(text(state.show(Some("a"), 10, &names)), [step1, frame, broadcast]);
-        assert!(state.show(Some("nobody"), 10, &names).is_empty());
+        assert_eq!(text(state.show(None, 10, &handles)), [step1, frame, step2, broadcast]);
+        assert_eq!(text(state.show(None, 1, &handles)), [broadcast]);
+        assert_eq!(text(state.show(Some("a"), 10, &handles)), [step1, frame, broadcast]);
+        assert!(state.show(Some("nobody"), 10, &handles).is_empty());
     }
 
     #[test]
     fn prints_only_what_params_and_mute_allow() {
-        let (mut state, names) = after(|_| {});
+        let (mut state, handles) = after(|_| {});
         let line = |src, severity| {
             let packet = LogPacket { severity, ..LogPacket::default() };
             let contents = Packed { schema: LogPacket::SCHEMA, payload: packet.to_bytes() };
@@ -460,7 +448,7 @@ mod tests {
         };
         let mut params = ConsoleParams::default();
         let prints = |state: &State, params: &ConsoleParams, src, severity| {
-            state.prints(&line(src, severity), params, &names)
+            state.prints(&line(src, severity), params, &handles)
         };
         assert!(prints(&state, &params, 1, Severity::LO));
         assert!(!prints(&state, &params, 1, Severity::DIAG));
@@ -473,19 +461,19 @@ mod tests {
 
     #[test]
     fn history_is_bounded() {
-        let (state, names) = after(|bus| {
+        let (state, handles) = after(|bus| {
             for n in 0..KEEP + 5 {
                 bus(1).log(Severity::DIAG, format!("Step {n}"));
             }
         });
-        let lines = state.show(None, usize::MAX, &names);
+        let lines = state.show(None, usize::MAX, &handles);
         assert_eq!(lines.len(), KEEP);
         assert!(lines[0].ends_with("Step 5"));
     }
 
     #[test]
     fn tlm_keeps_latest_and_logs_changes_that_have_text() {
-        let (state, names) = after(|bus| {
+        let (state, handles) = after(|bus| {
             let mut a = Tlm::<TestTlm>::new(bus(1));
             let b = Tlm::<TestTlm>::new(bus(2));
             a.update(|t| t.on = true);
@@ -503,11 +491,11 @@ mod tests {
             "LO    a            Count 1, reading 1.5",
             "LO    a            Count 0, reading 1.5",
         ];
-        assert_eq!(text(state.show(None, 10, &names)), expected);
+        assert_eq!(text(state.show(None, 10, &handles)), expected);
 
-        let senders: Vec<_> = state.handles.tlm().map(|item| names.sender(item)).collect();
+        let senders: Vec<_> = handles.tlm().map(|item| handles.name(item)).collect();
         assert_eq!(senders, ["a", "b"]);
-        let Packed { schema, payload } = &state.handles.tlm().next().unwrap().contents;
+        let Packed { schema, payload } = &handles.tlm().next().unwrap().contents;
         // n is 0, so it isn't sent.
         assert_eq!(payload[..], [0x08, 1, 0x19, 0, 0, 0, 0, 0, 0, 0x04, 0x40]);
         let values = [Value::Bool(true), Value::Uint(0), Value::Float(2.5)];

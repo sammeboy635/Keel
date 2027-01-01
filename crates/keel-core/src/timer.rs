@@ -3,6 +3,7 @@
 //! Each component's `Context` keeps its own, and tells the hub when the next one is due.
 
 use std::collections::VecDeque;
+use std::mem;
 use std::time::Duration;
 
 use super::bus::Bus;
@@ -12,13 +13,11 @@ use super::sequence::{Sequence, Timetable};
 /// The least time between two warnings about the same timer, so that they don't flood the log.
 const WARN_EVERY: Duration = Duration::from_secs(10);
 
-/// One of a component's timers, created with `Context::timer`. Use it with that `Context`: `start`,
-/// `start_once`, `reset`, and `stop`.
-#[derive(Debug)]
-pub struct Timer(usize);
-
-/// Every timer and sequence of one instance.
-pub(super) struct Timers<E> {
+/// Every timer and sequence of one instance, `ctx.timers`.
+///
+/// The timers are the events listed with `every` and `after`, and run from the start. `stop` and `reset` take
+/// such an event, to say which one: `ctx.timers.stop(MyEvent::Tick)`.
+pub struct Timers<E> {
     entries: Vec<Entry<E>>,
     bus: Bus,
 }
@@ -29,6 +28,8 @@ struct Entry<E> {
     due: Option<Duration>,
     /// The latest time it was started with, and whether it repeats.
     latest: Option<(Duration, bool)>,
+    /// Whether the component stopped it. Then a new period doesn't start it again.
+    stopped: bool,
     /// Periods missed since the last warning, and when that was.
     missed: u128,
     warned: Option<Duration>,
@@ -37,80 +38,116 @@ struct Entry<E> {
 /// What the component gets when an entry is due.
 enum Gives<E> {
     /// What this makes.
-    Event(Box<dyn Fn() -> E + Send>),
+    Event(fn() -> E),
     /// The first of these, which are the rest of a timetable.
     Sequence(VecDeque<(Duration, E)>),
 }
 
 impl<E> Timers<E> {
-    pub fn new(bus: Bus) -> Self {
+    pub(super) fn new(bus: Bus) -> Self {
         Self { entries: Vec::new(), bus }
     }
 
-    pub fn add(&mut self, event: impl Fn() -> E + Send + 'static) -> Timer {
-        self.add_entry(Gives::Event(Box::new(event)))
+    /// Creates an idle timer that gives the component `event()` when it fires, and says which one it is.
+    pub(super) fn add(&mut self, event: fn() -> E) -> usize {
+        self.add_entry(Gives::Event(event))
     }
 
+    /// Creates an idle `Sequence`, which plays a `timetable!`.
     pub fn add_sequence(&mut self) -> Sequence {
         Sequence(self.add_entry(Gives::Sequence(VecDeque::new())))
     }
 
-    fn add_entry(&mut self, gives: Gives<E>) -> Timer {
-        self.entries.push(Entry { gives, due: None, latest: None, missed: 0, warned: None });
-        Timer(self.entries.len() - 1)
+    fn add_entry(&mut self, gives: Gives<E>) -> usize {
+        self.entries.push(Entry { gives, due: None, latest: None, stopped: false, missed: 0, warned: None });
+        self.entries.len() - 1
     }
 
-    pub fn start(&mut self, timer: &Timer, period: Duration) {
+    /// Fires repeatedly, first after one `period`. A zero period turns the timer off.
+    pub(super) fn start(&mut self, timer: usize, period: Duration) {
         self.set(timer, period, true);
     }
 
-    pub fn start_once(&mut self, timer: &Timer, delay: Duration) {
+    /// Fires once, after `delay`. Zero fires right away.
+    pub(super) fn start_once(&mut self, timer: usize, delay: Duration) {
         self.set(timer, delay, false);
     }
 
-    pub fn reset(&mut self, timer: &Timer) {
-        if let Some((time, repeats)) = self.entries[timer.0].latest {
+    /// Counts again from zero until `event`, which is listed with `every` or `after`. That also starts one
+    /// that was stopped, or that has fired. Nothing arrives from before this.
+    ///
+    /// Panics if `event` isn't listed with either.
+    #[track_caller]
+    pub fn reset(&mut self, event: E) {
+        let timer = self.find(event);
+        self.entries[timer].stopped = false;
+        if let Some((time, repeats)) = self.entries[timer].latest {
             self.set(timer, time, repeats);
         }
     }
 
-    pub fn stop(&mut self, timer: &Timer) {
-        self.entries[timer.0].due = None;
+    /// From now on `event`, which is listed with `every` or `after`, doesn't arrive until it's `reset`.
+    ///
+    /// Panics if `event` isn't listed with either.
+    #[track_caller]
+    pub fn stop(&mut self, event: E) {
+        let timer = self.find(event);
+        self.entries[timer].stopped = true;
+        self.entries[timer].due = None;
     }
 
-    fn set(&mut self, timer: &Timer, time: Duration, repeats: bool) {
+    /// The timer that gives this kind of event.
+    #[track_caller]
+    fn find(&self, event: E) -> usize {
+        let kind = mem::discriminant(&event);
+        let gives_it = |entry: &Entry<E>| match &entry.gives {
+            Gives::Event(make) => mem::discriminant(&make()) == kind,
+            Gives::Sequence(_) => false,
+        };
+        let found = self.entries.iter().position(gives_it);
+        found.expect("only an event listed with `every` or `after` has a timer")
+    }
+
+    fn set(&mut self, timer: usize, time: Duration, repeats: bool) {
         let now = self.bus.time.now();
-        let stops = repeats && time.is_zero();
-        let entry = &mut self.entries[timer.0];
+        let entry = &mut self.entries[timer];
+        let is_off = entry.stopped || (repeats && time.is_zero());
         entry.latest = Some((time, repeats));
-        entry.due = if stops { None } else { now.checked_add(time) };
+        entry.due = if is_off { None } else { now.checked_add(time) };
     }
 
+    /// Plays `timetable` from its beginning, in place of whatever was left of the last one. Each event
+    /// arrives when it's due, and the component handles its other events in between.
+    ///
+    /// The time between two events counts from when the first was handed over, so they're never closer
+    /// together than the timetable says. If the component is busy, the rest is late instead.
     pub fn play(&mut self, sequence: &Sequence, timetable: Timetable<E>) {
         let now = self.bus.time.now();
-        let entry = &mut self.entries[sequence.0 .0];
+        let entry = &mut self.entries[sequence.0];
         entry.due = timetable.0.front().and_then(|(at, _)| now.checked_add(*at));
         entry.gives = Gives::Sequence(timetable.0);
     }
 
+    /// Discards the events that are left. None arrive after this.
     pub fn cancel(&mut self, sequence: &Sequence) {
         self.play(sequence, Timetable(VecDeque::new()));
     }
 
+    /// Whether there are events that haven't been handed over yet.
     pub fn is_playing(&self, sequence: &Sequence) -> bool {
-        match &self.entries[sequence.0 .0].gives {
+        match &self.entries[sequence.0].gives {
             Gives::Sequence(left) => !left.is_empty(),
             Gives::Event(_) => false,
         }
     }
 
     /// When the next one is due.
-    pub fn next_due(&self) -> Option<Duration> {
+    pub(super) fn next_due(&self) -> Option<Duration> {
         self.entries.iter().filter_map(|entry| entry.due).min()
     }
 
     /// The event of the one that has been due the longest, if any is.
-    pub fn take_due(&mut self) -> Option<E> {
+    pub(super) fn take_due(&mut self) -> Option<E> {
         let now = self.bus.time.now();
         let is_due = |entry: &&mut Entry<E>| entry.due.is_some_and(|due| due <= now);
         let entry = self.entries.iter_mut().filter(is_due).min_by_key(|entry| entry.due)?;
@@ -179,40 +216,54 @@ mod tests {
         assert_eq!(next_due(t0, 10 * MS, t0 + 47 * MS), Some(t0 + 50 * MS));
     }
 
+    #[derive(Debug, PartialEq)]
+    enum Fired {
+        Fast,
+        Slow,
+        Once,
+        Idle,
+        Stopped,
+    }
+
     #[test]
     fn independent_timers_share_one_inbox() {
         let clock = Clock::os();
         let hub = Hub::new(clock);
         let mut timers = Timers::new(hub.bus(1));
-        let [fast, slow, once, idle, stopped] =
-            ["fast", "slow", "once", "idle", "stopped"].map(|name| timers.add(move || name));
+        let fast = timers.add(|| Fired::Fast);
+        let slow = timers.add(|| Fired::Slow);
+        let once = timers.add(|| Fired::Once);
+        let idle = timers.add(|| Fired::Idle);
+        let stopped = timers.add(|| Fired::Stopped);
 
-        timers.start(&fast, 20 * MS);
-        timers.start(&slow, 90 * MS);
-        timers.start_once(&once, 30 * MS);
-        timers.start(&idle, Duration::ZERO);
-        timers.reset(&idle);
-        timers.start_once(&idle, Duration::MAX);
-        timers.start(&stopped, 20 * MS);
-        timers.stop(&stopped);
+        timers.start(fast, 20 * MS);
+        timers.start(slow, 90 * MS);
+        timers.start_once(once, 30 * MS);
+        timers.start(idle, Duration::ZERO);
+        timers.reset(Fired::Idle);
+        timers.start_once(idle, Duration::MAX);
+        timers.start(stopped, 20 * MS);
+        timers.stop(Fired::Stopped);
+        // As when its param changes.
+        timers.start(stopped, 10 * MS);
 
         let end = clock.now() + 200 * MS;
         let mut fired = Vec::new();
         while clock.now() < end {
             match timers.take_due() {
-                Some(name) => fired.push(name),
+                Some(event) => fired.push(event),
                 None => std::thread::sleep(MS),
             }
         }
 
-        let count = |name| fired.iter().filter(|f| **f == name).count();
+        let count = |event| fired.iter().filter(|f| **f == event).count();
         // Upper bounds are loose because a busy machine can oversleep.
-        assert!(count("fast") >= 5, "{fired:?}");
+        assert!(count(Fired::Fast) >= 5, "{fired:?}");
         assert!(
-            count("slow") >= 2 && count("slow") < count("fast"),
+            count(Fired::Slow) >= 2 && count(Fired::Slow) < count(Fired::Fast),
             "{fired:?}"
         );
-        assert_eq!(count("once"), 1);
-        assert_eq!(count("idle") + count("stopped"), 0, "{fired:?}");
+        assert_eq!(count(Fired::Once), 1);
+        assert_eq!(count(Fired::Idle) + count(Fired::Stopped), 0, "{fired:?}");
     }
 }

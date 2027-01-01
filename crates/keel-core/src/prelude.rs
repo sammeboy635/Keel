@@ -11,7 +11,6 @@ pub use super::handle::Handle;
 pub use super::handles::Handles;
 pub use super::sequence::{Sequence, Timetable};
 pub use super::system::{Component, System};
-pub use super::timer::Timer;
 
 // What a component does with its `ctx`.
 pub use super::bus::send;

@@ -4,7 +4,6 @@ use std::io::{self, BufWriter};
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use keel_core::names::Names;
 use keel_core::prelude::*;
 use keel_support::mcap::McapWriter;
 
@@ -106,7 +105,7 @@ impl Component for Recorder {
                     Ok(())
                 }
                 RecorderEvent::Recorded(item) => {
-                    let result = recording.as_mut().map_or(Ok(()), |r| r.write(&item, &ctx.names));
+                    let result = recording.as_mut().map_or(Ok(()), |r| r.write(&item, &ctx.handles));
                     if let Some(held) = &mut held {
                         held.push(item.clone());
                     }
@@ -138,7 +137,7 @@ impl Component for Recorder {
 impl Recorder {
     /// Starts a new file with `first` in it; `None` if that failed.
     fn open(&self, ctx: &Context<Self>, first: &[Msg]) -> Option<Recording> {
-        match Recording::start(&self.dir, ctx.now(), first, &ctx.names) {
+        match Recording::start(&self.dir, ctx.now(), first, &ctx.handles) {
             Ok(new) => {
                 log!(ctx, HI, "Recording to {}", new.path.display());
                 Some(new)
@@ -181,7 +180,7 @@ struct Recording {
 }
 
 impl Recording {
-    fn start(dir: &PathBuf, now: Duration, first: &[Msg], names: &Names) -> io::Result<Self> {
+    fn start(dir: &PathBuf, now: Duration, first: &[Msg], handles: &Handles) -> io::Result<Self> {
         let unix = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
         fs::create_dir_all(dir)?;
         let path = dir.join(format!("{}.mcap", unix.as_millis()));
@@ -193,15 +192,15 @@ impl Recording {
             records: 0,
         };
         for item in first {
-            new.write(item, names)?;
+            new.write(item, handles)?;
         }
         Ok(new)
     }
 
-    fn write(&mut self, item: &Msg, names: &Names) -> io::Result<()> {
+    fn write(&mut self, item: &Msg, handles: &Handles) -> io::Result<()> {
         self.records += 1;
         self.mcap.write(
-            &item.topic(&names.sender(item)),
+            &item.topic(&handles.name(item)),
             &format!("{PACKAGE}.{}", item.schema.name),
             || item.schema.descriptor_set(PACKAGE),
             (self.epoch + item.at).as_nanos() as u64,

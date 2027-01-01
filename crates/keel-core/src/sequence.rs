@@ -3,7 +3,6 @@
 use std::collections::{vec_deque, VecDeque};
 use std::time::Duration;
 
-use super::timer::Timer;
 
 /// Events and when each is due, counted from the start. Declare it with `timetable!`, or build it
 /// with `new` if the times or the number of events aren't fixed.
@@ -47,7 +46,7 @@ macro_rules! timetable {
 
 pub use timetable;
 
-/// Plays timetables, one at a time. Created with `Context::sequence`; use it with that `Context`:
-/// `play`, `cancel`, and `is_playing`.
+/// Plays timetables, one at a time. From `ctx.timers.add_sequence`; use it with the same
+/// `ctx.timers`: `play`, `cancel`, and `is_playing`.
 #[derive(Debug)]
-pub struct Sequence(pub(super) Timer);
+pub struct Sequence(pub(super) usize);

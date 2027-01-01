@@ -19,8 +19,6 @@ events! {
     enum BenchEvent {
         Ping(PingMsg) from bus,
         Pong(PongMsg) from bus,
-        /// The number of the timer that fired.
-        Tick(usize),
     }
 }
 
@@ -40,15 +38,26 @@ fn perf() {
     reporting();
 }
 
-/// Runs `timers` 10 ms timers for a second and measures how late each event is handled.
-fn timer_lateness(name: &str, timers: usize) {
-    const PERIOD: Duration = Duration::from_millis(10);
-    const TICKS: usize = 100;
+/// How often each timer fires, and how many times.
+const PERIOD: Duration = Duration::from_millis(10);
+const TICKS: usize = 100;
 
-    let mut system = quiet_system(Clock::os());
+/// Runs `timers` components with a 10 ms timer each for a second, and measures how late each event is
+/// handled.
+fn timer_lateness(name: &str, timers: usize) {
+    let clock = Clock::os();
+    let mut system = quiet_system(clock);
     let (result, rx) = mpsc::channel();
-    system.spawn("ticker", 1, Ticker { period: PERIOD, timers, ticks: timers * TICKS, result });
-    let (late, missed) = rx.recv_timeout(TIMEOUT).expect("timers stopped firing");
+    for id in 1..=timers as NodeId {
+        let ticker: &'static str = format!("ticker_{id}").leak();
+        system.spawn(ticker, id, Ticker { due: clock.now() + PERIOD, result: result.clone() });
+    }
+    let (mut late, mut missed) = (Vec::new(), 0);
+    for _ in 0..timers {
+        let (its_late, its_missed) = rx.recv_timeout(TIMEOUT).expect("timers stopped firing");
+        late.extend(its_late);
+        missed += its_missed;
+    }
     system.shutdown();
 
     let median = report(name, late);
@@ -59,42 +68,36 @@ fn timer_lateness(name: &str, timers: usize) {
     assert!(missed <= timers * TICKS / 10, "{name}: missed {missed} periods");
 }
 
+events! {
+    enum TickerEvent {
+        Tick every PERIOD,
+    }
+}
+
 struct Ticker {
-    period: Duration,
-    timers: usize,
-    /// Events to wait for, over all timers.
-    ticks: usize,
+    /// When its next event is due.
+    due: Duration,
     /// How late each event was, and how many periods had no event.
     result: Sender<(Vec<Duration>, usize)>,
 }
 
 impl Component for Ticker {
-    type Event = BenchEvent;
+    type Event = TickerEvent;
     type Params = ();
     type Tlm = ();
 
     async fn run(self, mut ctx: Context<Self>) {
-        let period = self.period.as_micros();
+        let period = PERIOD.as_micros();
+        let mut due = self.due;
         let mut missed = 0;
-        // Each timer, and when its next event is due.
-        let mut timers: Vec<_> = (0..self.timers)
-            .map(|n| {
-                let timer = ctx.timer(move || BenchEvent::Tick(n));
-                let due = ctx.now() + self.period;
-                ctx.start(&timer, self.period);
-                (timer, due)
-            })
-            .collect();
-        let mut late = Vec::with_capacity(self.ticks);
+        let mut late = Vec::with_capacity(TICKS);
 
-        while let Some(event) = ctx.next().await {
-            let BenchEvent::Tick(n) = event else { continue };
-            let (_, due) = &mut timers[n];
-            let us = ctx.now().saturating_sub(*due).as_micros();
+        while let Some(TickerEvent::Tick) = ctx.next().await {
+            let us = ctx.now().saturating_sub(due).as_micros();
             late.push(Duration::from_micros((us % period) as u64));
             missed += (us / period) as usize;
-            *due = *due + self.period * (us / period + 1) as u32;
-            if late.len() == self.ticks {
+            due += PERIOD * (us / period + 1) as u32;
+            if late.len() == TICKS {
                 let _ = self.result.send((late, missed));
                 return;
             }

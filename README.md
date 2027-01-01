@@ -151,7 +151,7 @@ What a component lists in `events!` decides what it's sent:
 | `Line(Msg<LogPacket>) from all` | any component sends that message, to anyone (any name) |
 | `Imu(Msg<IimTlm>) from all` | telemetry of that type changes, in any component (any name) |
 | `Recorded(Msg) from all` | any component sends anything (any name) |
-| `Instance(Handle)` | another instance exists, once for each. |
+| `Started(InstanceStarted) from bus` | another instance starts (any name). Those from before are in `ctx.handles` |
 | `Tick every 1 s` | that much time has passed, again and again (any name) |
 | `Begin after 250 ms` | that much time has passed since it started, once (any name) |
 | any other name | the component's own timers, sources, and threads send it |
@@ -177,38 +177,40 @@ A feature is an ordinary component. What it lists in `events!` decides what it c
 | `Recorded(Msg) from Recorder.record` | what `main` picks: `subscribe::<Msg>()` is everything any component sends | [recorder](crates/components/recorder/src/recorder.rs) |
 | `Recorded(Msg) from all` | everything any component sends | [console](crates/components/console/src/console.rs), [web](examples/demo/src/web.rs) |
 | `Changed(Msg<ParamChange>) from all` | every param change, in any component | [saver](crates/components/saver/src/saver.rs) |
-| `Instance(Handle)` | a handle to every other instance | [health](crates/components/health/src/health.rs), [saver](crates/components/saver/src/saver.rs), [console](crates/components/console/src/console.rs), [web](examples/demo/src/web.rs) |
+| `Started(InstanceStarted) from bus` | the ID of each instance that starts later | [saver](crates/components/saver/src/saver.rs) |
 
-`handle.command(&ctx.bus, &["send", "5"])` sends the instance a command, as if typed, and `handle.commands` lists them. `handle.set_param(&ctx.bus, "interval_ms", Some("5"))` sets a param, or resets it with `None`. Both check what they're given first, and fail if it's wrong. What they send is an ordinary message to its ID, so if the instance has stopped, the log says so. `handle.params` has its params as they started, and a `ParamChange` arrives when one is set. A component that starts later catches up with `send!(ctx, ALL_NODES, ParamAsk {})`. The hub sends everyone `InstanceStuck`, `InstanceRecovered` and `InstanceStopped`. None of these wait, so a hung component can't hang the feature too. The components being reached need no code for any of this.
+To reach the others, every component has `ctx.handles`: a `Handle` for each instance, such as `ctx.handles.find("pinger")`.
 
-[`Handles`](crates/keel-core/src/handles.rs) keeps every instance's handle up to date for such a feature: its params, its latest telemetry, and whether it's running.
+`handle.command(&ctx.bus, &["send", "5"])` sends the instance a command, as if typed, and `handle.commands` lists them. `handle.set_param(&ctx.bus, "interval_ms", Some("5"))` sets a param, or resets it with `None`. Both check what they're given first, and fail if it's wrong. What they send is an ordinary message to its ID, so if the instance has stopped, the log says so. `handle.params` has its params, and a `ParamChange` arrives when one is set. A component that starts later catches up with `send!(ctx, ALL_NODES, ParamAsk {})`. Everyone is sent an `InstanceStarted` for each new instance, and the hub sends `InstanceStuck`, `InstanceRecovered` and `InstanceStopped`. None of these wait, so a hung component can't hang the feature too. The components being reached need no code for any of this.
+
+[`ctx.handles`](crates/keel-core/src/handles.rs) says how each instance started. A feature that needs to know how they are now lists `Recorded(Msg) from all`, and passes each one to `ctx.handles.update(&message)`. Then every handle has its instance's params, its latest telemetry in `handle.tlm`, and whether it's `running`.
 
 ## Timers and sequences
 
 For something that happens as long as the component runs, list it in `events!` with how often: `Tick every 1 s`. The time can also be a `Duration`, a field of the component (`Tick every MyComponent.period`), or a param, as in the counter above. Then it changes when the param does. For something that happens once, shortly after it starts: `Begin after 250 ms`.
 
-**Prefer this style.** Then `events!` shows everything that wakes the component, and no branch can forget to start a timer. Often a timer that seems to need different waits doesn't: [`Serial`](crates/components/stream/src/serial.rs) lists `Check every 1 s`, and each time looks whether there's something to do. If you think a component can't be written this way, bring it up and say why before using `ctx.timer`.
+**Prefer this style.** Then `events!` shows everything that wakes the component, and no branch can forget to start a timer. Often a timer that seems to need different waits doesn't: [`Serial`](crates/components/stream/src/serial.rs) lists `Check every 1 s`, and each time looks whether there's something to do.
 
-One reason is a timer that starts on a command or an answer, or whose wait the code works out each time. To start and stop it yourself, `let timer = ctx.timer(|| MyEvent::Tick)` makes a timer that gives the component one of its own events. `ctx.start(&timer, period)` repeats, `ctx.start_once(&timer, delay)` doesn't, `ctx.reset(&timer)` counts again from zero, and `ctx.stop(&timer)` stops it.
+To stop such an event, say which one: `ctx.timers.stop(MyEvent::Tick)`. `ctx.timers.reset(MyEvent::Tick)` counts again from zero, also if it was stopped or has already arrived. The [pinger](examples/ping-pong/src/pinger.rs) does this to start and stop on command. To notice when something goes quiet, list `Silent after 5 s`, and `reset` it each time something arrives.
 
-For several events in a row, play a `timetable!` with `ctx.sequence()`:
+For several events in a row, play a `timetable!` with `ctx.timers.add_sequence()`:
 
 ```rust
-let demo = ctx.sequence();
-ctx.play(&demo, timetable! {
+let demo = ctx.timers.add_sequence();
+ctx.timers.play(&demo, timetable! {
     0 ms => MyEvent::Open,
     500 ms => MyEvent::Measure,
     2 s => MyEvent::Close,
 });
 ```
 
-Each arrives at its time, and the component handles other events in between. After `ctx.cancel(&demo)`, or `ctx.play` with another timetable, nothing more arrives from before. The [IMU](examples/demo/src/iim.rs) sets itself up this way.
+Each arrives at its time, and the component handles other events in between. After `ctx.timers.cancel(&demo)`, or `ctx.timers.play` with another timetable, nothing more arrives from before. The [IMU](examples/demo/src/iim.rs) sets itself up this way.
 
 ## Devices
 
 For a device on a serial port, spawn a [`Serial`](crates/components/stream/src/serial.rs) for it, or a [`Udp`](crates/components/stream/src/udp.rs) if it's on the network: that opens the port, and trades bytes with your component as `StreamBytes`. For anything else, the component owns the device and turns its data into messages. How it reads depends on the device:
 
-- **It answers when asked** (most I2C and SPI sensors): read it on a `ctx.timer` event.
+- **It answers when asked** (most I2C and SPI sensors): read it on an event listed with `every`.
 - **It sends when it wants** (serial, UDP): `ctx.source(move || read(&mut port).map(MyEvent::Received), MyEvent::Stopped)`. The closure can wait, because it runs on its own thread. An error is logged, ends it, and sends `Stopped`. Dropping the `Source` it returns ends it too.
 
 The demo's [GNSS receiver](examples/demo/src/septentrio.rs) and [IMU](examples/demo/src/iim.rs) each use a `Serial`, which is itself an example of the second kind.
@@ -247,7 +249,7 @@ Both work without a simulation too, but then nothing says when the command is do
 
 ## Clock and timer limits
 
-- **Lateness doesn't build up with `start`,** but it does if you use `start_once` again each time. Periods missed entirely are skipped, not sent in a burst, and a warning in the log says how many. So measure time with `ctx.now()` rather than by counting events.
+- **Lateness doesn't build up with `every`,** but it does if you `reset` an `after` each time. Periods missed entirely are skipped, not sent in a burst, and a warning in the log says how many. So measure time with `ctx.now()` rather than by counting events.
 - **A timer event waits until the component is free.** Then it goes ahead of what's in the inbox, but never twice in a row while something else is waiting. Work that needs microsecond timing belongs in an interrupt handler or driver.
 - **Timers are as late as the OS wakes the thread.** macOS wakes longer sleeps later: about 2 ms late for a 10 ms timer, up to 5 ms for a 50 ms sleep. Measure your own target with the demo's [performance test](examples/demo#build-and-test).
 

@@ -7,7 +7,6 @@ use std::time::Duration;
 
 use keel_console::{ConsoleAnswer, Typed, Typist, BUILT_IN};
 use keel_core::commands::CommandMeta;
-use keel_core::names::Names;
 use keel_core::params::ParamAsk;
 use keel_core::prelude::*;
 use keel_support::history::History;
@@ -36,7 +35,6 @@ commands! {
 events! {
     pub enum WebEvent {
         Cmd(WebCmd) to self,
-        Instance(Handle),
         Recorded(Msg) from all,
         /// Someone typed a line for the console on the page.
         Typed(Typed),
@@ -81,21 +79,19 @@ impl Component for Web {
 
         let mut typist = Typist::new(self.console);
         let mut feed = Feed::new();
-        feed.add_instance(ctx.handle());
         send!(ctx, ALL_NODES, ParamAsk {});
         let mut viewers: Vec<SyncSender<String>> = Vec::new();
 
         while let Some(event) = ctx.next().await {
             match event {
                 WebEvent::Cmd(WebCmd::Address) => log!(ctx, HI, "{address}"),
-                WebEvent::Instance(handle) => feed.add_instance(handle),
-                WebEvent::Recorded(item) => feed.add(item),
+                WebEvent::Recorded(item) => feed.add(item, &mut ctx.handles),
                 WebEvent::Typed(typed) => typist.send(typed, &ctx.bus),
                 WebEvent::Answered(answer) => typist.answered(answer),
                 WebEvent::Viewer(viewer) => {
                     // The others get what's new first, so that this one doesn't get it twice.
-                    feed.send_news(&mut viewers, &ctx.names);
-                    if viewer.try_send(feed.update(true, &ctx.names)).is_ok() {
+                    feed.send_news(&mut viewers, &ctx.handles);
+                    if viewer.try_send(feed.update(true, &ctx.handles)).is_ok() {
                         viewers.push(viewer);
                     }
                 }
@@ -106,7 +102,7 @@ impl Component for Web {
                         // An error only means that the browser went away.
                         thread::spawn(move || serve(&stream, port, self.pages, &web));
                     }
-                    feed.send_news(&mut viewers, &ctx.names);
+                    feed.send_news(&mut viewers, &ctx.handles);
                     tlm!(ctx, viewers = viewers.len() as u32);
                 }
             }
@@ -151,7 +147,6 @@ fn serve(
 
 /// What the browsers show.
 struct Feed {
-    handles: Handles,
     /// The names of those that are new or had a param set, since the browsers were last sent anything.
     changed: Vec<&'static str>,
     /// The names of those with new telemetry since then.
@@ -164,7 +159,6 @@ struct Feed {
 impl Feed {
     fn new() -> Self {
         Self {
-            handles: Handles::default(),
             changed: Vec::new(),
             new_tlm: Vec::new(),
             log: History::new(KEEP),
@@ -172,13 +166,8 @@ impl Feed {
         }
     }
 
-    fn add_instance(&mut self, handle: Handle) {
-        self.changed.push(handle.name);
-        self.handles.add(handle);
-    }
-
-    fn add(&mut self, item: Msg) {
-        if let Some(handle) = self.handles.update(&item) {
+    fn add(&mut self, item: Msg, handles: &mut Handles) {
+        if let Some(handle) = handles.update(&item) {
             let names = if item.is_tlm() { &mut self.new_tlm } else { &mut self.changed };
             if !names.contains(&handle.name) {
                 names.push(handle.name);
@@ -192,12 +181,12 @@ impl Feed {
 
     /// Sends what was added since the last call, if anything. Drops viewers that are gone or
     /// too far behind.
-    fn send_news(&mut self, viewers: &mut Vec<SyncSender<String>>, names: &Names) {
+    fn send_news(&mut self, viewers: &mut Vec<SyncSender<String>>, handles: &Handles) {
         let log_is_sent = self.log_sent == self.log.added();
         if log_is_sent && self.changed.is_empty() && self.new_tlm.is_empty() {
             return;
         }
-        let update = self.update(false, names);
+        let update = self.update(false, handles);
         viewers.retain(|viewer| viewer.try_send(update.clone()).is_ok());
         self.changed.clear();
         self.new_tlm.clear();
@@ -207,15 +196,15 @@ impl Feed {
     /// Everything or only what's new, as JSON. `built_in` lists the console's own commands.
     /// If it's there, the page starts over with this update. `skipped` is how many log lines
     /// came too fast to send.
-    fn update(&self, all: bool, names: &Names) -> String {
-        let instances = self.handles.iter().filter(|handle| all || self.changed.contains(&handle.name));
+    fn update(&self, all: bool, handles: &Handles) -> String {
+        let instances = handles.iter().filter(|handle| all || self.changed.contains(&handle.name));
         let instances = list(instances.map(instance_json));
-        let with_news = self.handles.iter().filter(|handle| all || self.new_tlm.contains(&handle.name));
+        let with_news = handles.iter().filter(|handle| all || self.new_tlm.contains(&handle.name));
         let tlm = list(with_news.filter_map(|handle| tlm_json(handle.name, handle.tlm.as_deref()?)));
         let first = if all { 0 } else { self.log_sent };
         let kept = self.log.since(first).count() as u64;
         let skipped = if all { 0 } else { self.log.added() - first - kept };
-        let log = list(self.log.since(first).map(|item| line_json(item, names)));
+        let log = list(self.log.since(first).map(|item| line_json(item, handles)));
         let built_in = match all {
             true => list(BUILT_IN.iter().map(|(usage, _)| quote(usage))),
             false => "null".to_string(),
@@ -227,17 +216,17 @@ impl Feed {
 }
 
 /// Bus messages have the severity `MSG`.
-fn line_json(item: &Msg, names: &Names) -> String {
+fn line_json(item: &Msg, handles: &Handles) -> String {
     let (severity, text) = match item.decode::<LogPacket>() {
         Some(line) => (line.severity.name(), line.message),
         None => {
-            let (to, name) = (names.of(item.dst), item.schema.name);
+            let (to, name) = (handles.name_of(item.dst), item.schema.name);
             let fields = item.schema.format(&item.payload);
             ("MSG", format!("-> {to} {name}  {fields}"))
         }
     };
     let (name, at, severity, text) =
-        (quote(&names.sender(item)), item.at.as_micros(), quote(severity), quote(&text));
+        (quote(&handles.name(item)), item.at.as_micros(), quote(severity), quote(&text));
     format!(r#"{{"name":{name},"at_us":{at},"severity":{severity},"text":{text}}}"#)
 }
 
@@ -313,7 +302,7 @@ mod tests {
             dst: ALL_NODES,
             contents: Packed { schema: LogPacket::SCHEMA, payload: Vec::new() },
         };
-        let line = line_json(&item, &Names::default());
+        let line = line_json(&item, &Handles::default());
         assert!(line.contains(r#""at_us":1500000,"#), "{line}");
         let tlm = tlm_json("a", &item).unwrap();
         assert!(tlm.contains(r#""at_us":1500000,"#), "{tlm}");

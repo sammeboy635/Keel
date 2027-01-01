@@ -18,7 +18,7 @@ pub struct Msg<T = Packed> {
     /// When it was sent: the time since the system's clock read zero. With an `origin`, it's the other
     /// program's clock.
     pub at: Duration,
-    /// Who sent it, for replying. `ALL_NODES` if that's keel itself, or `main`. `Handles` has their names.
+    /// Who sent it, for replying. `ALL_NODES` if that's keel itself, or `main`. `ctx.name` gives its name.
     pub src: NodeId,
     /// For a log line or telemetry from another program, whose it is there. Then `src` is the link that it
     /// came through.

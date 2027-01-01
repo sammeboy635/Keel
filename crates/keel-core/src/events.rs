@@ -5,7 +5,6 @@ use std::marker::PhantomData;
 
 use super::bus::{is_keels, is_tlm, Audience, NodeId, Subscription};
 use super::commands::CommandMeta;
-use super::handle::Handle;
 use super::messages::{Contents, Msg, Received};
 use super::when::When;
 
@@ -20,7 +19,6 @@ pub trait Events: Sized + Send + 'static {
 pub struct Subscriptions<E> {
     pub(crate) timed: Vec<(When, fn() -> E)>,
     pub(crate) heard: Vec<Heard<E>>,
-    pub(crate) instance: Option<fn(Handle) -> E>,
     /// The commands that it can be sent.
     pub(crate) commands: Vec<CommandMeta>,
 }
@@ -72,7 +70,6 @@ impl<E: Events> Subscriptions<E> {
         let mut subscriptions = Self {
             timed: Vec::new(),
             heard: Vec::new(),
-            instance: None,
             commands: Vec::new(),
         };
         E::subscribe(&mut subscriptions);
@@ -121,11 +118,6 @@ impl<E: Events> Subscriptions<E> {
         let nodes = move |_: &dyn Any| Some(vec![Subscription::new::<R>(to)]);
         self.heard.push(Heard { nodes: Box::new(nodes), event: reader(event) });
     }
-
-    /// For `Instance`.
-    pub fn instance(&mut self, event: fn(Handle) -> E) {
-        self.instance = Some(event);
-    }
 }
 
 fn reader<R: Received, E: 'static>(event: fn(R) -> E) -> Reader<E> {
@@ -148,11 +140,9 @@ pub trait HoldsOther {
 
 impl<T> HoldsOther for Own<T> {}
 
-/// Declare what a component reacts to. Listing one of these is what makes it arrive:
+/// Declare what a component reacts to. Listing something here is what makes it arrive:
 ///
 /// - `Cmd(MyCmd) to self`: one of its commands, declared with `commands!`.
-/// - `Instance(Handle)`: every other instance, once each, including ones started later. For
-///   features that work on all of them, such as health.
 ///
 /// Any other variant is the component's own. It can't hold commands, so forgetting `to self` doesn't
 /// compile. With `every`, it arrives that often for as long as
@@ -176,7 +166,8 @@ impl<T> HoldsOther for Own<T> {}
 /// With `from bus`, it arrives with each message of that type: `Ping(Msg<PingMsg>) from bus`. Then
 /// `ping.count` is one of its fields and `ping.src` is the ID of who sent it, for an answer: see
 /// [`Msg`](crate::messages::Msg). `Changed(Msg<ParamChange>) from bus` arrives whenever a
-/// param of another component is set, because that's sent to everyone.
+/// param of another component is set, because that's sent to everyone. So is
+/// `Started(InstanceStarted) from bus`, for each instance that starts later. `ctx.handles` has them all.
 ///
 /// That includes messages sent to everyone. With `to self`, only those sent to this component's own ID
 /// arrive: `Received(Msg<StreamBytes>) to self`.
@@ -209,11 +200,10 @@ impl<T> HoldsOther for Own<T> {}
 ///   downlinks. Don't log or update telemetry for each one: that arrives here too, so it
 ///   would never end.
 ///
-/// For a timer that the component itself starts and stops, list just `Tick` and use
-/// `ctx.timer(|| MyEvent::Tick)`.
+/// To stop an event listed with `every` or `after`, there's `ctx.timers.stop(MyEvent::Tick)`. With
+/// `ctx.timers.reset(MyEvent::Tick)` it counts again from zero, also if it was stopped or has arrived.
 #[macro_export]
 macro_rules! events {
-    (@subscribe $to:ident [Instance $ty:ty]) => { $to.instance(Self::Instance); };
     // The component's own.
     (@subscribe $to:ident [$variant:ident]) => {};
     (@subscribe $to:ident [$variant:ident $ty:ty]) => {

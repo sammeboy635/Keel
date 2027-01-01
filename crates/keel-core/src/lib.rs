@@ -123,7 +123,6 @@ pub mod handle;
 pub mod handles;
 pub mod hub;
 pub mod messages;
-pub mod names;
 pub mod params;
 pub mod prelude;
 pub mod proto_wire;

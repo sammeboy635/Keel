@@ -1,9 +1,9 @@
+use std::collections::BTreeMap;
 use keel_core::hub::{InstanceRecovered, InstanceStopped, InstanceStuck};
 use keel_core::prelude::*;
 
 telemetry! {
     pub struct HealthTlm {
-        watched: u32 => "Instances being checked",
         failing: u32 => "Instances that aren't answering or have stopped",
     }
 }
@@ -17,7 +17,6 @@ commands! {
 events! {
     pub enum HealthEvent {
         Cmd(HealthCmd) to self,
-        Instance(Handle),
         Stuck(InstanceStuck) from bus,
         Recovered(InstanceRecovered) from bus,
         Stopped(InstanceStopped) from bus,
@@ -28,16 +27,10 @@ events! {
 /// everyone. Spawn this first, or it doesn't hear about those that stop before.
 pub struct Health;
 
-#[derive(Clone, Copy, PartialEq)]
-enum Status {
-    Answering,
+#[derive(Clone, Copy)]
+enum Problem {
     NotAnswering,
     Stopped,
-}
-
-struct Watched {
-    handle: Handle,
-    status: Status,
 }
 
 impl Component for Health {
@@ -46,57 +39,39 @@ impl Component for Health {
     type Tlm = HealthTlm;
 
     async fn run(self, mut ctx: Context<Self>) {
-        let mut watched: Vec<Watched> = Vec::new();
+        // Only the instances that have one.
+        let mut problems: BTreeMap<NodeId, Problem> = BTreeMap::new();
 
         while let Some(event) = ctx.next().await {
             match event {
-                HealthEvent::Instance(handle) => {
-                    watched.push(Watched { handle, status: Status::Answering });
-                    tlm!(ctx, watched += 1);
-                }
                 HealthEvent::Stuck(InstanceStuck { id }) => {
-                    changed(&mut watched, id, Status::NotAnswering, &mut ctx);
+                    problems.insert(id, Problem::NotAnswering);
+                    log_status(&ctx, id, Some(Problem::NotAnswering));
                 }
                 HealthEvent::Recovered(InstanceRecovered { id }) => {
-                    changed(&mut watched, id, Status::Answering, &mut ctx);
+                    problems.remove(&id);
+                    log_status(&ctx, id, None);
                 }
                 HealthEvent::Stopped(InstanceStopped { id }) => {
-                    changed(&mut watched, id, Status::Stopped, &mut ctx);
+                    problems.insert(id, Problem::Stopped);
+                    log_status(&ctx, id, Some(Problem::Stopped));
                 }
                 HealthEvent::Cmd(HealthCmd::Status) => {
-                    for w in &watched {
-                        ctx.bus.log(w.severity(), w.text());
+                    for handle in ctx.handles.iter() {
+                        log_status(&ctx, handle.id, problems.get(&handle.id).copied());
                     }
                 }
             }
+            tlm!(ctx, failing = problems.len() as u32);
         }
     }
 }
 
-/// Notes and logs an instance's new status.
-fn changed(watched: &mut [Watched], id: NodeId, status: Status, ctx: &mut Context<Health>) {
-    if let Some(w) = watched.iter_mut().find(|w| w.handle.id == id) {
-        w.status = status;
-        ctx.bus.log(w.severity(), w.text());
-    }
-    let failing = watched.iter().filter(|w| w.status != Status::Answering).count();
-    tlm!(ctx, failing = failing as u32);
-}
-
-impl Watched {
-    fn severity(&self) -> Severity {
-        match self.status {
-            Status::Answering => Severity::HI,
-            Status::NotAnswering | Status::Stopped => Severity::WARN,
-        }
-    }
-
-    fn text(&self) -> String {
-        let status = match self.status {
-            Status::Answering => "is answering",
-            Status::NotAnswering => "isn't answering",
-            Status::Stopped => "has stopped",
-        };
-        format!("{} {status}", self.handle.name)
+fn log_status(ctx: &Context<Health>, id: NodeId, problem: Option<Problem>) {
+    let name = ctx.handles.name_of(id);
+    match problem {
+        None => log!(ctx, HI, "{name} is answering"),
+        Some(Problem::NotAnswering) => log!(ctx, WARN, "{name} isn't answering"),
+        Some(Problem::Stopped) => log!(ctx, WARN, "{name} has stopped"),
     }
 }

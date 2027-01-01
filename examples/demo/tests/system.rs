@@ -3,6 +3,7 @@
 use std::sync::mpsc::{self, Sender};
 use std::time::Duration;
 
+use keel_core::hub::InstanceStarted;
 use keel_core::prelude::*;
 use keel_ping_pong::pinger::{Pinger, PingerParams};
 use keel_ping_pong::ponger::Ponger;
@@ -49,7 +50,7 @@ fn the_console_controls_itself_and_stops_the_program() {
 
 events! {
     enum TunerEvent {
-        Instance(Handle),
+        Started(InstanceStarted) from bus,
     }
 }
 
@@ -63,7 +64,8 @@ impl Component for Tuner {
 
     async fn run(self, mut ctx: Context<Self>) {
         while let Some(event) = ctx.next().await {
-            let TunerEvent::Instance(instance) = event;
+            let TunerEvent::Started(InstanceStarted { id }) = event;
+            let Some(instance) = ctx.handles.get(id) else { continue };
             let _ = instance.set_param(&ctx.bus, "interval_ms", Some("5"));
             let _ = instance.set_param(&ctx.bus, "max_pings", Some("7"));
         }

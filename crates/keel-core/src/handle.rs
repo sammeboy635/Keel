@@ -12,13 +12,12 @@ use super::schema::Value;
 /// Checks a param's name and new value, or its reset, and gives the value it would have.
 type Check = dyn Fn(&str, Option<&str>) -> Result<Value, Rejected> + Send + Sync;
 
-/// Reaches one instance, whatever its type. A component that lists `Instance(Handle)` in
-/// `events!` gets one for every other instance.
+/// Reaches one instance, whatever its type. `ctx.handles` has one for each.
 ///
 /// Copies share its commands and params, so they're small.
 ///
-/// It says how the instance was when it started. Whoever keeps it can bring it up to date, with
-/// `param_changed` for each `ParamChange`, and by setting `tlm` and `running` from what the instance sends.
+/// It says how the instance was when it started, until a component brings its `ctx.handles` up to date with
+/// `update`.
 #[derive(Clone)]
 pub struct Handle {
     /// The instance's name.
@@ -27,10 +26,10 @@ pub struct Handle {
     pub id: NodeId,
     /// What it can be told to do.
     pub commands: Arc<[CommandMeta]>,
-    /// Its params, with the values they started with. It sends a `ParamChange` when one is set.
+    /// Its params. It sends a `ParamChange` when one is set.
     pub params: Arc<[ParamInfo]>,
-    /// Its latest telemetry. `None` until whoever keeps this has heard some. In a box, because most copies
-    /// of a handle never have any.
+    /// Its latest telemetry. `None` until `update` has been given some. In a box, because most copies of a
+    /// handle never have any.
     pub tlm: Option<Box<Msg>>,
     /// Whether it hasn't stopped.
     pub running: bool,
@@ -96,7 +95,7 @@ impl Handle {
     }
 
     /// Notes the new value in a `ParamChange` that the instance sent.
-    pub fn param_changed(&mut self, change: &ParamChange) {
+    pub(super) fn param_changed(&mut self, change: &ParamChange) {
         // The same check as for setting it, so the value has the param's own type.
         let Ok(value) = (self.check)(&change.name, Some(&change.value)) else { return };
         let is_new = |param: &ParamInfo| param.name == change.name && param.value != value;

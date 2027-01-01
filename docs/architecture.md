@@ -70,7 +70,7 @@ stateDiagram-v2
 - **Waiting costs no thread.** Ten components can share two threads because most of them are waiting.
 - **The line is first come, first served.** After a millisecond, a component with more to handle goes to the back of the line, so a busy one can't keep a thread to itself. An event is never cut short.
 - **A panic only ends that component.** The thread goes on to run the others.
-- **The hub notices what's stuck.** If a component isn't back after a second or two, the hub sends everyone an `InstanceStuck`, then an `InstanceRecovered` once it is. When one ends, that's an `InstanceStopped`.
+- **The hub notices what's stuck.** If a component isn't back after a second or two, the hub sends everyone an `InstanceStuck`, then an `InstanceRecovered` once it is. When one ends, that's an `InstanceStopped`. Each new one is announced with an `InstanceStarted`.
 
 ## One event, step by step
 

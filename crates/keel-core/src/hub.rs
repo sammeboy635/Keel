@@ -40,6 +40,9 @@ crate::messages! { keel:
     5 InstanceRecovered { 1 id: NodeId }
     /// Its `run` returned or panicked. Not sent during shutdown, when they all do.
     6 InstanceStopped { 1 id: NodeId }
+    /// Each new instance's first message, sent for it before it runs. `ctx.handles` already has it by then.
+    /// Those that started before a component aren't announced to it, but are in its `ctx.handles`.
+    7 InstanceStarted { 1 id: NodeId }
 }
 
 /// A component's `run`, stopped at the event it's waiting for.

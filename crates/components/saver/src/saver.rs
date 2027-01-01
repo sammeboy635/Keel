@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::io;
 
+use keel_core::hub::InstanceStarted;
 use keel_core::params::{ParamChange, ParamInfo};
 use keel_core::prelude::*;
 
@@ -23,7 +24,7 @@ events! {
     pub enum SaverEvent {
         Cmd(SaverCmd) to self,
         /// A component started: give it back its saved values.
-        Instance(Handle),
+        Started(InstanceStarted) from bus,
         /// Someone's param was set. `from all` still works during shutdown.
         Changed(Msg<ParamChange>) from all,
     }
@@ -54,13 +55,16 @@ impl<S: Store> Component for Saver<S> {
             }
         };
         tlm!(ctx, saved = values.len() as u32);
-        let mut handles = Handles::default();
+        // Those that started before this.
+        for handle in ctx.handles.iter() {
+            restore(handle, &values, &ctx);
+        }
 
         while let Some(event) = ctx.next().await {
             match event {
-                SaverEvent::Instance(handle) => {
-                    restore(&handle, &values, &ctx);
-                    handles.add(handle);
+                SaverEvent::Started(InstanceStarted { id }) => {
+                    let Some(handle) = ctx.handles.get(id) else { continue };
+                    restore(handle, &values, &ctx);
                     continue;
                 }
                 SaverEvent::Changed(change) => {
@@ -68,7 +72,7 @@ impl<S: Store> Component for Saver<S> {
                     if change.dst != ALL_NODES {
                         continue;
                     }
-                    let Some(handle) = handles.param_changed(&change) else { continue };
+                    let Some(handle) = ctx.handles.param_changed(&change) else { continue };
                     let is_start = |param: &ParamInfo| {
                         param.name == change.name && param.value == param.default
                     };

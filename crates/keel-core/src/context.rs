@@ -15,12 +15,11 @@ use super::bus::{Bus, NodeId, Subscription, ALL_NODES};
 use super::entry::{log, Severity};
 use super::events::NodesGetter;
 use super::handle::Handle;
+use super::handles::Handles;
 use super::messages::{Contents, Msg};
-use super::names::Names;
-use super::params::{ParamChange, ParamInfo, ParamSet, ParamTable, Params};
-use super::sequence::{Sequence, Timetable};
+use super::params::{ParamAsk, ParamChange, ParamInfo, ParamSet, ParamTable, Params};
 use super::system::Component;
-use super::timer::{Timer, Timers};
+use super::timer::Timers;
 use super::tlm::Tlm;
 use super::when::{Period, When};
 
@@ -36,14 +35,15 @@ pub struct Context<C: Component> {
     pub bus: Bus,
     /// The instance's telemetry. Read its fields directly; change them with `update`.
     pub tlm: Tlm<C::Tlm>,
-    /// What each instance is called. `ctx.name` looks up who sent a message.
-    pub names: Names,
+    /// Reaches every instance, also this one, and says how it is if it's kept up to date. `ctx.name` looks
+    /// up who sent a message.
+    pub handles: Handles,
+    /// Stops and resets the events listed with `every` and `after`, and plays sequences.
+    pub timers: Timers<C::Event>,
     own: Address<C::Event>,
-    handle: Handle,
     mail: Receiver<Mail<C::Event>>,
     quit: Sender<()>,
 
-    timers: Timers<C::Event>,
     /// Whether the last event was a timer's. Then mail goes first, so that a fast timer can't hold it up.
     timer_went_last: bool,
 
@@ -62,7 +62,7 @@ pub struct Context<C: Component> {
 
 /// The timer of an event listed with `every`.
 struct PeriodParam {
-    timer: Timer,
+    timer: usize,
     period: Period,
     /// What the timer was last started with.
     now: Duration,
@@ -82,18 +82,16 @@ pub(super) struct NodeParam {
 impl<C: Component> Context<C> {
     pub(super) fn new(
         own: Address<C::Event>,
-        handle: Handle,
         mail: Receiver<Mail<C::Event>>,
         params: Params<C::Params>,
         bus: Bus,
-        names: Names,
+        handles: Handles,
         quit: Sender<()>,
     ) -> Self {
         Self {
             tlm: Tlm::new(bus.clone()),
-            names,
+            handles,
             own,
-            handle,
             mail,
             quit,
             timers: Timers::new(bus.clone()),
@@ -118,22 +116,31 @@ impl<C: Component> Context<C> {
         for (when, event) in timed {
             match when {
                 When::Every(period) => {
-                    let timer = self.timer(event);
+                    let timer = self.timers.add(event);
                     match period.get(component) {
                         // One of its fields, so it never changes.
-                        Some(period) => self.start(&timer, period),
+                        Some(period) => self.timers.start(timer, period),
                         None => self.periods.push(PeriodParam { timer, period, now: Duration::ZERO }),
                     }
                 }
                 When::After(delay) => {
-                    let timer = self.timer(event);
-                    self.start_once(&timer, delay);
+                    let timer = self.timers.add(event);
+                    self.timers.start_once(timer, delay);
                 }
                 When::On(_, names) => self.on_params.push((names, event)),
             }
         }
         self.nodes = nodes;
         self.apply_params();
+    }
+
+    /// Handles a message that's for keel, not for the component.
+    fn handle_message(&mut self, message: &Msg) {
+        if let Some(set) = message.decode::<ParamSet>() {
+            self.set_param(&set);
+        } else if message.decode::<ParamAsk>().is_some() {
+            self.answer_ask(message.src);
+        }
     }
 
     /// Does what someone asked for, and tells everyone: the operator with a log line, and the other
@@ -172,7 +179,7 @@ impl<C: Component> Context<C> {
             let Some(new) = each.period.get(&self.params.now) else { continue };
             if new != each.now {
                 each.now = new;
-                self.timers.start(&each.timer, new);
+                self.timers.start(each.timer, new);
             }
         }
         for each in &mut self.nodes {
@@ -223,9 +230,8 @@ impl<C: Component> Context<C> {
             }
             match self.mail.try_recv() {
                 Ok(Mail::Event(event)) => return Taken::Event(*event),
-                Ok(Mail::Set(set)) => self.set_param(&set),
-                Ok(Mail::Ask(node)) => self.answer_ask(node),
-                Ok(Mail::Names(names)) => self.names = *names,
+                Ok(Mail::Keel(message)) => self.handle_message(&message),
+                Ok(Mail::Handles(handles)) => self.handles.add_new(*handles),
                 Ok(Mail::Quit) | Err(TryRecvError::Disconnected) => return Taken::Quit,
                 // Back to the timers.
                 Err(TryRecvError::Empty) if mail_first => {}
@@ -263,62 +269,6 @@ enum Taken<E> {
     Quit,
 }
 
-/// Timers and sequences.
-impl<C: Component> Context<C> {
-    /// Creates an idle timer that gives this component `event()` when it fires.
-    pub fn timer(&mut self, event: impl Fn() -> C::Event + Send + 'static) -> Timer {
-        self.timers.add(event)
-    }
-
-    /// Fires repeatedly, first after one `period`. A zero period stops the timer.
-    ///
-    /// Starting a timer replaces whatever was set before. Once it's stopped, started again, or reset,
-    /// nothing arrives from before that.
-    pub fn start(&mut self, timer: &Timer, period: Duration) {
-        self.timers.start(timer, period);
-    }
-
-    /// Fires once, after `delay`. Zero fires right away.
-    pub fn start_once(&mut self, timer: &Timer, delay: Duration) {
-        self.timers.start_once(timer, delay);
-    }
-
-    /// Starts counting again from zero, with the time the timer was last started with. Also restarts
-    /// one that was stopped or has fired; does nothing if it was never started.
-    pub fn reset(&mut self, timer: &Timer) {
-        self.timers.reset(timer);
-    }
-
-    /// Makes the timer idle. It can be started again later.
-    pub fn stop(&mut self, timer: &Timer) {
-        self.timers.stop(timer);
-    }
-
-    /// Creates an idle `Sequence`, which plays a `timetable!`.
-    pub fn sequence(&mut self) -> Sequence {
-        self.timers.add_sequence()
-    }
-
-    /// Plays `timetable` from its beginning, in place of whatever was left of the last one. Each event
-    /// arrives when it's due, and the component handles its other events in between.
-    ///
-    /// The time between two events counts from when the first was handed over, so they're never closer
-    /// together than the timetable says. If the component is busy, the rest is late instead.
-    pub fn play(&mut self, sequence: &Sequence, timetable: Timetable<C::Event>) {
-        self.timers.play(sequence, timetable);
-    }
-
-    /// Discards the events that are left. None arrive after this.
-    pub fn cancel(&mut self, sequence: &Sequence) {
-        self.timers.cancel(sequence);
-    }
-
-    /// Whether there are events that haven't been handed over yet.
-    pub fn is_playing(&self, sequence: &Sequence) -> bool {
-        self.timers.is_playing(sequence)
-    }
-}
-
 /// Everything else.
 impl<C: Component> Context<C> {
     /// The time since the system's clock read zero.
@@ -329,7 +279,7 @@ impl<C: Component> Context<C> {
     /// The name of who sent `message`, such as `gnss_a`. One in another program has no name here, so it's
     /// such as `node 4`.
     pub fn name<T>(&self, message: &Msg<T>) -> Cow<'static, str> {
-        self.names.sender(message)
+        self.handles.name(message)
     }
 
     /// The current param values.
@@ -342,9 +292,9 @@ impl<C: Component> Context<C> {
         self.own.clone()
     }
 
-    /// Reaches the component itself, as `Instance(Handle)` does the others.
+    /// Reaches the component itself. `ctx.handles` has the others too.
     pub fn handle(&self) -> Handle {
-        self.handle.clone()
+        self.handles.get(self.own.id).expect("`ctx.handles` has every instance").clone()
     }
 
     /// Asks for the whole program to stop: ends `System::wait`.

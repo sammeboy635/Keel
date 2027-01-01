@@ -6,27 +6,32 @@ use std::time::{Duration, Instant};
 
 use keel_core::prelude::*;
 use keel_health::Health;
-use keel_ping_pong::pinger::{PingerCmd, PingerEvent, PingerParams};
+use keel_ping_pong::pinger::PingerCmd;
 use keel_ping_pong::ponger::Ponger;
 use keel_testing::Operator;
 
 const PERIOD: Duration = Duration::from_millis(50);
 
+events! {
+    enum FaultyEvent {
+        Cmd(PingerCmd) to self,
+    }
+}
+
 /// Hangs on `Start` until told to go on, and panics on `Stop`.
 struct Faulty(Receiver<()>);
 
 impl Component for Faulty {
-    type Event = PingerEvent;
-    type Params = PingerParams;
+    type Event = FaultyEvent;
+    type Params = ();
     type Tlm = ();
 
     async fn run(self, mut ctx: Context<Self>) {
         while let Some(event) = ctx.next().await {
             match event {
-                PingerEvent::Cmd(PingerCmd::Start) => self.0.recv().unwrap(),
-                PingerEvent::Cmd(PingerCmd::Stop) => panic!("told to crash"),
-                PingerEvent::Cmd(PingerCmd::Send { .. }) => {}
-                _ => {}
+                FaultyEvent::Cmd(PingerCmd::Start) => self.0.recv().unwrap(),
+                FaultyEvent::Cmd(PingerCmd::Stop) => panic!("told to crash"),
+                FaultyEvent::Cmd(PingerCmd::Send { .. }) => {}
             }
         }
     }
@@ -37,7 +42,9 @@ fn wait_for(operator: &Operator, expected: &[&str]) {
     let start = Instant::now();
     loop {
         let lines = operator.show("health");
-        let lines: Vec<&str> = lines.iter().map(|l| l[10..].trim_end()).collect();
+        let lines = lines.iter().map(|l| l[10..].trim_end());
+        // Messages to everyone are shown too.
+        let lines: Vec<&str> = lines.filter(|l| !l.starts_with("MSG")).collect();
         if lines == expected {
             return;
         }

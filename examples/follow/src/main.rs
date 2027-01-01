@@ -19,7 +19,6 @@ use receiver::Receiver;
 
 events! {
     enum OperatorEvent {
-        Instance(Handle),
         SlowDown after 1200 ms,
         Switch after 2700 ms,
     }
@@ -34,23 +33,21 @@ impl Component for Operator {
     type Tlm = ();
 
     async fn run(self, mut ctx: Context<Self>) {
-        let mut handles = Handles::default();
         while let Some(event) = ctx.next().await {
             match event {
-                OperatorEvent::Instance(handle) => handles.add(handle),
                 OperatorEvent::SlowDown => {
                     // The navigator hears about the first of these, but not the second.
-                    set(&ctx, &handles, "gnss_a", "period_ms", 1000);
-                    set(&ctx, &handles, "gnss_b", "period_ms", 1000);
+                    set(&ctx, "gnss_a", "period_ms", 1000);
+                    set(&ctx, "gnss_b", "period_ms", 1000);
                 }
-                OperatorEvent::Switch => set(&ctx, &handles, "navigator", "gnss", GNSS_B),
+                OperatorEvent::Switch => set(&ctx, "navigator", "gnss", GNSS_B),
             }
         }
     }
 }
 
-fn set(ctx: &Context<Operator>, handles: &Handles, instance: &str, param: &str, value: u32) {
-    let Some(handle) = handles.find(instance) else {
+fn set(ctx: &Context<Operator>, instance: &str, param: &str, value: u32) {
+    let Some(handle) = ctx.handles.find(instance) else {
         return log!(ctx, WARN, "No instance {instance}");
     };
     if let Err(error) = handle.set_param(&ctx.bus, param, Some(&value.to_string())) {

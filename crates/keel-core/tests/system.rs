@@ -19,7 +19,6 @@ events! {
     enum WorkerEvent {
         Cmd(WorkerCmd) to self,
         Recorded(Msg) from all,
-        Tick,
     }
 }
 
@@ -146,22 +145,24 @@ fn node_id_zero_is_rejected() {
     System::new(Clock::os()).spawn("worker", ALL_NODES, Idle);
 }
 
+events! {
+    enum MetronomeEvent {
+        Tick every 10 s,
+    }
+}
+
 /// Reports the time of each tick of a ten-second timer.
 struct Metronome(mpsc::Sender<Duration>);
 
 impl Component for Metronome {
-    type Event = WorkerEvent;
+    type Event = MetronomeEvent;
     type Params = ();
     type Tlm = ();
 
     async fn run(self, mut ctx: Context<Self>) {
-        let timer = ctx.timer(|| WorkerEvent::Tick);
-        ctx.start(&timer, Duration::from_secs(10));
-        while let Some(event) = ctx.next().await {
-            if let WorkerEvent::Tick = event {
-                log!(ctx, DIAG, "Tick");
-                let _ = self.0.send(ctx.now());
-            }
+        while let Some(MetronomeEvent::Tick) = ctx.next().await {
+            log!(ctx, DIAG, "Tick");
+            let _ = self.0.send(ctx.now());
         }
     }
 }
@@ -210,37 +211,40 @@ events! {
     }
 }
 
+events! {
+    enum ChangerEvent {
+        Kept after 1 ms,
+        Stopped after 1 ms,
+        Reset after 1 ms,
+        Revived after 1 ms,
+        /// Everything before this has been handled.
+        End after 300 ms,
+    }
+}
+
 /// Lets each of its timers come due, then changes them before handling anything.
 struct Changer(mpsc::Sender<&'static str>);
 
 impl Component for Changer {
-    type Event = TimerEvent;
+    type Event = ChangerEvent;
     type Params = ();
     type Tlm = ();
 
     async fn run(self, mut ctx: Context<Self>) {
-        let names = ["kept", "stopped", "reset", "restarted", "revived"];
-        let [_kept, stopped, reset, restarted, revived] = names.map(|name| {
-            let timer = ctx.timer(move || TimerEvent::Fired(name));
-            ctx.start_once(&timer, Duration::from_millis(1));
-            timer
-        });
-        let never_started = ctx.timer(|| TimerEvent::Fired("never started"));
-        ctx.reset(&never_started);
         thread::sleep(Duration::from_millis(100));
-
-        ctx.stop(&stopped);
-        ctx.reset(&reset);
-        ctx.start_once(&restarted, Duration::from_secs(60));
-        ctx.stop(&revived);
-        ctx.reset(&revived);
-        let end = ctx.timer(|| TimerEvent::End);
-        ctx.start_once(&end, Duration::from_millis(100));
+        ctx.timers.stop(ChangerEvent::Stopped);
+        ctx.timers.reset(ChangerEvent::Reset);
+        ctx.timers.stop(ChangerEvent::Revived);
+        ctx.timers.reset(ChangerEvent::Revived);
         while let Some(event) = ctx.next().await {
-            match event {
-                TimerEvent::Fired(name) => drop(self.0.send(name)),
-                TimerEvent::End => return,
-            }
+            let name = match event {
+                ChangerEvent::Kept => "kept",
+                ChangerEvent::Stopped => "stopped",
+                ChangerEvent::Reset => "reset",
+                ChangerEvent::Revived => "revived",
+                ChangerEvent::End => return,
+            };
+            let _ = self.0.send(name);
         }
     }
 }
@@ -256,26 +260,29 @@ fn changing_a_timer_that_is_already_due_cancels_its_event() {
     assert_eq!(fired, ["kept", "reset", "revived"]);
 }
 
+events! {
+    enum WatchdogEvent {
+        Silent after 200 ms,
+    }
+}
+
 /// Resets its timer several times, each before it's due, then reports how long it took to fire.
 struct Watchdog(mpsc::Sender<Duration>);
 
 impl Component for Watchdog {
-    type Event = WorkerEvent;
+    type Event = WatchdogEvent;
     type Params = ();
     type Tlm = ();
 
     async fn run(self, mut ctx: Context<Self>) {
         let start = ctx.now();
-        let silence = ctx.timer(|| WorkerEvent::Tick);
-        ctx.start_once(&silence, Duration::from_millis(200));
         for _ in 0..4 {
             thread::sleep(Duration::from_millis(100));
-            ctx.reset(&silence);
+            ctx.timers.reset(WatchdogEvent::Silent);
         }
         while let Some(event) = ctx.next().await {
-            if let WorkerEvent::Tick = event {
-                let _ = self.0.send(ctx.now().saturating_sub(start));
-            }
+            let WatchdogEvent::Silent = event;
+            let _ = self.0.send(ctx.now().saturating_sub(start));
         }
     }
 }
@@ -299,8 +306,8 @@ impl Component for Player {
     type Tlm = ();
 
     async fn run(self, mut ctx: Context<Self>) {
-        let sequence = ctx.sequence();
-        ctx.play(&sequence, timetable! {
+        let sequence = ctx.timers.add_sequence();
+        ctx.timers.play(&sequence, timetable! {
             60 ms => TimerEvent::Fired("replace"),
             0 ms => TimerEvent::Fired("first"),
             60 ms => TimerEvent::Fired("never"),
@@ -312,7 +319,7 @@ impl Component for Player {
                     if name == "replace" {
                         // Long enough for the next one to be due, and waiting in the inbox.
                         thread::sleep(Duration::from_millis(50));
-                        ctx.play(&sequence, timetable! {
+                        ctx.timers.play(&sequence, timetable! {
                             0 ms => TimerEvent::Fired("second"),
                             10 ms => TimerEvent::End,
                         });
@@ -320,7 +327,7 @@ impl Component for Player {
                 }
                 TimerEvent::End => {
                     // Sent, because a failed assertion on this thread wouldn't fail the test.
-                    if ctx.is_playing(&sequence) {
+                    if ctx.timers.is_playing(&sequence) {
                         let _ = self.0.send(("still running", ctx.now()));
                     }
                     return;

@@ -27,7 +27,6 @@ commands! {
 events! {
     pub enum DisplayEvent {
         Cmd(DisplayCmd) to self,
-        Instance(Handle),
         /// Includes the telemetry of every component.
         Recorded(Msg) from all,
         Switched on DisplayParams.enabled,
@@ -62,9 +61,7 @@ impl Component for Display {
             screen,
             lines: self.lines.map(str::to_string),
             shown: Default::default(),
-            handles: Handles::default(),
         };
-        page.handles.add(ctx.handle());
         page.switch(&mut ctx);
 
         while let Some(event) = ctx.next().await {
@@ -73,13 +70,12 @@ impl Component for Display {
                 DisplayEvent::Cmd(DisplayCmd::Clear { line }) => {
                     page.set(line, String::new(), &ctx);
                 }
-                DisplayEvent::Instance(handle) => page.handles.add(handle),
                 DisplayEvent::Recorded(item) => {
-                    page.handles.update(&item);
+                    ctx.handles.update(&item);
                 }
                 DisplayEvent::Switched => page.switch(&mut ctx),
                 DisplayEvent::Draw if ctx.tlm.working => {
-                    if let Err(error) = page.draw() {
+                    if let Err(error) = page.draw(&ctx.handles) {
                         failed(error, &mut ctx);
                     }
                 }
@@ -96,8 +92,6 @@ struct Page {
     lines: [String; LINES],
     /// The text that's on the screen now.
     shown: [String; LINES],
-    /// With the latest telemetry of each.
-    handles: Handles,
 }
 
 impl Page {
@@ -126,9 +120,9 @@ impl Page {
         }
     }
 
-    fn draw(&mut self) -> Result<(), Error> {
+    fn draw(&mut self, handles: &Handles) -> Result<(), Error> {
         for line in 0..LINES {
-            let text = self.text(&self.lines[line]);
+            let text = text(&self.lines[line], handles);
             if text != self.shown[line] {
                 self.screen.draw(line, &text);
                 self.shown[line] = text;
@@ -136,30 +130,30 @@ impl Page {
         }
         self.screen.show()
     }
+}
 
-    /// The value's name on the left and the value on the right. Only the value if both don't fit.
-    fn text(&self, what: &str) -> String {
-        let Some((instance, name)) = what.split_once('.') else {
-            return what.to_string();
-        };
-        let value = match self.value(instance, name) {
-            Some(Value::Float(value)) => ((value * 100.0).round() / 100.0).to_string(),
-            Some(value) => value.to_string(),
-            // Misspelled, or it hasn't started.
-            None => return format!("{what}?"),
-        };
-        if name.len() + 1 + value.len() > COLUMNS {
-            return value;
-        }
-        let width = COLUMNS - name.len();
-        format!("{name}{value:>width$}")
+/// The value's name on the left and the value on the right. Only the value if both don't fit.
+fn text(what: &str, handles: &Handles) -> String {
+    let Some((instance, name)) = what.split_once('.') else {
+        return what.to_string();
+    };
+    let value = match value(instance, name, handles) {
+        Some(Value::Float(value)) => ((value * 100.0).round() / 100.0).to_string(),
+        Some(value) => value.to_string(),
+        // Misspelled, or it hasn't started.
+        None => return format!("{what}?"),
+    };
+    if name.len() + 1 + value.len() > COLUMNS {
+        return value;
     }
+    let width = COLUMNS - name.len();
+    format!("{name}{value:>width$}")
+}
 
-    fn value(&self, instance: &str, name: &str) -> Option<Value> {
-        let latest = self.handles.find(instance)?.tlm.as_deref()?;
-        let fields = latest.schema.decode(&latest.payload).ok()?;
-        fields.into_iter().find(|(field, _)| field.name == name).map(|(_, value)| value)
-    }
+fn value(instance: &str, name: &str, handles: &Handles) -> Option<Value> {
+    let latest = handles.find(instance)?.tlm.as_deref()?;
+    let fields = latest.schema.decode(&latest.payload).ok()?;
+    fields.into_iter().find(|(field, _)| field.name == name).map(|(_, value)| value)
 }
 
 fn failed(error: Error, ctx: &mut Context<Display>) {

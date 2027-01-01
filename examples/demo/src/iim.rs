@@ -125,7 +125,7 @@ impl IimState {
             port_open: false,
             reader: IimFrameReader::new(FIELDS),
             heard: false,
-            setup: ctx.sequence(),
+            setup: ctx.timers.add_sequence(),
             last_sent: "",
             samples: Samples::default(),
         }
@@ -165,7 +165,7 @@ impl IimState {
         if open {
             self.set_up(ctx);
         } else {
-            ctx.cancel(&self.setup);
+            ctx.timers.cancel(&self.setup);
         }
     }
 
@@ -189,7 +189,7 @@ impl IimState {
     fn check(&mut self, ctx: &mut Context<Iim>) {
         let streaming = std::mem::take(&mut self.heard);
         tlm!(ctx, streaming = streaming);
-        if self.port_open && !streaming && !ctx.is_playing(&self.setup) {
+        if self.port_open && !streaming && !ctx.timers.is_playing(&self.setup) {
             self.set_up(ctx);
         }
         self.samples.show(ctx);
@@ -203,7 +203,7 @@ impl IimState {
 
     /// Starts sending the setup commands, from the first.
     fn set_up(&self, ctx: &mut Context<Iim>) {
-        ctx.play(&self.setup, setup_commands(&ctx.params()));
+        ctx.timers.play(&self.setup, setup_commands(&ctx.params()));
     }
 }
 
